@@ -300,6 +300,34 @@ test("lone honest source, 400 flooding prefixes, 5 ms calls: 100 reads a Retry-A
   expect(Math.max(...h.latencies)).toBeLessThanOrEqual(10);
 });
 
+// As many flooding prefixes as a level keeps marks. With the honest source
+// that is one key more than the marks hold: the key served longest ago has
+// lost its mark, and it would rank first with it too. At 7.8 ms calls one
+// turn in F + 1 comes every 1025 * 7.8 / 8 = 999.4 ms, sooner than
+// Retry-After.
+for (const outstanding of [1, 3])
+  for (const callMs of [1, 5, 7.8])
+    test(`lone honest source, ${String(RPC_SERVED_MARKS)} flooding prefixes keeping ${String(outstanding)} outstanding, ${String(callMs)} ms calls: 20 reads a Retry-After (1 s) apart, none refused, each within 2 calls`, async () => {
+      const clock = new Clock();
+      // Past the first round: RPC_SERVED_MARKS * 7.8 / 8 = 998.4 ms at most.
+      const h = honestAt(["h", "h/a", "h/c"], 1000, 2000);
+      await simulate({
+        clock,
+        slots: newSlots(clock),
+        callMs,
+        flooders: prefixes(RPC_SERVED_MARKS),
+        honest: [h],
+        mode: "ordered",
+        outstanding,
+        untilReads: 20,
+        maxMs: 200_000,
+      });
+      expect(h.reads).toBe(20);
+      expect(h.refusals).toBe(0);
+      // Sums of 7.8 are not exact in floating point.
+      expect(Math.max(...h.latencies)).toBeLessThanOrEqual(2 * callMs + 1e-6);
+    }, 60_000);
+
 test("a flood of prefixes never served before ranks by arrival for its first round: a read arriving then may be refused once, then is served", async () => {
   const clock = new Clock();
   const h = honestAt(["h", "h/a", "h/c"], 1000, 1);
