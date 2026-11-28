@@ -77,12 +77,12 @@ describe("the coarse prefix and the overflow bucket", () => {
     expect(admitted).toBeLessThanOrEqual(3000 - 400);
 
     // (c) A socket whose address and aggregate are untracked is limited
-    // before proof.
+    // before proof, to its own allowance.
     now += 60000;
     const unproved = guard.reserve(v6("2001:db8:eeee::1"))!;
     let messages = 0;
     while (unproved.message() && messages < 100000) messages++;
-    expect(messages).toBe(admissionLimits.unprovedMessagesPerSocketPerMinute);
+    expect(messages).toBe(admissionLimits.unprovedFramesPerSocket);
 
     // (d) Departure frames from untracked sources stop at the coarse limit.
     let frames = 0;

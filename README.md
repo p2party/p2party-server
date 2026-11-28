@@ -173,8 +173,7 @@ can join across workers.
 | `CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE` |    3000 | Upgrade attempts per IPv4 /16 or IPv6 /32                                                                 |
 | `MAX_CONNECTIONS_PER_IDENTITY`                     |       4 | Concurrent sockets that proved the same key (minimum 2 for replacement overlap)                           |
 | `MESSAGES_PER_IDENTITY_PER_MINUTE`                 |    2400 | Frames per proved identity                                                                                |
-| `UNPROVED_MESSAGES_PER_SOCKET_PER_MINUTE`          |      60 | Frames one socket may send before it proves an identity                                                   |
-| `UNPROVED_MESSAGES_PER_ATTEMPT`                    |       4 | Frames before proof per minute each level may carry, per upgrade attempt it may make                      |
+| `UNPROVED_FRAMES_PER_SOCKET`                       |       4 | Frames one socket may send before it proves an identity, in all                                           |
 | `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE`           |      60 | Join/leave requests per proved identity                                                                   |
 | `NEW_IDENTITIES_PER_SOURCE_PER_MINUTE`             |       6 | New proved identities per address key, refilling continuously                                             |
 | `NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE`          |      12 | New proved identities per IPv4 /24 or IPv6 /48                                                            |
@@ -207,14 +206,16 @@ three levels in its origin pool and charged at all of them or at none: a
 refused request charges nothing. The limits per level, at the defaults
 (sockets are per pool):
 
-| Resource                     | Address key | Aggregate | Coarse prefix | Process                                                                               |
-| ---------------------------- | ----------: | --------: | ------------: | ------------------------------------------------------------------------------------- |
-| Upgrade attempts a minute    |          60 |       600 |         3,000 | none: the socket table and its eviction order                                         |
-| Open sockets                 |          32 |  140 (5%) |     422 (15%) | 2,816; reached by 21 aggregates or 7 coarse prefixes in one pool, 11 or 4 across both |
-| Frames before proof a minute |         240 |     2,400 |        12,000 | none; 60 per socket                                                                   |
-| Departure frames a minute    |      48,768 |    97,536 |       487,680 | none; 6 announcements per identity                                                    |
-| New identities a minute      |           6 |        12 |            60 | 1,200: 100 aggregates or 20 coarse prefixes                                           |
-| New memberships a minute     |          30 |        60 |           300 | 6,000: 100 aggregates or 20 coarse prefixes                                           |
+| Resource                  | Address key | Aggregate | Coarse prefix | Process                                                                               |
+| ------------------------- | ----------: | --------: | ------------: | ------------------------------------------------------------------------------------- |
+| Upgrade attempts a minute |          60 |       600 |         3,000 | none: the socket table and its eviction order                                         |
+| Open sockets              |          32 |  140 (5%) |     422 (15%) | 2,816; reached by 21 aggregates or 7 coarse prefixes in one pool, 11 or 4 across both |
+| Departure frames a minute |      48,768 |    97,536 |       487,680 | none; 6 announcements per identity                                                    |
+| New identities a minute   |           6 |        12 |            60 | 1,200: 100 aggregates or 20 coarse prefixes                                           |
+| New memberships a minute  |          30 |        60 |           300 | 6,000: 100 aggregates or 20 coarse prefixes                                           |
+
+Frames before proof are no level's budget: each socket may send 4 in all
+(below).
 
 Everyone behind one shared IPv4 address (carrier-grade NAT, a campus network)
 therefore shares the address column, and everyone inside one /24, /48, /16 or
@@ -339,11 +340,14 @@ finest level that holds it. Tracked sources keep their entries and every count
 in them. The identity table evicts its least recently used entry without an
 open socket.
 
-Before a socket proves an identity it may send `UNPROVED_MESSAGES_PER_SOCKET_PER_MINUTE`
-frames a minute, counted on the socket itself whatever the tables hold, and
-every level it was admitted under carries at most
-`UNPROVED_MESSAGES_PER_ATTEMPT` frames before proof per upgrade attempt it may
-make (240, 2,400 and 12,000 a minute). An honest client sends one, its
+Before a socket proves an identity it may send `UNPROVED_FRAMES_PER_SOCKET`
+(4) frames in all, not per minute, its own allowance and nothing shared; the
+next closes it with 1013. An honest login sends one: its `challenge` answer to
+the server's `authChallenge`. Heartbeats start only once the socket is
+current, and the SDK sends nothing else before its proof is answered; the
+other three cover a duplicated answer or a frame racing the proof. Frames
+before proof are then at most the admitted upgrade attempts times 4, which
+the attempt limits bound, and no socket's frames can refuse another's
 challenge answer.
 
 A source past its own limits gets HTTP 429 with `Retry-After: 60`, as does an

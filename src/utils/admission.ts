@@ -98,24 +98,16 @@ export const admissionLimits = Object.freeze({
     10000000,
   ),
   /**
-   * Frames one socket may send before it proves an identity, per minute. An
-   * honest client sends one (its challenge answer) and is current within the
-   * authentication deadline. Counted on the socket itself, so it holds
-   * whatever the accounting tables hold.
+   * Frames one socket may send before it proves an identity, in all, not per
+   * minute: its own allowance, charged to no shared budget. An honest login
+   * sends one, its `challenge` answer to the server's `authChallenge`; pings,
+   * and so pongs, start only once the socket is current, and the SDK sends
+   * nothing else until its proof is answered. Three more cover a duplicated
+   * answer or an early frame racing the proof. The frame after the last is
+   * refused with 1013. All frames before proof are then at most the admitted
+   * attempts times this, which the attempt limits bound.
    */
-  unprovedMessagesPerSocketPerMinute: integer(
-    "UNPROVED_MESSAGES_PER_SOCKET_PER_MINUTE",
-    60,
-    100000,
-  ),
-  /**
-   * Frames before proof per minute that every level a socket was admitted
-   * under (address, aggregate, coarse prefix or the overflow bucket) may
-   * carry, per upgrade attempt that level may make: 4 * 60 = 240 per
-   * address, 2,400 per aggregate, 12,000 per coarse prefix. Bounds the work
-   * all of a source's unproved sockets cause together.
-   */
-  unprovedMessagesPerAttempt: integer("UNPROVED_MESSAGES_PER_ATTEMPT", 4, 1000),
+  unprovedFramesPerSocket: integer("UNPROVED_FRAMES_PER_SOCKET", 4, 1000),
   messagesPerIdentityPerMinute: integer(
     "MESSAGES_PER_IDENTITY_PER_MINUTE",
     2400,
@@ -992,8 +984,8 @@ export class AdmissionController {
     let identity = "";
     let key: Bucket | undefined;
     let identityCharge: Charge[] | undefined;
-    /** Frames this socket sent before proof, in its own minute window. */
-    const unproved = { start: now, count: 0 };
+    /** Frames this socket sent before proof: its own allowance. */
+    let unprovedFrames = 0;
     let current = false;
     const entry = newTableEntry();
     if (address) this.ips.open(sources.key, address);
@@ -1098,23 +1090,8 @@ export class AdmissionController {
             ++this.identities.use(identity, now)!.messages <=
             this.limits.messagesPerIdentityPerMinute
           );
-        // Before proof: the socket's own count, whatever the tables hold,
-        // then every level it was admitted under, each in its current window.
-        if (now - unproved.start >= 60000) {
-          unproved.start = now;
-          unproved.count = 0;
-        }
-        if (++unproved.count > this.limits.unprovedMessagesPerSocketPerMinute)
-          return false;
-        const perAttempt = this.limits.unprovedMessagesPerAttempt;
-        for (const [level, attempts] of [
-          [address, this.limits.attemptsPerIpPerMinute],
-          [aggregate, this.limits.attemptsPerAggregatePerMinute],
-          [coarse, this.limits.attemptsPerCoarsePrefixPerMinute],
-        ] as const)
-          if (level && ++roll(level, now).messages > perAttempt * attempts)
-            return false;
-        return true;
+        // Before proof: the socket's own allowance and nothing shared.
+        return ++unprovedFrames <= this.limits.unprovedFramesPerSocket;
       },
       roomMutation: () =>
         !released &&

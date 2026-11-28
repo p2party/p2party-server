@@ -4,6 +4,7 @@ import {
   AdmissionController,
   admissionAddress,
   admissionLimits,
+  type AdmissionLease,
 } from "../../src/utils/admission";
 
 const v6 = (address: string) => admissionAddress(address, null, false)!;
@@ -96,4 +97,51 @@ test("an attempt refused for capacity charges its source nothing", () => {
   // A seat frees: the prefix's next source is admitted.
   held[0]!.release();
   expect(guard.reserve(v6("2001:db8:ffff::1"))).toBeDefined();
+});
+
+describe("frames before proof are the socket's own allowance", () => {
+  test("sockets flooding frames before proof leave another address of their coarse prefix able to log in", () => {
+    let now = 100000;
+    const guard = new AdmissionController(admissionLimits, () => now);
+    const flooders: AdmissionLease[] = [];
+    for (let i = 1; i <= 50; i++)
+      flooders.push(guard.reserve(`198.51.100.${i}`)!);
+    for (const flooder of flooders)
+      for (let k = 0; k < 1000; k++) flooder.message();
+    now += 1000;
+    const honest = guard.reserve("198.51.100.200")!;
+    expect(honest).toBeDefined();
+    // Its challenge answer, then its proof.
+    expect(honest.message()).toBe(true);
+    expect(honest.authenticate("honest")).toBe(true);
+    honest.current();
+    expect(honest.message()).toBe(true);
+  });
+
+  test("a flooding socket is refused at its allowance plus one, and no level's count moves", () => {
+    const guard = new AdmissionController(admissionLimits, () => 100000);
+    const flooder = guard.reserve("198.51.100.1")!;
+    const t = tables(guard);
+    const levels = () =>
+      [
+        t.ips.buckets.get("untrusted|198.51.100.1")?.messages,
+        t.aggregates.buckets.get("untrusted|198.51.100.0/24")?.messages,
+        t.coarse.buckets.get("untrusted|198.51.0.0/16")?.messages,
+      ].join(",");
+    const before = levels();
+    for (let i = 0; i < admissionLimits.unprovedFramesPerSocket; i++)
+      expect(flooder.message()).toBe(true);
+    expect(flooder.message()).toBe(false);
+    expect(levels()).toBe(before);
+  });
+
+  test("the allowance does not refill with time", () => {
+    let now = 100000;
+    const guard = new AdmissionController(admissionLimits, () => now);
+    const socket = guard.reserve("198.51.100.1")!;
+    for (let i = 0; i < admissionLimits.unprovedFramesPerSocket; i++)
+      expect(socket.message()).toBe(true);
+    now += 3600000;
+    expect(socket.message()).toBe(false);
+  });
 });
