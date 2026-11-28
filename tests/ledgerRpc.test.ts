@@ -12,6 +12,7 @@ import {
   RPC_BODIES_PER_COARSE_PREFIX,
   RPC_BODIES_PER_SOURCE,
   RPC_BODY_DEADLINE_MS,
+  RPC_CONFIGURATION_METHODS,
   RPC_IN_FLIGHT,
 } from "../src/ledger/rpc";
 import type { LedgerStore } from "../src/ledger/store";
@@ -255,37 +256,144 @@ test("a body that does not arrive within the deadline is answered 408 and frees 
   expect(Date.now() - started).toBeLessThan(RPC_BODY_DEADLINE_MS + 1000);
 });
 
-test("dispatch slots are limited per source as well as in total", async () => {
+test("dispatch slots are limited per source, aggregate, coarse prefix and in total; past them a request waits, and past a full queue it is refused", async () => {
   let release!: () => void;
   const gate = new Promise<void>((done) => {
     release = done;
   });
-  // A store whose reads wait: each request holds its dispatch slot.
+  // A store whose reads wait: each request holds its dispatch slot, and
+  // `dispatched` counts the requests that got one.
+  let dispatched = 0;
   const handle = ledgerRpc({
     config: { rpcChainId: 77, corsOrigins: [], chainId: "0x01" },
-    head: async () => {
+    unit: async () => {
+      dispatched++;
       await gate;
-      return { chainId: "0x01", height: "0x3" };
+      return null;
     },
   } as unknown as LedgerStore);
-  const head = () =>
-    request(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "demos_getHead" }));
-  // A request admitted to a slot waits at the gate instead of answering.
+  const read = () =>
+    request(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "demos_getUnit",
+        params: ["0x" + "ab".repeat(64)],
+      }),
+    );
+  // A request with a slot, or waiting for one, has not answered yet.
   const status = (response: Promise<Response>) =>
     Promise.race([
       response.then(({ status }) => status),
-      Bun.sleep(200).then(() => "admitted and waiting"),
+      Bun.sleep(100).then(() => "pending"),
     ]);
-  const held = [handle(head(), "a"), handle(head(), "a")];
-  await Bun.sleep(10);
-  expect(await status(handle(head(), "a"))).toBe(429);
-  for (let i = 0; i < RPC_IN_FLIGHT - 2; i++)
-    held.push(handle(head(), `s${i}`));
-  await Bun.sleep(10);
-  expect(await status(handle(head(), "late"))).toBe(429);
+  const pending = [handle(read(), "a"), handle(read(), "a")];
+  // A source's third waits; its fourth is refused at once.
+  pending.push(handle(read(), "a"));
+  expect(await status(handle(read(), "a"))).toBe(429);
+  expect(dispatched).toBe(2);
+  // An aggregate holds 4 and a coarse prefix 6; past them, others wait.
+  for (const source of ["b", "c"])
+    pending.push(handle(read(), source, "agg"), handle(read(), source, "agg"));
+  // A fifth from the aggregate waits although the total has room.
+  pending.push(handle(read(), "e", "agg"));
+  expect(await status(pending.at(-1)!)).toBe("pending");
+  expect(dispatched).toBe(6);
+  expect(RPC_IN_FLIGHT).toBe(8);
+  // The total is full (2 + 4 + 2 more): every further source waits.
+  pending.push(handle(read(), "d"), handle(read(), "d"));
+  pending.push(handle(read(), "late"));
+  expect(await status(pending.at(-1)!)).toBe("pending");
+  expect(dispatched).toBe(8);
   release();
-  for (const response of await Promise.all(held))
+  for (const response of await Promise.all(pending))
     expect(response.status).toBe(200);
+});
+
+test("one coarse prefix holds at most three quarters of the dispatch slots", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  let dispatched = 0;
+  const handle = ledgerRpc({
+    config: { rpcChainId: 77, corsOrigins: [], chainId: "0x01" },
+    unit: async () => {
+      dispatched++;
+      await gate;
+      return null;
+    },
+  } as unknown as LedgerStore);
+  const read = () =>
+    request(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "demos_getUnit",
+        params: ["0x" + "ab".repeat(64)],
+      }),
+    );
+  // Eight sources in two aggregates of one prefix ask for 8 slots.
+  const pending = Array.from({ length: 8 }, (_, i) =>
+    handle(read(), `p${String(i)}`, `agg${String(i % 2)}`, "prefix"),
+  );
+  await Bun.sleep(20);
+  expect(dispatched).toBe(6);
+  // The other two slots are another prefix's at once.
+  pending.push(handle(read(), "u"), handle(read(), "u"));
+  await Bun.sleep(20);
+  expect(dispatched).toBe(8);
+  release();
+  for (const response of await Promise.all(pending))
+    expect(response.status).toBe(200);
+});
+
+test("configuration methods and requests answered before any store call take no dispatch slot", async () => {
+  // Every slot held, and the queue: nothing that needs one is answered.
+  const handle = ledgerRpc({
+    config: {
+      rpcChainId: 77,
+      corsOrigins: [],
+      chainId: "0x01",
+      genesisHash: "00".repeat(32),
+    },
+    unit: () => new Promise(() => {}),
+  } as unknown as LedgerStore);
+  const read = () =>
+    request(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "demos_getUnit",
+        params: ["0x" + "ab".repeat(64)],
+      }),
+    );
+  for (let i = 0; i < 40; i++)
+    void handle(read(), `s${String(i)}`, `a${String(i)}`, `c${String(i)}`);
+  await Bun.sleep(20);
+  for (const method of [...RPC_CONFIGURATION_METHODS, "no_such_method"]) {
+    const response = await handle(
+      request(JSON.stringify({ jsonrpc: "2.0", id: 1, method })),
+      "s0",
+      "a0",
+      "c0",
+    );
+    expect(response.status).toBe(200);
+  }
+  const batch = await handle(
+    request(
+      JSON.stringify(
+        RPC_CONFIGURATION_METHODS.map((method, id) => ({
+          jsonrpc: "2.0",
+          id,
+          method,
+        })),
+      ),
+    ),
+    "s1",
+  );
+  expect(batch.status).toBe(200);
+  expect(((await batch.json()) as unknown[]).length).toBe(3);
 });
 
 test("/rpc/health answers from a cached head without taking a slot", async () => {

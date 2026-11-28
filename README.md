@@ -443,12 +443,50 @@ time is answered 408. At most 4 bodies per source, 16 per aggregate, 64 per
 coarse prefix and 2,048 in all are read at once. The total is sized by memory:
 a body holds only what has arrived of it, at most 68 KiB, so 2,048 nearly
 whole stalled bodies hold 136 MiB, and holding every slot takes 32 coarse
-prefixes at their full 64. At most
-2 requests per source and 8 in all are dispatched at once. Past any of these,
-HTTP 429 with `Retry-After: 1`. The source and aggregate are the admission
-address key and its /24 or /48 above. `GET /rpc/health` answers from the head read every second
-and after each accepted transfer, never takes a slot, and answers 503 once its
-last good read is more than 10 seconds old. The constants are in
+prefixes at their full 64. Past these, HTTP 429 with `Retry-After: 1`.
+
+A request that uses the store or the native verifier then takes a dispatch
+slot, at every level or none: at most 2 per source, 4 per aggregate, 6 per
+coarse prefix and 8 in all. The total is what can run: the store's pool has 4
+connections, so 8 lets one request be ready behind each running query, and at
+most 8 verifier children run for them, each killed at 3 seconds. One coarse
+prefix therefore always leaves 2 slots to the others. Configuration reads
+(`eth_chainId`, `demos_chainId`, `demos_getGenesisHash`) and requests answered
+before any store call (malformed, an unknown method, a transfer sent to a
+read-only replica) take no slot.
+
+A request that finds no slot waits for one, at most 4.5 seconds
+(`RPC_DISPATCH_WAIT_MS`), and then answers 429 with `Retry-After: 1`. Each
+freed slot goes to the waiting request whose coarse prefix, then aggregate,
+then source holds the fewest slots, then whose levels were served longest
+ago, then the one that came first. A source, aggregate or prefix that holds
+slots or was just served never takes a freed slot ahead of a waiting request
+from one that holds fewer or waited unserved, so a source that keeps asking
+cannot keep another waiting. At most 1 request per source, 4 per aggregate,
+8 per coarse prefix and 32 in all wait, each holding its parsed body (32 × 68
+KiB of JSON, at most twice that as strings: about 4 MiB). With a level of the
+queue full, a newcomer that ranks ahead of that level's last-ranked waiter
+takes its place, and the waiter answers 429.
+
+One request's whole dispatch, a batch of 8 calls included, has 4 seconds
+(`RPC_DISPATCH_DEADLINE_MS`). Past it the request answers 503 with
+`Retry-After: 1`, gives its slot back, and starts no further call. A query or
+verifier child still running ends within its own bounds (a connection within
+2.5 seconds, the query within its 6.5-second timeout, the child at 3 seconds),
+and a transfer that commits afterwards is returned by sending it again.
+
+An honest read from a prefix that holds no slot fails only when every
+dispatched request runs to that deadline and the requests waiting ahead of it,
+from other prefixes holding none, number at least 8 (it waits past 4.5
+seconds) or fill the queue (it is refused at once). That takes at least 10
+coarse prefixes, 2 holding the 8 slots and 8 more waiting, and requests the
+store or the verifier take 4 seconds to answer. With reads answered in
+milliseconds it is served within the first few slots freed after it arrives.
+
+The source, aggregate and coarse prefix are the admission address key, its
+/24 or /48 and its /16 or /32 above. `GET /rpc/health` answers from the head
+read every second and after each accepted transfer, never takes a slot, and
+answers 503 once its last good read is more than 10 seconds old. The constants are in
 [`src/ledger/rpc.ts`](src/ledger/rpc.ts).
 
 `TRUST_LOCAL_PROXY=true` accepts Caddy's overwritten `X-Real-IP` only when the

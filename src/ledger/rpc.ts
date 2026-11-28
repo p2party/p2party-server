@@ -34,11 +34,73 @@ export const RPC_BODIES_PER_AGGREGATE = 16;
 export const RPC_BODIES_PER_COARSE_PREFIX = 64;
 export const RPC_BODIES = 2048;
 /**
- * Requests dispatched at once (database reads, the native verifier), per
- * source and in total: one source can never hold more than a quarter of them.
+ * Requests dispatched at once, that is, using the store or the native
+ * verifier, per source, per aggregate, per coarse prefix and in total;
+ * taken at every level or none and given back in a `finally`.
+ *
+ * The total is sized by what can run: the store's pool has 4 connections
+ * (store.ts), so at most 4 queries run at once, and 8 lets one request be
+ * ready behind each, waiting in the pool's queue for at most 2.5 s; a
+ * submit's verifier child runs without a connection, so at most 8 children
+ * run for dispatched requests, each killed at 3 s (native.ts). One source
+ * holds at most a quarter, one aggregate half, one coarse prefix three
+ * quarters, so any one prefix leaves 2 slots to every other.
+ *
+ * Requests that only read configuration (RPC_CONFIGURATION_METHODS), and
+ * requests answered before any store call (malformed, an unknown method, a
+ * transfer sent to a read-only replica), take no dispatch slot.
  */
 export const RPC_IN_FLIGHT_PER_SOURCE = 2;
+export const RPC_IN_FLIGHT_PER_AGGREGATE = 4;
+export const RPC_IN_FLIGHT_PER_COARSE_PREFIX = 6;
 export const RPC_IN_FLIGHT = 8;
+/**
+ * Requests that wait for a dispatch slot, per source, aggregate, coarse
+ * prefix and in total. A source then has at most 3 requests queued (2
+ * dispatched, 1 waiting). Each waiting request holds its parsed body, from
+ * at most 68 KiB of JSON: 32 * 68 KiB = 2.1 MiB of body text, at most twice
+ * that as JavaScript strings. With the total full, a newcomer takes the
+ * place of the waiter that ranks last (DispatchSlots) if it ranks ahead of
+ * it, so a few prefixes filling the queue cannot keep another out.
+ */
+export const RPC_WAITING_PER_SOURCE = 1;
+export const RPC_WAITING_PER_AGGREGATE = 4;
+export const RPC_WAITING_PER_COARSE_PREFIX = 8;
+export const RPC_WAITING = 32;
+/**
+ * The whole dispatch of one request, a batch of 8 calls included. At the
+ * deadline the request answers 503 with Retry-After and gives its slot back;
+ * no further call of it starts. A call still running then is not cancelled:
+ * a store query ends within its own bounds (2.5 s for a connection, then the
+ * 5 s statement and 6.5 s query timeouts), a verifier child at its 3 s kill.
+ * A transfer that commits afterwards is accepted, and sending it again
+ * returns its id. Each slot is abandoned at most once a deadline, so at most
+ * 8 * ceil(9 s / 4 s) = 24 abandoned calls run at once.
+ */
+export const RPC_DISPATCH_DEADLINE_MS = 4000;
+/**
+ * How long a request waits for a dispatch slot before answering 429 with
+ * Retry-After. Longer than the deadline, so every slot held when a request
+ * starts waiting is given back at least once before it gives up.
+ */
+export const RPC_DISPATCH_WAIT_MS = 4500;
+/** Methods answered from the configuration alone, without a dispatch slot. */
+export const RPC_CONFIGURATION_METHODS: readonly string[] = [
+  "demos_getGenesisHash",
+  "demos_chainId",
+  "eth_chainId",
+];
+/** Methods that use the store or the verifier: `call` below. */
+const STORE_METHODS = new Set([
+  "eth_blockNumber",
+  "eth_getBalance",
+  "demos_getHead",
+  "demos_getUnit",
+  "demos_getTransfer",
+  "demos_getTransferByHeight",
+  "demos_listUnspent",
+  "demos_sendRawTransfer",
+]);
 /** `/rpc/health` answers from a head read this often and after every accepted transfer. */
 export const RPC_HEAD_REFRESH_MS = 1000;
 /** A cached head older than this (its refresh keeps failing) answers 503. */
@@ -100,6 +162,200 @@ class Slots {
     const held = (this.byKey.get(key) ?? 1) - 1;
     if (held > 0) this.byKey.set(key, held);
     else this.byKey.delete(key);
+  }
+}
+
+type Levels = readonly [source: string, aggregate: string, coarse: string];
+
+interface Waiter {
+  levels: Levels;
+  arrival: number;
+  timer: ReturnType<typeof setTimeout>;
+  settle: (granted: boolean) => void;
+}
+
+/**
+ * Dispatch slots, limited per level and in total, and the requests waiting
+ * for one, handed out fairly.
+ *
+ * A request that fits every limit takes a slot at once. Otherwise it waits,
+ * for at most RPC_DISPATCH_WAIT_MS. Whenever a slot is given back, it goes to
+ * the waiting request that fits and ranks first, comparing, in order: the
+ * slots its coarse prefix holds, then its aggregate's, then its source's
+ * (fewer first); then when each of those was last given a slot (longer ago
+ * first, never first); then arrival. A prefix, aggregate or source that
+ * holds slots, or was served while another waited, therefore never takes a
+ * freed slot ahead of a waiting request from one that holds fewer or waited
+ * unserved. A request from a prefix holding no slot waits only behind
+ * requests that came earlier from other prefixes holding none, and each of
+ * those prefixes goes ahead of it once: a source that keeps asking cannot
+ * keep it waiting. A source already waiting is refused a second waiting
+ * request; a full aggregate, coarse prefix or total instead drops its
+ * last-ranked waiter (answered 429) when the newcomer ranks ahead of it, and
+ * refuses the newcomer otherwise.
+ *
+ * The maps hold only keys with a slot or a waiting request, so they cannot
+ * outgrow RPC_IN_FLIGHT + RPC_WAITING entries per level; nothing about a
+ * source is kept once it has neither.
+ */
+export class DispatchSlots {
+  private total = 0;
+  private readonly held = [new Map<string, number>(), new Map(), new Map()];
+  private readonly waitingAt = [
+    new Map<string, number>(),
+    new Map(),
+    new Map(),
+  ];
+  private readonly served = [new Map<string, number>(), new Map(), new Map()];
+  private readonly waiters: Waiter[] = [];
+  private sequence = 0;
+  constructor(
+    private readonly perLevel: readonly [number, number, number] = [
+      RPC_IN_FLIGHT_PER_SOURCE,
+      RPC_IN_FLIGHT_PER_AGGREGATE,
+      RPC_IN_FLIGHT_PER_COARSE_PREFIX,
+    ],
+    private readonly limit = RPC_IN_FLIGHT,
+    private readonly waitingPerLevel: readonly [number, number, number] = [
+      RPC_WAITING_PER_SOURCE,
+      RPC_WAITING_PER_AGGREGATE,
+      RPC_WAITING_PER_COARSE_PREFIX,
+    ],
+    private readonly waitingLimit = RPC_WAITING,
+    private readonly waitMs = RPC_DISPATCH_WAIT_MS,
+  ) {}
+
+  /** Resolves true with a slot taken, false when refused or waited out. */
+  acquire(levels: Levels): Promise<boolean> {
+    if (this.fits(levels)) {
+      this.take(levels);
+      return Promise.resolve(true);
+    }
+    const arrival = ++this.sequence;
+    // The finest full waiting level decides: its last-ranked waiter makes
+    // room, which also makes room at every coarser level it belongs to.
+    const full = [0, 1, 2].find(
+      (level) =>
+        (this.waitingAt[level]!.get(levels[level]!) ?? 0) >=
+        this.waitingPerLevel[level]!,
+    );
+    if (full === 0) return Promise.resolve(false);
+    if (full !== undefined || this.waiters.length >= this.waitingLimit) {
+      const among = this.waiters.filter(
+        (waiter) => full === undefined || waiter.levels[full] === levels[full],
+      );
+      const last = among.reduce<Waiter | undefined>(
+        (worst, waiter) =>
+          !worst || this.compare(waiter, worst) > 0 ? waiter : worst,
+        undefined,
+      );
+      if (!last || this.compare(last, { levels, arrival }) <= 0)
+        return Promise.resolve(false);
+      this.drop(last);
+      last.settle(false);
+    }
+    return new Promise((settle) => {
+      const waiter: Waiter = {
+        levels,
+        arrival,
+        settle,
+        timer: setTimeout(() => {
+          this.drop(waiter);
+          settle(false);
+        }, this.waitMs),
+      };
+      this.waiters.push(waiter);
+      levels.forEach((key, level) => {
+        const map = this.waitingAt[level]!;
+        map.set(key, (map.get(key) ?? 0) + 1);
+      });
+    });
+  }
+
+  release(levels: Levels): void {
+    this.total--;
+    levels.forEach((key, level) => {
+      const map = this.held[level]!;
+      const held = (map.get(key) ?? 1) - 1;
+      if (held > 0) map.set(key, held);
+      else map.delete(key);
+    });
+    this.forget(levels);
+    for (;;) {
+      let first: Waiter | undefined;
+      for (const waiter of this.waiters)
+        if (
+          this.fits(waiter.levels) &&
+          (!first || this.compare(waiter, first) < 0)
+        )
+          first = waiter;
+      if (!first) return;
+      this.drop(first);
+      this.take(first.levels);
+      first.settle(true);
+    }
+  }
+
+  private fits(levels: Levels): boolean {
+    return (
+      this.total < this.limit &&
+      levels.every(
+        (key, level) =>
+          (this.held[level]!.get(key) ?? 0) < this.perLevel[level]!,
+      )
+    );
+  }
+
+  private take(levels: Levels): void {
+    this.total++;
+    const at = ++this.sequence;
+    levels.forEach((key, level) => {
+      const map = this.held[level]!;
+      map.set(key, (map.get(key) ?? 0) + 1);
+      this.served[level]!.set(key, at);
+    });
+  }
+
+  /** Negative when `a` ranks ahead of `b`. */
+  private compare(
+    a: Pick<Waiter, "levels" | "arrival">,
+    b: Pick<Waiter, "levels" | "arrival">,
+  ): number {
+    for (const level of [2, 1, 0]) {
+      const map = this.held[level]!;
+      const difference =
+        (map.get(a.levels[level]!) ?? 0) - (map.get(b.levels[level]!) ?? 0);
+      if (difference !== 0) return difference;
+    }
+    for (const level of [2, 1, 0]) {
+      const map = this.served[level]!;
+      const difference =
+        (map.get(a.levels[level]!) ?? 0) - (map.get(b.levels[level]!) ?? 0);
+      if (difference !== 0) return difference;
+    }
+    return a.arrival - b.arrival;
+  }
+
+  private drop(waiter: Waiter): void {
+    const index = this.waiters.indexOf(waiter);
+    if (index < 0) return;
+    this.waiters.splice(index, 1);
+    clearTimeout(waiter.timer);
+    waiter.levels.forEach((key, level) => {
+      const map = this.waitingAt[level]!;
+      const waiting = (map.get(key) ?? 1) - 1;
+      if (waiting > 0) map.set(key, waiting);
+      else map.delete(key);
+    });
+    this.forget(waiter.levels);
+  }
+
+  /** Keys with neither a slot nor a waiting request keep nothing. */
+  private forget(levels: Levels): void {
+    levels.forEach((key, level) => {
+      if (!this.held[level]!.has(key) && !this.waitingAt[level]!.has(key))
+        this.served[level]!.delete(key);
+    });
   }
 }
 
@@ -202,6 +458,18 @@ async function reply(
       : failure(id, -32603, "Internal error");
   }
 }
+/** Whether answering `req` may use the store or the verifier. */
+const needsDispatch = (req: unknown, readOnly: boolean): boolean => {
+  if (req === null || typeof req !== "object" || Array.isArray(req))
+    return false;
+  const { method } = req as Record<string, unknown>;
+  return (
+    typeof method === "string" &&
+    STORE_METHODS.has(method) &&
+    !(readOnly && method === "demos_sendRawTransfer")
+  );
+};
+
 /**
  * The RPC handler. `source` is the requester's admission key (its IPv4
  * address or IPv6 /64, wsServer.ts) and `aggregate` its /24 or /48, so a few
@@ -213,7 +481,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
   // The total is the one above; this counts per aggregate only.
   const aggregateBodies = new Slots(RPC_BODIES_PER_AGGREGATE, Infinity);
   const coarseBodies = new Slots(RPC_BODIES_PER_COARSE_PREFIX, Infinity);
-  const inFlight = new Slots(RPC_IN_FLIGHT_PER_SOURCE, RPC_IN_FLIGHT);
+  const dispatchSlots = new DispatchSlots();
   const busyResponse = () =>
     Response.json(failure(null, busy().code, "Validator busy; retry"), {
       status: 429,
@@ -327,14 +595,14 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       aggregateBodies.give(aggregate);
       coarseBodies.give(coarse);
     }
-    if (!inFlight.free(source)) return busyResponse();
-    inFlight.take(source);
-    try {
+    if (Array.isArray(input) && (!input.length || input.length > 8))
+      return json(failure(null, -32600, "Invalid request"));
+    /** The answer; with `expired` true, no further call starts. */
+    const answer = async (expired: () => boolean) => {
       if (Array.isArray(input)) {
-        if (!input.length || input.length > 8)
-          return json(failure(null, -32600, "Invalid request"));
         const results = [];
         for (const item of input) {
+          if (expired()) break;
           const r = await reply(store, item, readOnly, accepted);
           if (r !== undefined) results.push(r);
         }
@@ -346,8 +614,37 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       return result === undefined
         ? new Response(null, { status: 204, headers: responseHeaders })
         : json(result);
+    };
+    if (
+      !(Array.isArray(input) ? input : [input]).some((item) =>
+        needsDispatch(item, readOnly),
+      )
+    )
+      return answer(() => false);
+    const levels = [source, aggregate, coarse] as const;
+    if (!(await dispatchSlots.acquire(levels))) return busyResponse();
+    let expired = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const work = answer(() => expired);
+      const outcome = await Promise.race([
+        work,
+        new Promise<undefined>((done) => {
+          deadline = setTimeout(() => {
+            expired = true;
+            done(undefined);
+          }, RPC_DISPATCH_DEADLINE_MS);
+        }),
+      ]);
+      if (outcome) return outcome;
+      work.catch(() => {});
+      return Response.json(failure(null, busy().code, "Request timed out"), {
+        status: 503,
+        headers: { ...responseHeaders, "retry-after": "1" },
+      });
     } finally {
-      inFlight.give(source);
+      clearTimeout(deadline);
+      dispatchSlots.release(levels);
     }
   };
   /**
