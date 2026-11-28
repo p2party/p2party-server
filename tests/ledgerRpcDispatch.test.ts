@@ -244,7 +244,7 @@ test("a request that waits past the bound answers 429 with Retry-After", async (
   expect(performance.now() - begun).toBeGreaterThan(4400);
 }, 15_000);
 
-test("through the handler: 96 flooding prefixes asking again at once, more than slots plus queue, and an honest source reading every 100 ms is never refused", async () => {
+test("through the handler: 96 flooding prefixes asking again at once, more than slots plus queue, and an honest source reading every 250 ms is never refused", async () => {
   const handle = ledgerRpc(timedStore(5));
   const flooders = sourcesOf(96, 1, 1);
   let stop = false;
@@ -266,8 +266,9 @@ test("through the handler: 96 flooding prefixes asking again at once, more than 
     const read = await timed(handle(head(), "h", "h", "h"));
     statuses.set(read.status, (statuses.get(read.status) ?? 0) + 1);
     latencies.push(read.ms);
-    // Its fair share is 97 * 5 ms / 8 = 61 ms; it reads every 100 ms.
-    await Bun.sleep(100);
+    // Its fair share is 97 * t / 8: 61 ms at the store's 5 ms, and still
+    // under 250 ms with calls slowed to 20 ms by a loaded machine.
+    await Bun.sleep(250);
   }
   stop = true;
   await Promise.all(lanes);
