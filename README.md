@@ -180,11 +180,11 @@ can join across workers.
 | `NEW_IDENTITIES_PER_SOURCE_PER_MINUTE`             |       6 | New proved identities per address key, refilling continuously                                             |
 | `NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE`          |      12 | New proved identities per IPv4 /24 or IPv6 /48                                                            |
 | `NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE`      |      60 | New proved identities per IPv4 /16 or IPv6 /32                                                            |
-| `NEW_IDENTITIES_PER_MINUTE`                        |    1200 | Process-wide backstop for new identities (100 aggregates' worth)                                          |
+| `NEW_IDENTITIES_PER_MINUTE`                        |    1200 | Fleet-wide backstop for new identities (100 aggregates' worth)                                            |
 | `NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE`            |      30 | New room memberships per address key, refilling continuously                                              |
 | `NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE`         |      60 | New room memberships per IPv4 /24 or IPv6 /48                                                             |
 | `NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE`     |     300 | New room memberships per IPv4 /16 or IPv6 /32                                                             |
-| `NEW_MEMBERSHIPS_PER_MINUTE`                       |    6000 | Process-wide backstop for new memberships (100 aggregates' worth)                                         |
+| `NEW_MEMBERSHIPS_PER_MINUTE`                       |    6000 | Fleet-wide backstop for new memberships (100 aggregates' worth)                                           |
 | `NEW_MEMBERSHIPS_PER_NEW_IDENTITY`                 |       8 | New memberships an identity created now may make at once; one more a minute                               |
 | `MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE`             |       8 | How much that allowance grows per full hour of the identity's age, up to `MAX_ROOMS_PER_IDENTITY`         |
 | `MAX_PERSISTENT_IDENTITIES`                        |  100000 | Hard cap on durable peer rows of any age; existing identities can reconnect at capacity                   |
@@ -248,13 +248,18 @@ their audience.
 
 ### Creation budgets
 
-New identities and new room memberships are charged to continuously
-refilling buckets, each holding one minute's worth: the address key's, its
-aggregate's, its coarse prefix's, and a process-wide backstop. All are charged
-together or none.
-There is no shared window whose start a set of sources can race for: twenty
-sources at full speed each take their own 6 identities and 30 memberships a
-minute and leave every other source's buckets full. The backstops sit well
+A new identity or membership consumes its worker's address, aggregate, coarse
+prefix and process allowances. PostgreSQL also charges a fleet-wide counter
+in the same transaction as the new row. Each UTC minute has one counter for
+each kind. A failed transaction spends no fleet allowance. The database
+stores only the minute, kind and count. Each limit in the table above applies
+per worker, except the two fleet creation counters, the persistent identity
+ceiling and the durable room membership counts.
+
+Use a source-address hash at the proxy to keep an address on the same
+worker. Without affinity, a source can use its local limit on each worker.
+Different addresses in a shared aggregate can still reach different workers.
+The backstops sit well
 above that: 1,200 identities and 6,000 memberships a minute are reached only
 by 100 aggregates spread over 20 coarse prefixes at their full rates (1,200 /
 12 and / 60, 6,000 / 60 and / 300). PostgreSQL absorbs 100 membership inserts

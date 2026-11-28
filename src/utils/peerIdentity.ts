@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
+import { chargeCreation } from "../db/creationWindow";
 import { requireLiveWorker } from "../db/workerLease";
 import { SERVER_ID } from "../serverId";
 import { admission, admissionLimits } from "./admission";
@@ -110,6 +111,7 @@ export const createPersistVerifiedIdentity =
     serverId: string = SERVER_ID,
     refundCreation: (ws: P2PartyWSClient) => void = refundIdentityCreation,
     checkWorker?: typeof requireLiveWorker,
+    chargeFleet?: typeof chargeCreation,
   ) =>
   async (ws: P2PartyWSClient): Promise<IdentityCommit | false> => {
     if (!ws.data.isVerified || ws.readyState !== 1) return false;
@@ -181,6 +183,7 @@ export const createPersistVerifiedIdentity =
             // A lowered ceiling may require several bounded passes. Commit
             // the removals even when this request still cannot claim a slot.
             if (identities >= maxIdentities) return null;
+            if (chargeFleet) await chargeFleet(transaction, "identity");
           }
           if (!ws.data.isVerified || ws.readyState !== 1)
             throw new Error("Authentication socket closed");
@@ -253,6 +256,7 @@ export const persistVerifiedIdentity = createPersistVerifiedIdentity(
   SERVER_ID,
   undefined,
   requireLiveWorker,
+  chargeCreation,
 );
 
 /**

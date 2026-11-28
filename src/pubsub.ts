@@ -1,5 +1,6 @@
 import pg from "pg";
 import { retireWorker, WORKER_LEASE_MS } from "./db/workerLease";
+import { expireCreationWindows } from "./db/creationWindow";
 import databaseDeadlines from "./db/deadlines.json";
 
 import { postgresConnection } from "./db/ssl";
@@ -555,6 +556,7 @@ export const initPubSub = async (): Promise<void> => {
 
   pendingSignalSweep = startRoutingMaintenance(async () => {
     await sweepStalePendingSignals();
+    await expireCreationWindows(prisma);
     // Each commit retires at most eight identities and records their departure
     // frames atomically. Other workers may finish subsequent batches.
     while (await retireWorker(prisma)) {}

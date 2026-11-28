@@ -1,5 +1,6 @@
 import { createTurnCredentials } from "./socketAuth";
 import { isCurrentVerifiedSocket } from "./socketAuth";
+import { chargeCreation } from "../db/creationWindow";
 import { requireRoomLocator } from "./roomIdentifier";
 import {
   runMembershipMutation,
@@ -114,6 +115,7 @@ const handleRoomWithClient = async (
             throw new RoomRequestRefused("Room member capacity reached");
           if (!wasMember && !membershipBudget.newMembership(peer.createdAt))
             throw new RoomRequestRefused("Room membership capacity reached");
+          if (!wasMember) await chargeCreation(tx, "membership");
           await tx.room.update({
             where: { id: room.id },
             data: {

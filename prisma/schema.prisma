@@ -97,3 +97,12 @@ model Worker {
 
   @@index([lastSeenAt])
 }
+
+/// Aggregate creation counters. No request or network identifiers are stored.
+model CreationWindow {
+  kind   String   @db.VarChar(16)
+  minute DateTime @db.Timestamptz()
+  count  Int
+
+  @@id([kind, minute])
+}
