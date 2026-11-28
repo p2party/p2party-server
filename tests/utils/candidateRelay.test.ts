@@ -121,7 +121,8 @@ const roomStore = () => {
     // the target server, the target peer, the kind, the payload and the
     // channel woken in the same statement.
     $queryRaw: async (_sql: TemplateStringsArray, ...values: unknown[]) => {
-      const [serverId, peerId, , , channel] = values as string[];
+      const [serverId, peerId] = values as string[];
+      const channel = values.at(-1);
       queries.push(`queue(${serverId}, ${peerId}) + pg_notify(${channel})`);
       return [{ queued: 1n }];
     },

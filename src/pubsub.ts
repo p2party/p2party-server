@@ -1,4 +1,5 @@
 import pg from "pg";
+import { retireWorker, WORKER_LEASE_MS } from "./db/workerLease";
 import databaseDeadlines from "./db/deadlines.json";
 
 import { postgresConnection } from "./db/ssl";
@@ -101,7 +102,6 @@ let pendingSignalSweep: ReturnType<typeof setInterval> | undefined;
 let claimReconciliation: ReturnType<typeof setInterval> | undefined;
 
 type RoutingStore = Pick<ProcessPrismaClient, "peer" | "pendingSignal">;
-type ActivityClient = Pick<pg.Client, "query">;
 
 /**
  * What queueing a row for another process needs: one statement on the pool
@@ -135,7 +135,9 @@ const queueForServer = async (
   const rows = await store.$queryRaw<{ queued: bigint }[]>`
     WITH queued AS (
       INSERT INTO "PendingSignal" (id, "targetServerId", "targetPeerId", kind, payload)
-      VALUES (gen_random_uuid(), ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload})
+      SELECT gen_random_uuid(), ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload}
+      WHERE EXISTS (SELECT 1 FROM "Worker" WHERE "serverId"=${serverId}
+        AND "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond' FOR SHARE)
       RETURNING 1
     ), woken AS (
       SELECT pg_notify(${channelOf(serverId)}, '') FROM queued
@@ -421,79 +423,9 @@ export const startRoutingMaintenance = (
   return every(run, PENDING_SIGNAL_SWEEP_MS);
 };
 
-/**
- * The application_name of a process's LISTEN session. The session is the
- * process's liveness heartbeat: PostgreSQL ends it when the process exits or
- * its connection drops, and a process that has none cannot be woken to drain.
- */
+/** Diagnostic name for this process's notification session. */
 export const routingSessionName = (serverId: string): string =>
   `${ROUTING_SESSION_PREFIX}${serverId}`;
-
-/** Which of `serverIds` have a LISTEN session connected to PostgreSQL now. */
-export const connectedServerIds = async (
-  client: ActivityClient,
-  serverIds: readonly string[],
-): Promise<Set<string>> => {
-  const result = await client.query<{ application_name: string }>(
-    "SELECT application_name FROM pg_stat_activity WHERE application_name = ANY($1::text[])",
-    [serverIds.map(routingSessionName)],
-  );
-  return new Set(
-    result.rows.map(({ application_name }) =>
-      application_name.slice(ROUTING_SESSION_PREFIX.length),
-    ),
-  );
-};
-
-/**
- * Clear the routing state of processes that died without shutting down.
- *
- * After SIGKILL, an OOM kill or a crash, peers that have not reconnected keep
- * `serverId` set to the dead process, and sendToPeer keeps queueing their
- * signals (SDP and ICE, with IP addresses) for a process that will never
- * drain them. Every server id named by a claim or a queued row, other than
- * this process's, is checked against the live LISTEN sessions; the claims and
- * rows of ids without one are cleared. A sibling's session exists before it
- * claims any peer, so a live sibling is never cleared. Throws, clearing
- * nothing, when liveness cannot be read.
- *
- * Returns the server ids that were cleared.
- */
-export const clearDeadServerState = async (
-  store: RoutingStore,
-  isConnected: (serverIds: string[]) => Promise<Set<string>>,
-  self: string = SERVER_ID,
-): Promise<string[]> => {
-  // GROUP BY in SQL, over the serverId and targetServerId indexes: one row
-  // per server id, never every peer or queued signal.
-  const claims = await store.peer.groupBy({
-    by: ["serverId"],
-    where: { serverId: { not: null } },
-  });
-  const addressed = await store.pendingSignal.groupBy({
-    by: ["targetServerId"],
-  });
-  const foreign = [
-    ...new Set([
-      ...claims.map(({ serverId }) => serverId),
-      ...addressed.map(({ targetServerId }) => targetServerId),
-    ]),
-  ].filter((id): id is string => id !== null && id !== self);
-  if (foreign.length === 0) return [];
-
-  const live = await isConnected(foreign);
-  const dead = foreign.filter((id) => !live.has(id));
-  if (dead.length === 0) return [];
-
-  await store.peer.updateMany({
-    where: { serverId: { in: dead } },
-    data: { serverId: null, socketGeneration: null },
-  });
-  await store.pendingSignal.deleteMany({
-    where: { targetServerId: { in: dead } },
-  });
-  return dead;
-};
 
 /**
  * Open the LISTEN connection. Must run once at startup, before sockets are
@@ -621,21 +553,11 @@ export const initPubSub = async (): Promise<void> => {
   routingQueue = prisma;
   safetyPoll = setInterval(() => void drain(), SAFETY_POLL_MS);
 
-  // LISTEN is ready. Maintenance can wait for a busy database without
-  // delaying health or peer admission. Retry the startup liveness cleanup
-  // after a failed pass, then keep only the age sweep on the periodic timer.
-  let checkedLiveness = false;
   pendingSignalSweep = startRoutingMaintenance(async () => {
     await sweepStalePendingSignals();
-    const client = listenClient;
-    if (checkedLiveness || !client) return;
-    const cleared = await clearDeadServerState(prisma, (serverIds) =>
-      connectedServerIds(client, serverIds),
-    );
-    checkedLiveness = true;
-    console.info(
-      `p2party: startup cleared the routing state of ${String(cleared.length)} stopped server id(s)`,
-    );
+    // Each commit retires at most eight identities and records their departure
+    // frames atomically. Other workers may finish subsequent batches.
+    while (await retireWorker(prisma)) {}
   });
   claimReconciliation = startClaimReconciliation();
 };
@@ -765,7 +687,7 @@ export const evictReplacedClaim = async (
  * was replaced, and its eviction row did not arrive. Each socket's generation
  * is recorded before the query and compared after it, so a socket that became
  * current here meanwhile (with its own, newer claim) is left alone, as is a
- * socket still activating. A cleared claim (null) is not a replacement.
+ * socket still activating. A cleared claim closes with a retryable restart code.
  * Returns how many sockets were closed.
  */
 export const closeSocketsClaimedElsewhere = async (
@@ -783,19 +705,29 @@ export const closeSocketsClaimedElsewhere = async (
   const ids = [...current.keys()];
   let closed = 0;
   for (let start = 0; start < ids.length; start += CLAIM_RECONCILIATION_BATCH) {
-    const claimedElsewhere = await store.peer.findMany({
-      where: {
-        id: { in: ids.slice(start, start + CLAIM_RECONCILIATION_BATCH) },
-        AND: [{ serverId: { not: null } }, { serverId: { not: self } }],
-      },
-      select: { id: true },
+    const batch = ids.slice(start, start + CLAIM_RECONCILIATION_BATCH);
+    const rows = await store.peer.findMany({
+      where: { id: { in: batch } },
+      select: { id: true, serverId: true, socketGeneration: true },
     });
-    for (const { id } of claimedElsewhere) {
+    const claims = new Map(rows.map((row) => [row.id, row]));
+    for (const id of batch) {
       const generation = current.get(id)!;
       const ws = clients.get(id);
       if (
-        ws?.data.socketGeneration === generation &&
-        !hasPendingActivation(clients, id) &&
+        !ws ||
+        ws.data.socketGeneration !== generation ||
+        !ws.data.isVerified ||
+        hasPendingActivation(clients, id)
+      )
+        continue;
+      const claim = claims.get(id);
+      if (!claim?.serverId) {
+        ws.data.isVerified = false;
+        ws.close(1012, "Signaling claim expired");
+        closed++;
+      } else if (
+        (claim.serverId !== self || claim.socketGeneration !== generation) &&
         evictSocket(clients, id, generation)
       )
         closed++;

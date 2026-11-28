@@ -197,6 +197,8 @@ describe("eviction from another instance", () => {
         PEER_ID,
         "evict",
         "gen-on-the-other-instance",
+        ELSEWHERE,
+        30000,
         `server_${ELSEWHERE}`,
       ],
     ]);
@@ -257,18 +259,13 @@ describe("claim reconciliation", () => {
     duringQuery: () => void = () => {},
   ) => ({
     peer: {
-      findMany: async (query: {
-        where: {
-          id: { in: string[] };
-          AND: [{ serverId: { not: null } }, { serverId: { not: string } }];
-        };
-        select: { id: true };
-      }) => {
+      findMany: async (query: { where: { id: { in: string[] } } }) => {
         duringQuery();
-        const self = query.where.AND[1].serverId.not;
-        return query.where.id.in
-          .filter((id) => claims[id] != null && claims[id] !== self)
-          .map((id) => ({ id }));
+        return query.where.id.in.map((id) => ({
+          id,
+          serverId: claims[id],
+          socketGeneration: null,
+        }));
       },
     },
   });
@@ -290,18 +287,20 @@ describe("claim reconciliation", () => {
     expect(live(clients, [old])).toEqual([]);
   });
 
-  test("reconciliation spares a cleared claim, its own claim and a socket that became current meanwhile", async () => {
-    for (const claim of [null, HERE]) {
+  test("reconciliation closes an unclaimed socket and spares a socket that became current meanwhile", async () => {
+    {
       const clients = new Map<string, P2PartyWSClient>();
       const old = await establishedSocket(clients, claimStore());
       expect(
         await closeSocketsClaimedElsewhere(
-          claimsTable({ [PEER_ID]: claim }) as never,
+          claimsTable({ [PEER_ID]: null }) as never,
           clients,
           HERE,
         ),
-      ).toBe(0);
-      expect(live(clients, [old])).toEqual(["old"]);
+      ).toBe(1);
+      expect(old.closeArgs).toEqual([
+        { code: 1012, reason: "Signaling claim expired" },
+      ]);
     }
 
     // A newer socket here commits and becomes current while the query runs:

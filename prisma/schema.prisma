@@ -88,3 +88,12 @@ model PendingSignal {
   @@index([targetServerId])
   @@index([createdAt])
 }
+
+/// Lease maintained over the request pool. All workers use the database clock.
+model Worker {
+  serverId   String   @id @db.VarChar(36)
+  startedAt  DateTime @default(now()) @db.Timestamptz()
+  lastSeenAt DateTime @default(now()) @db.Timestamptz()
+
+  @@index([lastSeenAt])
+}

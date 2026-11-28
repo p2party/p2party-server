@@ -63,6 +63,7 @@ export class P2PartyWS {
   private server: Server<P2PartyWSData>;
   /** Set by stop: every connection is ended, so none still holds bytes. */
   private stopping = false;
+  private readonly sockets = new Set<P2PartyWSClient>();
 
   /**
    * @param port - The port number to listen on
@@ -78,11 +79,17 @@ export class P2PartyWS {
       aggregate: string,
       coarse: string,
     ) => Promise<Response>,
+    canServe: () => boolean = () => true,
   ) {
     this.server = Bun.serve({
       ...(ledgerHandler && { maxRequestBodySize: 68 * 1024 }),
       websocket: {
         open: (ws: P2PartyWSClient) => {
+          this.sockets.add(ws);
+          if (!canServe()) {
+            ws.close(1012, "Signaling worker restarting");
+            return;
+          }
           if (ws.data.legacyUpgrade) {
             ws.close(
               PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
@@ -109,19 +116,25 @@ export class P2PartyWS {
           handleConnection(ws);
         },
 
-        message: (ws: P2PartyWSClient, message: P2PartyWSMsg) =>
-          handleSocketMessageIngress(
+        message: (ws: P2PartyWSClient, message: P2PartyWSMsg) => {
+          if (!canServe()) {
+            ws.close(1012, "Signaling worker restarting");
+            return;
+          }
+          return handleSocketMessageIngress(
             wsClients,
             ws,
             message,
             handleMessageWithEvents,
-          ),
+          );
+        },
 
         drain: (ws: P2PartyWSClient) => {
           noteSocketDrained(ws);
         },
 
         close: async (ws: P2PartyWSClient, _code: number, _message: string) => {
+          this.sockets.delete(ws);
           closeSocketMessageQueue(ws);
           // Bytes it may still hold stay counted until Bun frees them
           // (SOCKET_LINGER_MS in admission.ts gives the rule); a stop ends
@@ -209,6 +222,11 @@ export class P2PartyWS {
           req.headers.get("x-real-ip"),
           process.env.TRUST_LOCAL_PROXY === "true",
         );
+        if (!canServe())
+          return new Response("Worker temporarily unavailable", {
+            status: 503,
+            headers: { "retry-after": "1" },
+          });
         // Browsers send Origin and a page cannot change it: a disallowed
         // origin is refused, and only a trusted one draws on the trusted
         // pool of per-source budgets (admission.ts).
@@ -269,6 +287,14 @@ export class P2PartyWS {
    * unsent bytes: the close handlers release their seats at once, and every
    * linger still pending ends (admission.settleLingering), its timer cleared.
    */
+  fence(): void {
+    for (const ws of this.sockets) {
+      ws.data.isVerified = false;
+      closeSocketMessageQueue(ws);
+      ws.close(1012, "Signaling worker restarting");
+    }
+  }
+
   stop(): void {
     this.stopping = true;
     void this.server.stop(true);

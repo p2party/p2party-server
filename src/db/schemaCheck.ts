@@ -18,6 +18,7 @@ export const BUILD_MIGRATIONS: readonly string[] = [
   "20261127000000_rekey_peers_to_derived_ids",
   "20261127000100_routing_claim_owner",
   "20261127180000_index_identity_authentication",
+  "20261128200000_worker_leases",
 ];
 
 /**

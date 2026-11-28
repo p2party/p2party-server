@@ -106,52 +106,16 @@ describe("cross-instance signal routing", () => {
 });
 
 describe("data ownership", () => {
-  test("startup sweeps by age, then clears dead servers by LISTEN-session liveness", () => {
-    // A live owner drains within one safety poll, so rows past the age limit
-    // are undeliverable wherever they are addressed (behaviour is covered in
-    // pubsub.routingRetention.test.ts). Claims are cleared only for server ids
-    // without a connected LISTEN session, which a sibling opens before it
-    // claims any peer.
+  test("routing maintenance runs lease expiry after queue retention", () => {
     const init = /export const initPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    const naming = init.indexOf("routingSessionName(SERVER_ID)");
-    const listen = init.indexOf("query(`LISTEN");
-    const clearDead = init.indexOf("clearDeadServerState(prisma");
-    const sweep = init.indexOf("sweepStalePendingSignals()");
-    const periodic = init.indexOf("startRoutingMaintenance(async");
-    expect(naming).toBeGreaterThan(-1);
-    expect(listen).toBeGreaterThan(naming);
-    // The age sweep runs first, so the liveness check only groups rows that
-    // are younger than the age limit.
-    expect(sweep).toBeGreaterThan(listen);
-    expect(clearDead).toBeGreaterThan(sweep);
-    expect(init).toContain("connectedServerIds(client, serverIds)");
-    expect(periodic).toBeGreaterThan(listen);
-    expect(periodic).toBeLessThan(sweep);
-    expect(init).not.toContain("await startRoutingMaintenance");
-    const shutdown =
-      /export const shutdownPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    expect(shutdown).toContain("clearInterval(pendingSignalSweep)");
-  });
-
-  test("startup logs how many server ids it cleared, and nothing else about them", () => {
-    // The behaviour of the clearing is covered in pubsub.routingRetention;
-    // initPubSub itself needs a live database, so its log line is read here.
-    const init = /export const initPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    const infos = [...init.matchAll(/console\.info\(([\s\S]*?)\);/g)].map(
-      ([, args]) => args!,
+    expect(init.indexOf("sweepStalePendingSignals()")).toBeGreaterThan(
+      init.indexOf("startRoutingMaintenance(async"),
     );
-    expect(infos).toHaveLength(1);
-    // One template literal whose only interpolation is the count: the array
-    // itself, or any id from it, never reaches the log.
-    const message = infos[0]!.trim();
-    expect(message).toMatch(/^`[^`]*`,?$/);
-    expect(message.match(/\$\{/g)).toHaveLength(1);
-    expect(message).toContain("${String(cleared.length)}");
-    expect(init.indexOf("console.info(")).toBeGreaterThan(
-      init.indexOf("clearDeadServerState(prisma"),
+    expect(init.indexOf("retireWorker(prisma)")).toBeGreaterThan(
+      init.indexOf("sweepStalePendingSignals()"),
     );
+    expect(pubsub).not.toContain("pg_stat_activity");
   });
-
   test("shutdown deletes only this instance's rows", () => {
     const body =
       /export const shutdownPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";

@@ -3,6 +3,8 @@ import { LedgerStore } from "./ledger/store";
 import { ledgerRpc } from "./ledger/rpc";
 import { requireSignalingHost } from "./utils/loginProof";
 import { P2PartyWS } from "./wsServer";
+import { prisma } from "./prismaClient";
+import { startWorkerLease } from "./db/workerLease";
 import { startupDatabaseCheck } from "./db/schemaCheck";
 import { assertSecureTurnSecret } from "./utils/socketAuth";
 import { peerLogTag } from "./utils/logTag";
@@ -97,14 +99,23 @@ const ledger = configuredLedger
   ? new LedgerStore(configuredLedger, process.env.DATABASE_URL!)
   : undefined;
 if (ledger) await ledger.initialize();
+let wsServer: P2PartyWS | undefined;
+const workerLease = await startWorkerLease(prisma, () => wsServer?.fence());
 await initPubSub();
 const roomRetention = startRoomRetention();
 
-new P2PartyWS(port, events, signalingHost, ledger && ledgerRpc(ledger));
+wsServer = new P2PartyWS(
+  port,
+  events,
+  signalingHost,
+  ledger && ledgerRpc(ledger),
+  workerLease.allowsTraffic,
+);
 
 // Release this instance's peer claims and routing rows on the way out, so a
 // reconnecting peer is not routed to a process that no longer exists.
 const shutdown = (signal: NodeJS.Signals) => {
+  workerLease.stop();
   clearInterval(roomRetention);
   void Promise.all([shutdownPubSub(), ledger?.close()])
     .catch((error: unknown) => {

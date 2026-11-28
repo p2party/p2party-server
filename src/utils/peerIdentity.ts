@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
+import { requireLiveWorker } from "../db/workerLease";
 import { SERVER_ID } from "../serverId";
 import { admission, admissionLimits } from "./admission";
 import { OverloadRefusal } from "./socketAuth";
@@ -110,6 +111,7 @@ export const createPersistVerifiedIdentity =
     now: () => number = Date.now,
     serverId: string = SERVER_ID,
     refundCreation: (ws: P2PartyWSClient) => void = refundIdentityCreation,
+    checkWorker?: typeof requireLiveWorker,
   ) =>
   async (ws: P2PartyWSClient): Promise<IdentityCommit | false> => {
     if (!ws.data.isVerified || ws.readyState !== 1) return false;
@@ -135,6 +137,7 @@ export const createPersistVerifiedIdentity =
     const attempt = () =>
       prisma.$transaction(
         async (transaction): Promise<IdentityCommit | null> => {
+          if (checkWorker) await checkWorker(transaction, serverId);
           pruned = 0; // Report only rows removed by the committed attempt.
           // The claim this commit replaces, read in the transaction that
           // replaces it.
@@ -225,8 +228,15 @@ export const createPersistVerifiedIdentity =
     }
   };
 
-export const persistVerifiedIdentity =
-  createPersistVerifiedIdentity(sharedPrisma);
+export const persistVerifiedIdentity = createPersistVerifiedIdentity(
+  sharedPrisma,
+  undefined,
+  undefined,
+  undefined,
+  SERVER_ID,
+  undefined,
+  requireLiveWorker,
+);
 
 /**
  * Take back what a committed authentication wrote, for a socket that then

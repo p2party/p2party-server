@@ -11,6 +11,8 @@ speak signaling protocol 5.
 
 ## [0.3.0] — 2026-11-28
 
+- Breaking schema change: worker leases track liveness through PostgreSQL. A worker that loses its lease closes sockets with retryable code 1012. Surviving workers recover its claims and notify remaining room members. Notification connections reconnect independently of the request pool.
+
 Signaling protocol 5 is unchanged, and SDK 0.15 clients keep working within the
 limits below. [Admission and database security](README.md#admission-and-database-security)
 

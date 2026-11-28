@@ -5,8 +5,6 @@ import {
   PENDING_SIGNAL_SWEEP_BATCH,
   PENDING_SIGNAL_SWEEP_MAX_BATCHES,
   SERVER_ID,
-  clearDeadServerState,
-  connectedServerIds,
   routingSessionName,
   startRoutingMaintenance,
   sweepStalePendingSignals,
@@ -133,25 +131,6 @@ const routingStore = (
       },
     },
   } as never;
-};
-
-/** pg_stat_activity as the LISTEN sessions of running processes populate it. */
-const fakeActivity = (sessionNames: string[]) => {
-  const queries: string[] = [];
-  return {
-    queries,
-    client: {
-      query: async (text: string, values: [string[]]) => {
-        queries.push(text);
-        expect(text).toContain("pg_stat_activity");
-        return {
-          rows: sessionNames
-            .filter((name) => values[0].includes(name))
-            .map((application_name) => ({ application_name })),
-        };
-      },
-    } as never,
-  };
 };
 
 const signal = (
@@ -290,80 +269,6 @@ describe("routing state retention", () => {
     );
     expect(await sweepStalePendingSignals(store, now)).toBe(7);
     expect(big).toEqual([]);
-  });
-
-  test("startup clears claims of a dead server id", async () => {
-    const now = Date.now();
-    const peers: PeerRow[] = [
-      { id: "00000000-0000-4000-8000-000000000001", serverId: DEAD },
-      { id: "00000000-0000-4000-8000-000000000002", serverId: LIVE },
-      { id: "00000000-0000-4000-8000-000000000003", serverId: SERVER_ID },
-      { id: "00000000-0000-4000-8000-000000000004", serverId: null },
-    ];
-    // A fresh row to the dead process survives an age sweep; only the
-    // liveness check can remove it.
-    const signals = [
-      signal("to-dead", DEAD, now),
-      signal(
-        "to-dead-nobody-claims",
-        "33333333-3333-4333-8333-333333333333",
-        now,
-      ),
-      signal("to-live", LIVE, now),
-      signal("to-self", SERVER_ID, now),
-    ];
-    const activity = fakeActivity([
-      routingSessionName(LIVE),
-      routingSessionName(SERVER_ID),
-      "psql",
-    ]);
-
-    const cleared = await clearDeadServerState(
-      routingStore(peers, signals),
-      (ids) => connectedServerIds(activity.client, ids),
-    );
-
-    expect(cleared.sort()).toEqual(
-      [DEAD, "33333333-3333-4333-8333-333333333333"].sort(),
-    );
-    expect(peers.map(({ serverId }) => serverId)).toEqual([
-      null,
-      LIVE,
-      SERVER_ID,
-      null,
-    ]);
-    expect(signals.map(({ id }) => id)).toEqual(["to-live", "to-self"]);
-    expect(activity.queries).toHaveLength(1);
-  });
-
-  test("startup clears nothing when liveness cannot be read", async () => {
-    const peers: PeerRow[] = [
-      { id: "00000000-0000-4000-8000-000000000001", serverId: DEAD },
-    ];
-    const signals = [signal("to-dead", DEAD, Date.now())];
-
-    await expect(
-      clearDeadServerState(routingStore(peers, signals), async () => {
-        throw new Error("pg_stat_activity unavailable");
-      }),
-    ).rejects.toThrow("pg_stat_activity unavailable");
-    expect(peers[0]!.serverId).toBe(DEAD);
-    expect(signals).toHaveLength(1);
-  });
-
-  test("a process with no foreign server ids issues no liveness query", async () => {
-    const activity = fakeActivity([]);
-    const peers: PeerRow[] = [
-      { id: "00000000-0000-4000-8000-000000000003", serverId: SERVER_ID },
-    ];
-    expect(
-      await clearDeadServerState(
-        routingStore(peers, [signal("to-self", SERVER_ID, Date.now())]),
-        (ids) => connectedServerIds(activity.client, ids),
-      ),
-    ).toEqual([]);
-    expect(activity.queries).toEqual([]);
-    expect(peers[0]!.serverId).toBe(SERVER_ID);
   });
 
   test("a routing session name fits PostgreSQL's application_name limit", () => {
