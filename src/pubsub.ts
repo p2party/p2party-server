@@ -287,7 +287,7 @@ export const createPendingSignalDrain = (
   const pass = async (mine: number): Promise<void> => {
     const signals = await store.pendingSignal.findMany({
       where: { targetServerId: self },
-      orderBy: { createdAt: "asc" },
+      orderBy: { sequence: "asc" },
     });
     if (mine !== epoch) return;
     const queued = new Set(signals.map(({ id }) => id));

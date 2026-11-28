@@ -1,3 +1,4 @@
+import { WORKER_LEASE_MS } from "../db/workerLease";
 import { prisma as sharedPrisma } from "../prismaClient";
 
 import type { ProcessPrismaClient } from "../prismaClient";
@@ -37,7 +38,7 @@ interface HandlePeersDependencies {
 }
 
 const handlePeersWithClient = async (
-  prisma: HandlePeersPrisma,
+  prisma: HandlePeersPrisma & Pick<ProcessPrismaClient, "$queryRaw">,
   clients: Map<string, P2PartyWSClient>,
   send: SendToPeerOnServer,
   fromPeerId: string,
@@ -141,7 +142,16 @@ const handlePeersWithClient = async (
       // reach the requester as `peers` deltas. The SDK applies a snapshot
       // only when one arrives for its current rosterRequestId, so a missing
       // one leaves its known membership as it was until a later request.
-      if (rosterRequestId && (ws.data.admission?.rosterSnapshot() ?? true))
+      if (rosterRequestId && (ws.data.admission?.rosterSnapshot() ?? true)) {
+        const claimed = await prisma.$queryRaw<
+          { id: string; generation: string }[]
+        >`
+          SELECT p.id,p."socketGeneration" AS generation FROM "_PeerRooms" m
+          JOIN "Peer" p ON p.id=m."A" JOIN "Worker" w ON w."serverId"=p."serverId"
+          WHERE m."B"=${roomId}::uuid AND p."socketGeneration" IS NOT NULL
+            AND w."lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond'`;
+        if (!isCurrentRequester()) return;
+        const generations = new Map(claimed.map((p) => [p.id, p.generation]));
         sendBounded(
           ws,
           JSON.stringify({
@@ -152,20 +162,17 @@ const handlePeersWithClient = async (
             peers: room.peers
               .filter((peer) => peer.id !== fromPeerId)
               .map((peer) => {
-                const live = clients.get(peer.id);
+                const generation = generations.get(peer.id);
                 return {
                   id: peer.id,
                   publicKey: peer.publicKey,
-                  ...(live &&
-                  isCurrentVerifiedSocket(clients, live) &&
-                  live.data.publicKey === peer.publicKey
-                    ? { socketGeneration: wireSocketGeneration(live.data) }
-                    : {}),
+                  ...(generation ? { socketGeneration: generation } : {}),
                 };
               }),
             protocolVersion: SIGNALING_PROTOCOL_VERSION,
           } satisfies WebSocketMessagePeersResponse),
         );
+      }
 
       // One round of introductions per request, from a bucket per requester
       // and room (INTRODUCTIONS_PER_TARGET_PER_MINUTE): a member past it is
@@ -276,7 +283,10 @@ const handlePeersWithClient = async (
 };
 
 export const createHandlePeers =
-  (prisma: HandlePeersPrisma, dependencies: HandlePeersDependencies = {}) =>
+  (
+    prisma: HandlePeersPrisma & Pick<ProcessPrismaClient, "$queryRaw">,
+    dependencies: HandlePeersDependencies = {},
+  ) =>
   (
     fromPeerId: string,
     ws: P2PartyWSClient,

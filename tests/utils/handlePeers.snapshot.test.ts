@@ -40,6 +40,11 @@ const fixture = () => {
     return ws;
   });
   const database = {
+    $queryRaw: async () =>
+      [...clients].map(([id, ws]) => ({
+        id,
+        generation: ws.data.socketGeneration,
+      })),
     peer: { findUnique: async () => members[0] },
     room: { findUnique: async () => ({ id: roomId, peers: roster }) },
   };

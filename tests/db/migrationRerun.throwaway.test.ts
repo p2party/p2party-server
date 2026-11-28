@@ -79,6 +79,9 @@ describeWithThrowawayPostgres("re-running a migration after a failure", () => {
       "20261127000000_rekey_peers_to_derived_ids",
       "20261127000100_routing_claim_owner",
       "20261127180000_index_identity_authentication",
+      "20261128200000_worker_leases",
+      "20261128201500_creation_windows",
+      "20261128203000_order_pending_signals",
     ]);
     for (const migration of added) {
       const before = migrationNames.slice(0, migrationNames.indexOf(migration));
@@ -102,6 +105,9 @@ describeWithThrowawayPostgres("re-running a migration after a failure", () => {
         await seed(database.client, row);
         for (const statement of parts.slice(0, committed))
           await database.client.query(statement);
+        // An interrupted migration session rolls back its open transaction.
+        if (parts[0] === "BEGIN" && committed > 0 && committed < parts.length)
+          await database.client.query("ROLLBACK");
         await database.client.query(
           `INSERT INTO "_prisma_migrations" (id, checksum, migration_name, started_at, applied_steps_count, logs)
            VALUES ($1, 'interrupted', $2, now(), 0, 'simulated failure')`,

@@ -20,6 +20,7 @@ export const BUILD_MIGRATIONS: readonly string[] = [
   "20261127180000_index_identity_authentication",
   "20261128200000_worker_leases",
   "20261128201500_creation_windows",
+  "20261128203000_order_pending_signals",
 ];
 
 /**
