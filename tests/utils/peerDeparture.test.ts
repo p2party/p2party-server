@@ -4,7 +4,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 // fails on its own instead of the whole file failing to load.
 import * as peers from "../../src/utils/handlePeers";
 import * as limits from "../../src/utils/admission";
-import { createHandleLeaveRoom } from "../../src/utils/handleLeaveRoom";
+import { createHandleLeaveRoom } from "./mockRoomHandlers";
 
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
 

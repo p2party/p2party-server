@@ -8,11 +8,14 @@ import { describeError } from "./logError";
 import { createAnnounceRoomLeave, departureBudgetOf } from "./handlePeers";
 import type { DepartureBudget } from "./handlePeers";
 
-import type { ProcessPrismaClient } from "../prismaClient";
+import {
+  withClaimedRoom,
+  type MembershipDatabase,
+} from "./membershipTransaction";
 import type { P2PartyWSClient } from "../wsServer";
 import type { WebSocketMessageRoomLeftResponse } from "./interfaces";
 
-type HandleLeaveRoomPrisma = Pick<ProcessPrismaClient, "peer" | "room">;
+type HandleLeaveRoomPrisma = MembershipDatabase;
 type SocketRegistry = Map<string, P2PartyWSClient>;
 /** Tell the room's other online members; resolves to the frames handed on. */
 type AnnounceRoomLeave = (
@@ -42,7 +45,6 @@ const handleLeaveRoomWithClient = async (
     await runPeerRoomMutation(fromPeerId, async () => {
       // The room this call removed the membership from; none when the peer
       // was not a member or a concurrent duplicate leave removed it first.
-      let leftRoomId: string | undefined;
       if (
         ws.data.peerId !== fromPeerId ||
         !isCurrentVerifiedSocket(clients, ws)
@@ -50,46 +52,60 @@ const handleLeaveRoomWithClient = async (
         throw new Error("Room leave was sent from an unauthenticated socket");
 
       const identifier = requireRoomLocator(roomLocator);
-      // The nested room filter produces the same empty result for a missing
-      // room and for a real room this peer never joined. No existence bit is
-      // exposed.
-      const peer = await prisma.peer.findUnique({
-        where: { id: fromPeerId },
-        select: {
-          publicKey: true,
-          rooms: {
-            where: { identifier },
-            select: { id: true },
-            take: 1,
-          },
-        },
-      });
-      if (
-        !peer ||
-        peer.publicKey !== ws.data.publicKey ||
-        !isCurrentVerifiedSocket(clients, ws)
-      )
-        throw new Error("Room leave identity is no longer authenticated");
-
-      if (peer.rooms.length > 0) {
-        try {
-          // Acknowledgement comes only after this membership link is gone. The
-          // operation changes this peer only; it never deletes the room.
-          await prisma.peer.update({
+      const leftRoomId = await withClaimedRoom(
+        prisma,
+        fromPeerId,
+        ws.data,
+        identifier,
+        async (tx) => {
+          // The nested room filter produces the same empty result for a missing
+          // room and for a real room this peer never joined. No existence bit is
+          // exposed.
+          const peer = await tx.peer.findUnique({
             where: { id: fromPeerId },
-            data: {
+            select: {
+              publicKey: true,
               rooms: {
-                disconnect: { id: peer.rooms[0]!.id },
+                where: { identifier },
+                select: { id: true },
+                take: 1,
               },
             },
           });
-          leftRoomId = peer.rooms[0]!.id;
-        } catch (error) {
-          // Two identical leaves may both observe membership before the first
-          // disconnect completes. The second is the same idempotent success.
-          if (!isConcurrentAlreadyAbsent(error)) throw error;
-        }
-      }
+          if (
+            !peer ||
+            peer.publicKey !== ws.data.publicKey ||
+            !isCurrentVerifiedSocket(clients, ws)
+          )
+            throw new Error("Room leave identity is no longer authenticated");
+
+          if (peer.rooms.length > 0) {
+            try {
+              // Acknowledgement comes only after this membership link is gone. The
+              // operation changes this peer only; it never deletes the room.
+              await tx.peer.update({
+                where: { id: fromPeerId },
+                data: {
+                  rooms: {
+                    disconnect: { id: peer.rooms[0]!.id },
+                  },
+                },
+              });
+              if (!isCurrentVerifiedSocket(clients, ws))
+                throw new Error(
+                  "Room leave socket was replaced during membership",
+                );
+              return peer.rooms[0]!.id;
+            } catch (error) {
+              // Two identical leaves may both observe membership before the first
+              // disconnect completes. The second is the same idempotent success.
+              if (!isConcurrentAlreadyAbsent(error)) throw error;
+            }
+          }
+
+          return undefined;
+        },
+      );
 
       // A same-process replacement may authenticate during either database
       // operation. Never acknowledge on the displaced socket.

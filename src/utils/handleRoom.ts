@@ -9,7 +9,10 @@ import { prisma as sharedPrisma } from "../prismaClient";
 import { wsClients } from "../wsServer";
 
 import type { P2PartyWSClient } from "../wsServer.js";
-import type { ProcessPrismaClient } from "../prismaClient";
+import {
+  withClaimedRoom,
+  type MembershipDatabase,
+} from "./membershipTransaction";
 import type {
   WebSocketMessageError,
   WebSocketMessageRoomIdResponse,
@@ -28,7 +31,7 @@ interface Peer {
   _count?: { rooms: number };
 }
 
-type HandleRoomPrisma = Pick<ProcessPrismaClient, "peer" | "room">;
+type HandleRoomPrisma = MembershipDatabase;
 type SocketRegistry = Map<string, P2PartyWSClient>;
 
 const handleRoomWithClient = async (
@@ -50,108 +53,107 @@ const handleRoomWithClient = async (
         );
 
       const identifier = requireRoomLocator(roomLocator);
-      const peer: Peer | null = await prisma.peer.findUnique({
-        where: { id: fromPeerId },
-        select: {
-          id: true,
-          publicKey: true,
-          _count: { select: { rooms: true } },
-          rooms: {
-            where: { identifier },
-            select: { id: true },
-            take: 1,
-          },
-        },
-      });
-
-      if (!peer || peer.publicKey !== ws.data.publicKey || !isCurrent())
-        throw new RoomRequestRefused(
-          "Room id request was sent by a non-existing or unverified client",
-        );
-
-      const wasMember = peer.rooms.length > 0;
-      // A new membership is charged to the socket's source key and /48 before
-      // the process, but only once the join is about to be written: a refusal
-      // below (full room, replaced socket) must not spend it. Checking here
-      // first keeps a source with no budget left from creating room rows.
-      const membershipBudget = ws.data.admission ?? admission;
-      if (
-        !wasMember &&
-        ((peer._count?.rooms ?? 0) >= admissionLimits.roomsPerIdentity ||
-          !membershipBudget.canAddMembership())
-      )
-        throw new RoomRequestRefused("Room membership capacity reached");
-
-      // Serialize different identities joining one room on the supported worker.
-      // Keep the peer queue outside this lock so stale-socket compensation cannot
-      // erase a successor's membership.
-      await runMembershipMutation("room", identifier, async () => {
-        // Keep unique room creation free of nested writes so Prisma emits one
-        // atomic PostgreSQL upsert instead of a find-then-create race.
-        const room = await prisma.room.upsert({
-          where: { identifier },
-          update: { identifier },
-          create: { identifier },
-          include: { _count: { select: { peers: true } } },
-        });
-        if (!isCurrent())
-          throw new RoomRequestRefused(
-            "Room request socket was replaced before membership",
-          );
-
-        if (
-          !wasMember &&
-          (room._count?.peers ?? 0) >= admissionLimits.peersPerRoom
-        )
-          throw new RoomRequestRefused("Room member capacity reached");
-        if (!wasMember && !membershipBudget.newMembership())
-          throw new RoomRequestRefused("Room membership capacity reached");
-        await prisma.room.update({
-          where: { id: room.id },
-          data: {
-            peers: {
-              connect: {
-                id: peer.id,
+      const roomId = await runMembershipMutation("room", identifier, () =>
+        withClaimedRoom(prisma, fromPeerId, ws.data, identifier, async (tx) => {
+          const peer: Peer | null = await tx.peer.findUnique({
+            where: { id: fromPeerId },
+            select: {
+              id: true,
+              publicKey: true,
+              _count: { select: { rooms: true } },
+              rooms: {
+                where: { identifier },
+                select: { id: true },
+                take: 1,
               },
             },
-          },
-        });
+          });
 
-        if (!isCurrent()) {
-          // The same-process peer mutation queue prevents a successor join from
-          // racing this compensation. Preserve membership that predated this
-          // request; remove only a link this stale request could have added.
+          if (!peer || peer.publicKey !== ws.data.publicKey || !isCurrent())
+            throw new RoomRequestRefused(
+              "Room id request was sent by a non-existing or unverified client",
+            );
+
+          const wasMember = peer.rooms.length > 0;
+          // A new membership is charged to the socket's source key and /48 before
+          // the process, but only once the join is about to be written: a refusal
+          // below (full room, replaced socket) must not spend it. Checking here
+          // first keeps a source with no budget left from creating room rows.
+          const membershipBudget = ws.data.admission ?? admission;
+          if (
+            !wasMember &&
+            ((peer._count?.rooms ?? 0) >= admissionLimits.roomsPerIdentity ||
+              !membershipBudget.canAddMembership())
+          )
+            throw new RoomRequestRefused("Room membership capacity reached");
+
+          // Keep unique room creation free of nested writes so Prisma emits one
+          // atomic PostgreSQL upsert instead of a find-then-create race.
+          const room = await tx.room.upsert({
+            where: { identifier },
+            update: { identifier },
+            create: { identifier },
+            include: { _count: { select: { peers: true } } },
+          });
+          if (!isCurrent())
+            throw new RoomRequestRefused(
+              "Room request socket was replaced before membership",
+            );
+
+          if (
+            !wasMember &&
+            (room._count?.peers ?? 0) >= admissionLimits.peersPerRoom
+          )
+            throw new RoomRequestRefused("Room member capacity reached");
+          if (!wasMember && !membershipBudget.newMembership())
+            throw new RoomRequestRefused("Room membership capacity reached");
           if (!wasMember)
-            await prisma.room.update({
-              where: { id: room.id },
-              data: { peers: { disconnect: { id: peer.id } } },
-            });
-          throw new RoomRequestRefused(
-            "Room request socket was replaced during membership",
-          );
-        }
+            await ws.data.fleet?.consumeCreation(tx, "membership");
+          await tx.room.update({
+            where: { id: room.id },
+            data: {
+              peers: {
+                connect: {
+                  id: peer.id,
+                },
+              },
+            },
+          });
 
-        // The relay endpoint travels with the room response because that is
-        // where the client builds its RTCConfiguration. Credentials are
-        // short-lived and identity-bound and are issued with every join; all
-        // joins of one identity inside one credential lifetime receive the
-        // same credential (see createTurnCredentials).
-        const turnCredentials = createTurnCredentials(
-          ws.data.publicKey,
-          process.env.COTURN_SECRET,
-        );
+          // Throwing inside this transaction rolls back the membership and any
+          // durable admission charge. A successor waits on the peer row.
+          if (!isCurrent())
+            throw new RoomRequestRefused(
+              "Room request socket was replaced during membership",
+            );
 
-        ws.send(
-          JSON.stringify({
-            type: "roomId",
-            roomId: room.id,
-            roomLocator,
-            roomRequestId,
-            protocolVersion: SIGNALING_PROTOCOL_VERSION,
-            ...(turnCredentials ? { turnCredentials } : {}),
-          } satisfies WebSocketMessageRoomIdResponse),
+          return room.id;
+        }),
+      );
+      if (!isCurrent())
+        throw new RoomRequestRefused(
+          "Room request socket was replaced before acknowledgement",
         );
-      });
+      // The relay endpoint travels with the room response because that is
+      // where the client builds its RTCConfiguration. Credentials are
+      // short-lived and identity-bound and are issued with every join; all
+      // joins of one identity inside one credential lifetime receive the
+      // same credential (see createTurnCredentials).
+      const turnCredentials = createTurnCredentials(
+        ws.data.publicKey,
+        process.env.COTURN_SECRET,
+      );
+
+      ws.send(
+        JSON.stringify({
+          type: "roomId",
+          roomId,
+          roomLocator,
+          roomRequestId,
+          protocolVersion: SIGNALING_PROTOCOL_VERSION,
+          ...(turnCredentials ? { turnCredentials } : {}),
+        } satisfies WebSocketMessageRoomIdResponse),
+      );
     });
   } catch (error) {
     console.error("p2party: room request refused", describeError(error));

@@ -28,7 +28,10 @@ interface Worker {
 }
 
 /** The real server, as its own process, on `databaseUrl`; no .env is read. */
-const startWorker = async (databaseUrl: string): Promise<Worker> => {
+const startWorker = async (
+  databaseUrl: string,
+  settings: Record<string, string> = {},
+): Promise<Worker> => {
   const port = freePort();
   const child = Bun.spawn(
     [
@@ -44,6 +47,7 @@ const startWorker = async (databaseUrl: string): Promise<Worker> => {
         HOME: process.env.HOME ?? "",
         DATABASE_URL: databaseUrl,
         PORT: String(port),
+        ...settings,
         SIGNALING_HOST: `127.0.0.1:${port}`,
       },
       stdout: "ignore",
@@ -171,4 +175,119 @@ describeWithThrowawayPostgres("cross-worker session fencing", () => {
     expect(queued).toBe(0);
     newer.ws.close();
   }, 60_000);
+});
+
+const roomRequest = (
+  ws: WebSocket,
+  peer: ReturnType<typeof identity>,
+  locator: string,
+  leave = false,
+) => {
+  return new Promise<{ type: string; roomId?: string }>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error("Room acknowledgement timed out"));
+    }, 4000);
+    const onMessage = (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data));
+      if (!(
+        frame.type === "error" ||
+        frame.roomRequestId === id ||
+        frame.roomLeaveId === id
+      ))
+        return;
+      cleanup();
+      resolve(frame);
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error("Socket closed"));
+    };
+    function cleanup() {
+      clearTimeout(timeout);
+      ws.removeEventListener("message", onMessage);
+      ws.removeEventListener("close", onClose);
+    }
+    ws.addEventListener("message", onMessage);
+    ws.addEventListener("close", onClose);
+    ws.send(
+      JSON.stringify({
+        type: leave ? "leaveRoom" : "room",
+        fromPeerId: provisionalPeerId(peer.key),
+        roomLocator: locator,
+        [leave ? "roomLeaveId" : "roomRequestId"]: id,
+        protocolVersion: 5,
+      }),
+    );
+  });
+};
+
+describeWithThrowawayPostgres("cluster room membership", () => {
+  test("competing workers preserve the last room slot, and a restarted owner's successor can rejoin and leave", async () => {
+    database = await freshDatabase();
+    const settings = { MAX_PEERS_PER_ROOM: "1", MAX_ROOMS_PER_IDENTITY: "1" };
+    const first = await startWorker(database.url, settings);
+    workers.push(first);
+    const second = await startWorker(database.url, settings);
+    workers.push(second);
+    const a = identity(),
+      b = identity();
+    const [oldA, oldB] = await Promise.all([
+      login(first.port, a),
+      login(second.port, b),
+    ]);
+    const locator = "ab".repeat(64);
+    const replies = await Promise.all([
+      roomRequest(oldA.ws, a, locator),
+      roomRequest(oldB.ws, b, locator),
+    ]);
+    expect(replies.map((r) => r.type).sort()).toEqual(["error", "roomId"]);
+    const winner = replies[0]!.type === "roomId" ? 0 : 1;
+    const holder = winner === 0 ? a : b,
+      waiting = winner === 0 ? b : a;
+    const standby = winner === 0 ? second : first;
+    const waitingSocket = winner === 0 ? oldB.ws : oldA.ws;
+    const ownerWorker = winner === 0 ? first : second;
+    const roomId = replies[winner]!.roomId!;
+    const members = () =>
+      database!.prisma.peer.findMany({
+        where: { rooms: { some: { id: roomId } } },
+        select: { id: true },
+      });
+    expect(await members()).toEqual([{ id: provisionalPeerId(holder.key) }]);
+    ownerWorker.process.kill("SIGKILL");
+    await ownerWorker.process.exited;
+    workers.splice(workers.indexOf(ownerWorker), 1);
+    const reconnected = await login(standby.port, holder);
+    expect(await roomRequest(reconnected.ws, holder, locator)).toMatchObject({
+      type: "roomId",
+      roomId,
+    });
+    expect(
+      (await roomRequest(reconnected.ws, holder, "ef".repeat(64))).type,
+    ).toBe("error");
+    expect(
+      (await roomRequest(reconnected.ws, holder, locator, true)).type,
+    ).toBe("roomLeft");
+    expect(await members()).toEqual([]);
+    expect(await roomRequest(waitingSocket, waiting, locator)).toMatchObject({
+      type: "roomId",
+      roomId,
+    });
+    expect(await members()).toEqual([{ id: provisionalPeerId(waiting.key) }]);
+    // Simulate an already committed claim replacement before this worker has
+    // received its NOTIFY. Its in-memory socket still matches the identity.
+    await database.prisma.peer.update({
+      where: { id: provisionalPeerId(waiting.key) },
+      data: {
+        socketGeneration: crypto.randomUUID(),
+      },
+    });
+    await expect(
+      roomRequest(waitingSocket, waiting, locator, true),
+    ).rejects.toThrow("Socket closed");
+    expect(await members()).toEqual([{ id: provisionalPeerId(waiting.key) }]);
+    reconnected.ws.close();
+  }, 60000);
 });

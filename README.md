@@ -51,9 +51,9 @@ instance can hand a signal to the instance that currently claims the target
 peer's socket. `LISTEN`/`NOTIFY` is the low-latency wake-up, not the durable
 authority: the row remains authoritative if a notification is missed. The same
 path carries session fencing between workers: a login on one worker closes the
-identity's older socket on another (see "Protocol-v5 authentication"). It does
-not order one identity's room mutations across workers, which supported
-multi-worker operation would also need.
+identity's older socket on another (see "Protocol-v5 authentication"). Joins
+and leaves lock the authenticated peer's database claim and then the shared
+room, so a worker can change membership only while its socket owns the claim.
 
 For an Internet-facing deployment, terminate TLS in front of this process and
 expose the WebSocket over `wss://`. The server does not configure TLS or launch
@@ -137,8 +137,8 @@ or rewrites a stored id.
 The following positive-integer environment variables tune the defaults. Restart
 the process after changing them. Limits apply per process except the durable
 identity ceiling, which is checked in a serializable database transaction.
-Supported production runs one worker; experimental multiple workers do not
-provide a global room/member or address-rate guarantee.
+The database also enforces the room size and the number of rooms each identity
+can join across workers.
 
 | Variable                                 | Default | Bound                                                                                                        |
 | ---------------------------------------- | ------: | ------------------------------------------------------------------------------------------------------------ |
@@ -272,9 +272,8 @@ checks the same exact version, protocol, and process id through public Caddy
 before succeeding.
 
 The cross-instance `LISTEN`/`NOTIFY` path remains available to self-hosters by
-explicitly configuring more than one `signaling_ports` entry. That mode is
-experimental until same-identity room mutations are ordered across workers; the deploy
-still probes every configured process directly and rejects duplicate process
+configuring more than one `signaling_ports` entry. The deploy
+probes every configured process directly and rejects duplicate process
 ids before checking the public route.
 
 The response carries no peer counts, room counts, or identities. It says which
@@ -751,14 +750,15 @@ closes nothing; its sockets cannot route to other workers either. A dead
 worker's sockets are gone with it, and the next startup clears its claims and
 rows.
 
-Every later frame must come from the exact socket currently held in that
-process's registry. The bounded message FIFO is per socket, and same-process
-room mutations are additionally serialized by stable peer identity across
-socket replacement. That membership ordering is not distributed across
-workers: there is no database generation or advisory-lock fence yet, so
-cross-instance same-identity room mutation ordering is an explicit nonclaim.
-Supported production therefore runs one worker. Multiple `signaling_ports`
-are an experimental operator opt-in until that fence exists.
+Every later frame must come from the current socket in its worker's registry.
+A bounded FIFO orders frames on each connection. A room join or leave also
+takes a row lock on the identity's matching server ID and socket generation,
+followed by a transaction-scoped lock for that room locator. The database
+checks capacity and commits membership before the worker acknowledges the
+request. A reconnect to a surviving worker can recover the same membership.
+The two-process integration test races for the last room slot, kills the
+winner's worker and verifies reconnect, leave and rejection of a stale socket.
+[Cluster test](tests/db/crossWorkerEviction.throwaway.test.ts)
 
 Each socket retains at most 64 queued signaling frames and at most 2 MiB of
 their serialized bytes; exceeding either bound closes it with overload code

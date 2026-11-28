@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { createHandleRoom } from "../../src/utils/handleRoom";
+import { createHandleRoom } from "./mockRoomHandlers";
 import {
   AdmissionController,
   admissionAddress,

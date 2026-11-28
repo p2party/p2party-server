@@ -1,7 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { createHandleLeaveRoom } from "../../src/utils/handleLeaveRoom";
-import { createHandleRoom } from "../../src/utils/handleRoom";
+import { createHandleRoom, createHandleLeaveRoom } from "./mockRoomHandlers";
 import { runPeerRoomMutation } from "../../src/utils/peerRoomMutationQueue";
 import {
   enqueueSocketMessage,

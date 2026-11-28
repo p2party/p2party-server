@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { createHandleRoom } from "../../src/utils/handleRoom";
+import { createHandleRoom } from "./mockRoomHandlers";
 
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
 

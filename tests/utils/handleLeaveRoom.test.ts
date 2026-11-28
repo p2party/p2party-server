@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { createHandleLeaveRoom } from "../../src/utils/handleLeaveRoom";
+import { createHandleLeaveRoom } from "./mockRoomHandlers";
 
 import type { ProcessPrismaClient } from "../../src/prismaClient";
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
