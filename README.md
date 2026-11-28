@@ -611,6 +611,14 @@ configuring more than one `signaling_ports` entry. The deploy
 probes every configured process directly and rejects duplicate process
 ids before checking the public route.
 
+Each signaling worker reads `connection_limit` from `DATABASE_URL` (1–256,
+default 10). Budget that many PostgreSQL connections for its Prisma pool, one
+for routing notifications, and four more when the ledger is enabled. The
+startup schema check uses one short-lived connection and closes it before
+the serving pools start. At the default, two ledger-enabled workers can
+therefore use 30 serving connections in total. Reserve additional connections
+for migrations, administration and other services.
+
 The response carries no peer counts, room counts, or identities. It says which
 build is running and nothing about who is using it.
 

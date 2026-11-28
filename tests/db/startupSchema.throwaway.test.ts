@@ -113,6 +113,34 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
     }
   }, 15_000);
 
+  test("the configured Prisma pool size caps concurrent PostgreSQL sessions", async () => {
+    database = await freshDatabase([]);
+    const url = new URL(database.url);
+    url.searchParams.set("connection_limit", "2");
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        "-e",
+        `
+      import {prisma} from "./src/prismaClient";
+      const rows=await Promise.all(Array.from({length:8},()=>prisma.$queryRawUnsafe("SELECT pg_backend_pid() AS pid FROM pg_sleep(0.1)")));
+      process.exit(new Set(rows.map(r=>r[0].pid)).size === 2 ? 0 : 1);`,
+      ],
+      {
+        cwd: repositoryRoot,
+        env: { PATH: process.env.PATH, DATABASE_URL: url.toString() },
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    try {
+      expect(await child.exited).toBe(0);
+    } finally {
+      child.kill();
+    }
+  }, 15_000);
+
   test("the live Prisma pool cancels slow SQL and can serve the next query", async () => {
     database = await freshDatabase([]);
     const probe = Bun.spawn(

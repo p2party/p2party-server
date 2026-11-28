@@ -36,7 +36,19 @@ if (!connectionString)
 // on the first query — the failure the LISTEN client hit, one layer along.
 const pgConnection = postgresConnection(connectionString);
 
+const limits = new URL(pgConnection.connectionString).searchParams.getAll(
+  "connection_limit",
+);
+if (
+  limits.length > 1 ||
+  (limits.length &&
+    (!/^[1-9][0-9]*$/.test(limits[0]!) || Number(limits[0]) > 256))
+)
+  throw new Error(
+    "DATABASE_URL connection_limit must be a single integer from 1 to 256",
+  );
 const adapter = new PrismaPg({
+  max: Number(limits[0] ?? 10),
   connectionString: pgConnection.connectionString,
   ssl: pgConnection.ssl,
   connectionTimeoutMillis: databaseDeadlines.poolAcquireMs,
