@@ -45,7 +45,7 @@ const fixture = () => {
   };
   const handler = createHandlePeers(database as never, {
     clients,
-    sendToPeer: async () => true,
+    sendToPeerOnServer: async () => true,
   });
   return {
     handler,
@@ -90,6 +90,8 @@ describe("explicit membership snapshots", () => {
     let snapshots = 1;
     f.sockets[0].data.admission = {
       rosterSnapshot: () => snapshots-- > 0,
+      peersRequest: () => true,
+      introductions: () => true,
     } as unknown as P2PartyWSData["admission"];
     await f.handler(ids[0], f.sockets[0], roomId, requestId);
     expect(f.frames[0]).toHaveLength(1);
@@ -106,6 +108,68 @@ describe("explicit membership snapshots", () => {
       "peerConnection",
       "peerConnection",
     ]);
+  });
+
+  test("members the room read shows offline are not looked up; members held elsewhere are queued once", async () => {
+    const f = fixture();
+    const routed: string[] = [];
+    f.clients.delete(ids[1]);
+    f.clients.delete(ids[2]);
+    f.roster([
+      members[0],
+      // Held by another instance.
+      { ...members[1], serverId: "33333333-3333-4333-8333-333333333333" },
+      // Offline: no claim.
+      { ...members[2], serverId: null },
+    ] as typeof members);
+    const handler = createHandlePeers(f.database as never, {
+      clients: f.clients,
+      sendToPeerOnServer: async (peerId, serverId) => {
+        routed.push(`${peerId}@${serverId}`);
+        return true;
+      },
+    });
+    await handler(ids[0], f.sockets[0], roomId);
+    expect(routed).toEqual([`${ids[1]}@33333333-3333-4333-8333-333333333333`]);
+  });
+
+  test("introductions stop at the requester's bucket for the room; the snapshot still goes", async () => {
+    const f = fixture();
+    let rounds = 2;
+    f.sockets[0].data.admission = {
+      rosterSnapshot: () => true,
+      peersRequest: () => true,
+      introductions: () => rounds-- > 0,
+    } as unknown as P2PartyWSData["admission"];
+    for (let i = 0; i < 5; i++)
+      await f.handler(
+        ids[0],
+        f.sockets[0],
+        roomId,
+        `${requestId.slice(0, -1)}${i}`,
+      );
+    expect(f.frames[1]).toHaveLength(2);
+    expect(f.frames[2]).toHaveLength(2);
+    expect(
+      f.frames[0].filter((frame) => frame.rosterKind === "snapshot"),
+    ).toHaveLength(5);
+  });
+
+  test("a peers request past the identity's rate is dropped before any database work", async () => {
+    const f = fixture();
+    let reads = 0;
+    f.database.room.findUnique = async () => {
+      reads++;
+      return { id: roomId, peers: members };
+    };
+    f.sockets[0].data.admission = {
+      rosterSnapshot: () => true,
+      peersRequest: () => false,
+      introductions: () => true,
+    } as unknown as P2PartyWSData["admission"];
+    await f.handler(ids[0], f.sockets[0], roomId, requestId);
+    expect(reads).toBe(0);
+    expect(f.frames).toEqual([[], [], []]);
   });
 
   test("legacy requests retain acceptance-only behavior", async () => {

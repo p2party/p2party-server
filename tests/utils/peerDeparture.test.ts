@@ -724,7 +724,7 @@ describe("departure signalling: ordering", () => {
           }),
         },
       } as never,
-      { clients, sendToPeer: async () => true },
+      { clients, sendToPeerOnServer: async () => true },
     );
 
     await handler(LEAVER, requester, ROOM_ID);

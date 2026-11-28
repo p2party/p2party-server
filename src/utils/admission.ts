@@ -193,6 +193,33 @@ export const admissionLimits = Object.freeze({
    * fits MAX_SOCKET_BACKLOG_BYTES with a maximum frame on top.
    */
   rosterSnapshotBurst: integer("ROSTER_SNAPSHOT_BURST", 16, 1000),
+  /**
+   * `peers` requests per identity per minute, counted apart from other
+   * frames, after a burst of MAX_ROOMS_PER_IDENTITY (one per room after a
+   * reconnect). The SDK asks for peers in one room at most once per 2 s for a
+   * join, once per 2 s for a redial and once per 4 s for an empty-room
+   * reconcile: 75 a minute per room at its most, so 240 serves three rooms
+   * at that rate at once. A request past it is dropped.
+   */
+  peersRequestsPerIdentityPerMinute: integer(
+    "PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE",
+    240,
+    100000,
+  ),
+  /**
+   * Introductions one member's `peers` requests may send to each other member
+   * of one room, per minute, after a burst of INTRODUCTION_BURST: a bucket per
+   * requesting identity and room. Each other member then receives at most
+   * the burst plus this many a minute from one member, whatever it sends.
+   * 120 is above the SDK's 75 a minute per room. A request past it is
+   * answered without introductions (its snapshot, if any, still goes).
+   */
+  introductionsPerTargetPerMinute: integer(
+    "INTRODUCTIONS_PER_TARGET_PER_MINUTE",
+    120,
+    100000,
+  ),
+  introductionBurst: integer("INTRODUCTION_BURST", 8, 1000),
 });
 
 /**
@@ -391,6 +418,13 @@ interface Bucket {
   identities?: TokenBucket;
   /** New memberships charged to this source key, aggregate or identity. */
   memberships?: TokenBucket;
+  /** `peers` requests of this identity (PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE). */
+  peers?: TokenBucket;
+  /**
+   * Introductions this identity's requests sent into each room, by room id;
+   * at most MAX_ROOMS_PER_IDENTITY entries (INTRODUCTIONS_PER_TARGET_PER_MINUTE).
+   */
+  introductions?: Map<string, TokenBucket>;
 }
 
 /**
@@ -531,6 +565,13 @@ export interface AdmissionLease {
    * the socket has not proved one.
    */
   rosterSnapshot(): boolean;
+  /** Charge one `peers` request to this socket's identity; false past its rate. */
+  peersRequest(): boolean;
+  /**
+   * Charge one round of introductions into `roomId`, of which the identity is
+   * a member, to its bucket for that room; false past its rate.
+   */
+  introductions(roomId: string): boolean;
   /**
    * Charge one new durable identity to this socket's source key, its
    * aggregate and the process backstop, all or none.
@@ -770,6 +811,42 @@ export class AdmissionController {
           now,
           this.limits.rosterSnapshotBurst,
           this.limits.rosterSnapshotIntervalMs,
+        );
+      },
+      peersRequest: () => {
+        if (released || !key) return false;
+        const now = this.now();
+        const bucket = this.identities.use(identity, now)!;
+        const burst = this.limits.roomsPerIdentity;
+        bucket.peers ??= fullBucket(burst, now);
+        return take(
+          bucket.peers,
+          now,
+          burst,
+          60_000 / this.limits.peersRequestsPerIdentityPerMinute,
+        );
+      },
+      introductions: (roomId) => {
+        if (released || !key) return false;
+        const now = this.now();
+        const rooms = (this.identities.use(identity, now)!.introductions ??=
+          new Map());
+        let bucket = rooms.get(roomId);
+        if (!bucket) {
+          // Only rooms the identity is in reach here; a full map drops its
+          // oldest room, as one the identity has left.
+          if (rooms.size >= this.limits.roomsPerIdentity)
+            rooms.delete(rooms.keys().next().value!);
+          rooms.set(
+            roomId,
+            (bucket = fullBucket(this.limits.introductionBurst, now)),
+          );
+        }
+        return take(
+          bucket,
+          now,
+          this.limits.introductionBurst,
+          60_000 / this.limits.introductionsPerTargetPerMinute,
         );
       },
       // Creation needs a proved socket; unproved ones only read.

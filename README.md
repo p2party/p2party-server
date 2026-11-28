@@ -168,6 +168,9 @@ can join across workers.
 | `MAX_SOCKET_BACKLOG_BYTES`                     | 1048576 | Server-originated bytes one socket may have queued and unread; at least 524288                            |
 | `ROSTER_SNAPSHOT_INTERVAL_MS`                  |    2000 | One membership snapshot per identity per interval, after a burst                                          |
 | `ROSTER_SNAPSHOT_BURST`                        |      16 | Membership snapshots one identity may receive at once                                                     |
+| `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE`       |     240 | `peers` requests per identity, after a burst of `MAX_ROOMS_PER_IDENTITY`; counted apart from other frames |
+| `INTRODUCTIONS_PER_TARGET_PER_MINUTE`          |     120 | Introductions one member's requests send to each other member of one room, after a burst                  |
+| `INTRODUCTION_BURST`                           |       8 | Introductions one member's requests may send into one room at once                                        |
 
 The address key is the IPv4 address, or the /64 prefix of an IPv6 address; an
 IPv4-mapped IPv6 address counts as its IPv4 address. Its aggregate is the IPv4
@@ -533,6 +536,22 @@ request only the snapshot. Clients keep PIN and policy failures locally.
 Targeting introductions does not change the returned membership snapshot.
 Snapshots are rate-limited per identity; a request past the limit is answered
 as one without `rosterRequestId` (see "Clients that stop reading").
+
+A `peers` request introduces its sender to every other member, and each
+introduction makes that member send an acceptance, so requests are limited
+apart from other frames. `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE` (240, after a
+burst of one per room the identity may hold) bounds them; a request past it is
+dropped before any database work. Each requester also has a bucket per room
+for its rounds of introductions: `INTRODUCTION_BURST` (8) at once, then
+`INTRODUCTIONS_PER_TARGET_PER_MINUTE` (120) a minute. A request past it gets
+its snapshot, if it asked for one, and introduces no one. Each other member
+of a room therefore receives at most 8 + 2 per second introductions from one
+member, whatever it sends: 1,200 requests over 34 seconds introduced their
+sender 70 times at each member, not 1,200. The SDK asks for peers in one room
+at most once per 2 seconds for a join and for a redial and once per 4 seconds
+for an empty-room reconcile, 75 a minute at the most, below both limits. A
+member that has no routing claim in the room read is offline and is sent
+nothing, with no further lookup.
 
 The requester must still own the exact current verified socket and remain a
 member in the room lookup. Ownership is rechecked after database awaits and

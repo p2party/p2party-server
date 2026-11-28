@@ -81,7 +81,7 @@ describe("introduction delivery through the ping window", () => {
     };
     const handlePeers = createHandlePeers(prisma as never, {
       clients,
-      sendToPeer: async () => false,
+      sendToPeerOnServer: async () => false,
     });
     await handlePeers(PEER_A_ID, requester as P2PartyWSClient, ROOM_ID);
 

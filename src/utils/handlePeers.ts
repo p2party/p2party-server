@@ -3,7 +3,7 @@ import { prisma as sharedPrisma } from "../prismaClient";
 import type { ProcessPrismaClient } from "../prismaClient";
 
 import { wsClients } from "../wsServer";
-import { releasePeer, sendToPeer, sendToPeerOnServer } from "../pubsub";
+import { releasePeer, sendToPeerOnServer } from "../pubsub";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { describeError } from "./logError";
 import {
@@ -24,17 +24,22 @@ import type {
 import { sendBounded } from "./socketSend";
 
 type HandlePeersPrisma = Pick<ProcessPrismaClient, "peer" | "room">;
-type SendToPeer = typeof sendToPeer;
+type SendToPeerOnServer = (
+  toPeerId: string,
+  serverId: string,
+  payload: string,
+) => Promise<boolean>;
 
 interface HandlePeersDependencies {
   clients?: Map<string, P2PartyWSClient>;
-  sendToPeer?: SendToPeer;
+  /** Hands an introduction to the instance holding a member's socket. */
+  sendToPeerOnServer?: SendToPeerOnServer;
 }
 
 const handlePeersWithClient = async (
   prisma: HandlePeersPrisma,
   clients: Map<string, P2PartyWSClient>,
-  send: SendToPeer,
+  send: SendToPeerOnServer,
   fromPeerId: string,
   ws: P2PartyWSClient,
   roomId: string,
@@ -43,6 +48,10 @@ const handlePeersWithClient = async (
 ) => {
   const isCurrentRequester = () =>
     ws.data.peerId === fromPeerId && isCurrentVerifiedSocket(clients, ws);
+
+  // Counted apart from other frames, before any database work
+  // (PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE). A request past it is dropped.
+  if (ws.data.admission && !ws.data.admission.peersRequest()) return;
 
   try {
     let fromPeerPublicKey = "";
@@ -158,6 +167,11 @@ const handlePeersWithClient = async (
           } satisfies WebSocketMessagePeersResponse),
         );
 
+      // One round of introductions per request, from a bucket per requester
+      // and room (INTRODUCTIONS_PER_TARGET_PER_MINUTE): a member past it is
+      // answered with its snapshot alone.
+      if (ws.data.admission && !ws.data.admission.introductions(roomId)) return;
+
       const len = room?.peers.length ?? 0;
       for (let i = 0; i < len; i++) {
         if (!isCurrentRequester()) return;
@@ -194,11 +208,13 @@ const handlePeersWithClient = async (
               peerWsClient.data.publicKey === peer.publicKey
             )
               sendBounded(peerWsClient, introduction);
-          } else {
+          } else if (peer.serverId) {
             // This is the introduction that makes an existing room member dial
             // the joiner when an operator explicitly enables multiple workers.
+            // The room read returned the member's claim, so no second lookup;
+            // a member with no claim is offline and is sent nothing.
             if (!isCurrentRequester()) return;
-            await send(peer.id, introduction);
+            await send(peer.id, peer.serverId, introduction);
           }
         }
       }
@@ -271,7 +287,7 @@ export const createHandlePeers =
     handlePeersWithClient(
       prisma,
       dependencies.clients ?? wsClients,
-      dependencies.sendToPeer ?? sendToPeer,
+      dependencies.sendToPeerOnServer ?? sendToPeerOnServer,
       fromPeerId,
       ws,
       roomId,
@@ -282,12 +298,6 @@ export const createHandlePeers =
 const handlePeers = createHandlePeers(sharedPrisma);
 
 export default handlePeers;
-
-type SendToPeerOnServer = (
-  toPeerId: string,
-  serverId: string,
-  payload: string,
-) => Promise<boolean>;
 
 /**
  * Charges an announcement's frame count to the departing socket's source

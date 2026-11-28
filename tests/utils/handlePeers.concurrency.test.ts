@@ -92,14 +92,16 @@ describe("concurrent peer discovery", () => {
   });
 
   test("replacement during remote delivery prevents every later introduction", async () => {
+    const REMOTE = "33333333-3333-4333-8333-333333333333";
     const source = {
       id: PEER_A_ID,
       publicKey: PEER_A_KEY,
     };
     const peers = [
       source,
-      { id: PEER_B_ID, publicKey: PEER_B_KEY },
-      { id: PEER_C_ID, publicKey: "cc".repeat(32) },
+      // Held by another instance: introduced through its queue.
+      { id: PEER_B_ID, publicKey: PEER_B_KEY, serverId: REMOTE },
+      { id: PEER_C_ID, publicKey: "cc".repeat(32), serverId: REMOTE },
     ];
     const database = {
       peer: {
@@ -146,7 +148,7 @@ describe("concurrent peer discovery", () => {
     const delivered: string[] = [];
     const handlePeers = createHandlePeers(database, {
       clients,
-      sendToPeer: async (peerId) => {
+      sendToPeerOnServer: async (peerId: string) => {
         delivered.push(peerId);
         if (delivered.length === 1) {
           markFirstStarted();

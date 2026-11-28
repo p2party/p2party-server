@@ -71,7 +71,7 @@ describe("identity-refusal closes carry a permanent close code", () => {
         },
         room: { findUnique: async () => null },
       } as never,
-      { clients, sendToPeer: async () => false },
+      { clients, sendToPeerOnServer: async () => false },
     );
 
     await handlePeers(PEER_A_ID, requester as P2PartyWSClient, ROOM_ID);
@@ -128,7 +128,7 @@ describe("a handler's last-resort error frame", () => {
       } as never,
       {
         clients: new Map([[PEER_A_ID, requester as P2PartyWSClient]]),
-        sendToPeer: async () => false,
+        sendToPeerOnServer: async () => false,
       },
     );
     const consoleError = spyOn(console, "error").mockImplementation(() => {});

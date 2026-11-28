@@ -97,6 +97,46 @@ describe("bounded signaling admission", () => {
     expect(next.rosterSnapshot()).toBe(false);
   });
 
+  test("peers requests and introductions have per-identity buckets of their own", () => {
+    let now = 100000;
+    const guard = new AdmissionController(admissionLimits, () => now);
+    const lease = guard.reserve("192.0.2.1")!;
+    expect(lease.peersRequest()).toBe(false);
+    expect(lease.introductions("room-a")).toBe(false);
+    expect(lease.authenticate("member")).toBe(true);
+    // A reconnect may ask in every room at once, then four a second.
+    let requests = 0;
+    while (lease.peersRequest()) requests++;
+    expect(requests).toBe(admissionLimits.roomsPerIdentity);
+    now += 250;
+    expect(lease.peersRequest()).toBe(true);
+    expect(lease.peersRequest()).toBe(false);
+    // Other frames are not charged to it.
+    expect(lease.message()).toBe(true);
+    // Introductions: 8 rounds into one room, then two a second; each room
+    // has its own bucket.
+    let rounds = 0;
+    while (lease.introductions("room-a")) rounds++;
+    expect(rounds).toBe(admissionLimits.introductionBurst);
+    expect(lease.introductions("room-b")).toBe(true);
+    now += 500;
+    expect(lease.introductions("room-a")).toBe(true);
+    expect(lease.introductions("room-a")).toBe(false);
+    // At most one bucket per room the identity may hold.
+    for (let room = 0; room < 200; room++) lease.introductions(`room-${room}`);
+    const buckets = (
+      guard as unknown as {
+        identities: {
+          use(
+            key: string,
+            now: number,
+          ): { introductions: Map<string, unknown> };
+        };
+      }
+    ).identities.use("member", now).introductions;
+    expect(buckets.size).toBe(admissionLimits.roomsPerIdentity);
+  });
+
   test("a full source table refuses new keys while its entries hold this minute's counts", () => {
     let now = 100000;
     const guard = new AdmissionController(

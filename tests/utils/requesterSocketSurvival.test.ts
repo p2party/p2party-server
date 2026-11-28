@@ -63,7 +63,7 @@ describe("the requester's socket survives a server-side fault", () => {
         },
         room: { findUnique: async () => null },
       } as never,
-      { clients, sendToPeer: async () => false },
+      { clients, sendToPeerOnServer: async () => false },
     );
 
     await handlePeers(PEER_A_ID, requester as P2PartyWSClient, ROOM_ID);
@@ -96,7 +96,7 @@ describe("the requester's socket survives a server-side fault", () => {
           },
         },
       } as never,
-      { clients, sendToPeer: async () => false },
+      { clients, sendToPeerOnServer: async () => false },
     );
 
     await handlePeers(PEER_A_ID, requester as P2PartyWSClient, ROOM_ID);
@@ -130,7 +130,7 @@ describe("the requester's socket survives a server-side fault", () => {
           }),
         },
       } as never,
-      { clients, sendToPeer: async () => false },
+      { clients, sendToPeerOnServer: async () => false },
     );
 
     await handlePeers(PEER_A_ID, requester as P2PartyWSClient, ROOM_ID);
