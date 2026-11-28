@@ -640,12 +640,6 @@ export const sendToPeerOnServer = async (
         payload,
       },
     });
-
-    // The NOTIFY carries no payload: the channel name alone tells the owner to
-    // drain. That keeps the signal out of Postgres's notification queue and
-    // clear of its 8000-byte payload limit.
-    await notifier.query(`NOTIFY "server_${serverId}"`);
-    return true;
   } catch (error) {
     console.error(
       "p2party: failed to route signal to peer",
@@ -654,6 +648,17 @@ export const sendToPeerOnServer = async (
     );
     return false;
   }
+  try {
+    // Only the channel name is sent. The owner's safety poll also drains the
+    // committed row if the wake-up connection is temporarily unavailable.
+    await notifier.query(`NOTIFY "server_${serverId}"`);
+  } catch (error) {
+    console.error(
+      "p2party: signal queued but wake-up failed",
+      describeError(error),
+    );
+  }
+  return true;
 };
 
 /**

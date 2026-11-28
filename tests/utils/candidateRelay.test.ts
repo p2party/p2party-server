@@ -213,6 +213,31 @@ const relay = (
 };
 
 describe("candidate relay database work", () => {
+  test("a committed cross-worker frame stays accepted if its wake-up fails", async () => {
+    const store = roomStore();
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const handedOff = await sendToPeerOnServer(
+        TARGET_ID,
+        OTHER_SERVER_ID,
+        "queued frame",
+        store.database as never,
+        {
+          query: async () => {
+            throw Error("listener disconnected");
+          },
+        } as never,
+      );
+      expect(handedOff).toBe(true);
+      expect(store.queries).toEqual([
+        `pendingSignal.create(${OTHER_SERVER_ID}, ${TARGET_ID})`,
+      ]);
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test("candidate relay issues one targeted query", async () => {
     // Same worker: the target's socket is here.
     {
