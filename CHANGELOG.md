@@ -4,10 +4,39 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.2.4
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.3.0
 speak signaling protocol 5.
 
 ## [Unreleased]
+
+## [0.3.0] — 2026-11-28
+
+Signaling protocol 5 is unchanged, and SDK 0.15 clients keep working within the
+limits below. [Admission and database security](README.md#admission-and-database-security)
+
+### Security
+
+- Bound what a client that stops reading can make the server hold. Each socket may have at most `MAX_SOCKET_BACKLOG_BYTES` (1 MiB) of unsent frames; a frame that would pass it closes the socket with 1013. A closed socket's unsent bytes keep counting against its source until Bun releases them. Membership snapshots are limited per identity, 16 at once and then one every 2 seconds.
+- Keep a few sources from holding the socket table. An IPv4 /24 or IPv6 /48 holds at most 5% of it per origin pool and makes at most 600 upgrade attempts a minute. When the table is full, a newcomer evicts the least valuable socket with 1013: unauthenticated sockets first, then sockets in no room, then sockets alone in their rooms. A socket that shares a room with another online member is never evicted for a newcomer. The default table is 2816 sockets, from a measurement of idle authenticated sockets.
+- Charge new identities and memberships to refilling buckets per address, per /24 or /48 and per identity age, below a process backstop that only 100 aggregates at full rate reach. No set of sources can spend a service-wide creation budget.
+- Never delete an identity that holds a room membership to make room for a new one.
+- Read ledger RPC bodies before they take a dispatch slot, within 2 seconds, and limit bodies and dispatch slots per source. `/rpc/health` answers from a cached head and takes no slot.
+- Limit `peers` requests per identity and introductions per member and room, and skip the lookup for members the room read shows offline.
+- Forward relayed descriptions and candidates as their validated fields only.
+- Report unauthenticated closes and refused frames as counts once a minute instead of one line each.
+- Add `SIGNALING_TRUSTED_ORIGINS`, whose upgrades draw on budgets of their own, and `SIGNALING_ALLOWED_ORIGINS`, which refuses other origins with 403. [Origins](README.md#origins)
+
+### Breaking
+
+- `NEW_IDENTITIES_PER_MINUTE` and `NEW_MEMBERSHIPS_PER_MINUTE` are now process backstops (defaults 1200 and 6000). The per-source shares of 5% and 10% are gone; use `NEW_IDENTITIES_PER_SOURCE_PER_MINUTE`, `NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE`, `NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE`, `NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE`, `NEW_MEMBERSHIPS_PER_NEW_IDENTITY` and `MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE`.
+- Aggregates now include IPv4 /24s, for sockets, upgrade attempts, creation and departure budgets.
+- An upgrade refused because nothing in a full table is evictable answers HTTP 503 with `Retry-After: 30`; a source past its own limits still answers 429.
+- A first login refused by a creation budget or the identity ceiling closes with 1013 instead of a bare close. At the ceiling, a new identity is refused when only identities with memberships remain.
+- A `description` with any key besides `type` and `sdp`, or a `candidate` with any key besides `candidate`, `sdpMid`, `sdpMLineIndex` and `usernameFragment`, closes the sender with 1003.
+- New defaults: `MAX_CONNECTIONS` 2816, `MAX_TRACKED_ADDRESSES` 100000. New variables: `MAX_SHARE_PERCENT_PER_AGGREGATE`, `MAX_UNAUTHENTICATED_SHARE_PERCENT`, `MAX_LINGERING_SHARE_PERCENT`, `CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE`, `MAX_SOCKET_BACKLOG_BYTES`, `ROSTER_SNAPSHOT_INTERVAL_MS`, `ROSTER_SNAPSHOT_BURST`, `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE`, `INTRODUCTIONS_PER_TARGET_PER_MINUTE`, `INTRODUCTION_BURST`, `SIGNALING_TRUSTED_ORIGINS` and `SIGNALING_ALLOWED_ORIGINS`.
+- The ledger RPC body deadline is 2 seconds instead of 5. The RPC handler takes the requester's admission key as its second argument. The unused process-wide `publish` and its `global` topic are removed.
+
+### Added
 
 - Accept native transfers through a running local stake committee. Peers keep pending submissions through restart, relay them to one another and return a receipt with a weighted execution certificate and SHA-512 inclusion proof. A recipient can verify the payment after its output has been spent again. [Run the payment and recovery checks](tools/ordering/peer-network.md)
 
