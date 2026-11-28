@@ -10,7 +10,10 @@ import { ledgerConfig } from "../../src/ledger/config.ts";
 import { checkSignature, hasQuorum, memberIndex } from "./committee.mjs";
 import { certifyVertex, Validator, vertexId } from "./dag.mjs";
 import { buildStakeEpoch } from "./stake-epoch.ts";
+import { MAX_PENDING_TRANSFERS, TransferPool } from "./transfer-pool.mjs";
 import { signTip } from "./fresh-tip.mjs";
+import { createCertifiedTransferReader } from "./certified-transfer.ts";
+import { createPoolSync, createTransferRpc } from "./transfer-rpc.mjs";
 
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const bin = resolve(config.nativeBin);
@@ -32,13 +35,17 @@ const committee = ledger.committee;
 const key = createPrivateKey(readFileSync(config.keyFile));
 const index = memberIndex(committee, key);
 const { ports, roundLimit } = config;
+const roundIntervalMs = config.roundIntervalMs ?? 70;
 if (
   ports.length !== committee.operators.length ||
   new Set(ports).size !== ports.length ||
   !ports.every((p) => Number.isInteger(p) && p >= 1024 && p <= 65535) ||
   !Number.isInteger(roundLimit) ||
   roundLimit < 4 ||
-  roundLimit > 32
+  roundLimit > 32 ||
+  !Number.isInteger(roundIntervalMs) ||
+  roundIntervalMs < 70 ||
+  roundIntervalMs > 60_000
 )
   throw Error("Invalid local peer configuration");
 const origin = (i) => "http://127.0.0.1:" + ports[i];
@@ -55,13 +62,76 @@ const firstClosingAnchor = () =>
   v.anchorIds.find((id) => known.get(id).round >= committee.terminalRound);
 let stopping = false,
   ready = false;
+const latestAnchor = () => v.anchorIds.at(-1) ?? null;
+let snapshotAnchor, snapshotPromise;
+function snapshotFor(anchor) {
+  if (anchor === snapshotAnchor) return snapshotPromise;
+  const result = ledger.snapshot(anchor === null ? [] : v.orderedWires(anchor));
+  if (anchor === latestAnchor()) {
+    snapshotAnchor = anchor;
+    snapshotPromise = result;
+    result.catch(() => {
+      if (result === snapshotPromise) {
+        snapshotAnchor = undefined;
+        snapshotPromise = undefined;
+      }
+    });
+  }
+  return result;
+}
+const lastProposed = new Map();
+let lastSignedRound = 0;
+function rememberProposal(p) {
+  lastSignedRound = Math.max(lastSignedRound, p.header.round);
+  for (const id of p.header.moves) lastProposed.set(id, p.header.round);
+}
+for (let round = 1; round <= roundLimit; round++) {
+  const p = v.ownProposal(round);
+  if (p) rememberProposal(p);
+}
+const pool = new TransferPool(config.journal, committee.chainId, {
+  head: latestAnchor,
+  snapshot: snapshotFor,
+  accepting: () =>
+    !stopping &&
+    !v.epochClosed &&
+    !firstClosingAnchor() &&
+    lastSignedRound < committee.activeThroughRound &&
+    (known.get(latestAnchor())?.round ?? 0) < committee.activeThroughRound,
+});
+const submitTransfer = (wire) => pool.submit(wire);
+const pendingTransfer = (id) => pool.get(id);
+const pendingIds = () => pool.ids();
+let prunedAnchor,
+  orderedCount = 0,
+  poolRefresh;
+function retireOrdered() {
+  const anchor = latestAnchor();
+  if (anchor === prunedAnchor) return;
+  prunedAnchor = anchor;
+  if (firstClosingAnchor() || v.epochClosed) {
+    pool.clear();
+    return;
+  }
+  if (anchor) {
+    const ordered = v.orderedWires(anchor);
+    pool.forgetOrdered(ordered.slice(orderedCount));
+    orderedCount = ordered.length;
+    // Remove stale local competitors and expired transfers as soon as replay
+    // finishes, including on a node that has exhausted its proposal rounds.
+    poolRefresh = pool.refresh().catch(() => {
+      /* The next admission or proposal retries failed local replay. */
+    });
+  }
+}
+retireOrdered();
 
-async function json(stream) {
+async function json(stream, limit = maxBytes) {
   const chunks = [];
   let n = 0;
   for await (const b of stream) {
     n += b.length;
-    if (n > maxBytes) throw Error("Message too large");
+    if (n > limit) throw new RangeError("Message too large");
     chunks.push(b);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -84,10 +154,38 @@ function add(cert) {
   if (round > roundLimit) throw Error("Outside local run");
   const id = v.admit(cert);
   known.set(id, { id, round, author });
+  retireOrdered();
 }
 async function route(req) {
   if (req.headers.host !== "127.0.0.1:" + ports[index] || req.headers.origin)
     throw Error("Loopback peer required");
+  if (req.method === "POST" && req.url === "/rpc") {
+    if (
+      req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !==
+      "application/json"
+    )
+      throw Object.assign(Error("Expected JSON"), { httpStatus: 415 });
+    if (rpcRequests >= 8)
+      throw Object.assign(Error("Validator busy"), { httpStatus: 429 });
+    rpcRequests++;
+    try {
+      let input;
+      try {
+        input = await json(req, 68 * 1024);
+      } catch (e) {
+        if (e instanceof RangeError)
+          throw Object.assign(e, { httpStatus: 413 });
+        return {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error" },
+        };
+      }
+      return await transferRpc(input);
+    } finally {
+      rpcRequests--;
+    }
+  }
   if (req.method === "POST" && req.url === "/availability") {
     const p = await json(req);
     if (p.header.round > roundLimit) throw Error("Outside local run");
@@ -114,6 +212,8 @@ async function route(req) {
     );
   }
   if (req.method !== "GET") throw Error("Unsupported method");
+  if (req.url === "/mempool")
+    return { committeeId: committee.committeeId, ids: pendingIds() };
   if (req.url === "/inventory") return [...known.values()];
   if (req.url === "/status")
     return {
@@ -125,6 +225,7 @@ async function route(req) {
     };
   const [, action, id, extra] = req.url.split("/");
   if (extra !== undefined || !idPattern.test(id)) throw Error("Unknown path");
+  if (action === "mempool") return pendingTransfer(id);
   if (action === "certificate") return v.certificate(id);
   if (action === "execution" && v.anchorIds.includes(id)) return execution(id);
   throw Error("Unknown anchor or request");
@@ -139,18 +240,53 @@ function execution(id) {
   }
   return attestations.get(id);
 }
+const certifiedTransfer = createCertifiedTransferReader({
+  config: genesis,
+  committee,
+  validator: v,
+  snapshotFor,
+  execution,
+  request,
+  index,
+  currentAnchor: () => firstClosingAnchor() ?? v.anchorIds.at(-1),
+});
+const transferRpc = createTransferRpc({
+  committee,
+  submitTransfer,
+  pendingTransfer,
+  certifiedTransfer,
+});
+let rpcRequests = 0;
+
+async function syncPending(i) {
+  const poll = createPoolSync({
+    committee,
+    limit: MAX_PENDING_TRANSFERS,
+    request: (path) => request(i, path),
+    pendingTransfer,
+    submitTransfer,
+  });
+  while (!stopping && !v.epochClosed) {
+    try {
+      await poll();
+    } catch {
+      /* Keep retries independent of voting and of other peers' inventories. */
+    }
+    if (!stopping) await sleep(180);
+  }
+}
 const server = createServer(
   { requestTimeout: 5000, headersTimeout: 4000 },
   async (req, res) => {
     try {
       const result = await route(req);
-      res.writeHead(result === null ? 404 : 200, {
+      res.writeHead(result === undefined ? 204 : result === null ? 404 : 200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
       res.end(JSON.stringify(result));
-    } catch {
-      res.writeHead(400);
+    } catch (error) {
+      res.writeHead(error.httpStatus ?? 400);
       res.end();
     }
   },
@@ -266,9 +402,18 @@ async function advance() {
     )
       return;
     const parents = prior.map((r) => r.id);
-    const p =
-      v.ownProposal(round) ??
-      v.propose(round, parents, config.batches[round] ?? []);
+    let p = v.ownProposal(round);
+    if (!p) {
+      const configured = config.batches?.[round] ?? [];
+      const wires =
+        round <= committee.activeThroughRound
+          ? await pool.batch(configured, lastProposed)
+          : configured;
+      if (wires === null || stopping || v.epochClosed || firstClosingAnchor())
+        return;
+      p = v.propose(round, parents, wires);
+      rememberProposal(p);
+    }
     const id = vertexId(committee, p.header);
     const votes = await collectAvailability(p, id);
     if (
@@ -289,7 +434,7 @@ process.once("SIGTERM", () => {
   shutdown.abort();
   server.close();
 });
-const pollers = peers.map(syncPeer);
+const pollers = [...peers.map(syncPeer), ...peers.map(syncPending)];
 while (!stopping) {
   if (!v.epochClosed) {
     const closing = firstClosingAnchor();
@@ -297,8 +442,16 @@ while (!stopping) {
     else await advance();
   }
   ready = true;
-  if (!stopping) await sleep(70);
+  if (!stopping) {
+    try {
+      await sleep(roundIntervalMs, undefined, { signal: shutdown.signal });
+    } catch (error) {
+      if (!stopping) throw error;
+    }
+  }
 }
 await Promise.all(pollers);
 await drained;
+await poolRefresh;
+pool.close();
 v.close();

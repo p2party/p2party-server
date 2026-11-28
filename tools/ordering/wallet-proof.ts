@@ -75,7 +75,7 @@ export function verifyClaim(
     throw new Error("State proof differs from checkpoint");
 }
 
-function verifyInclusion(
+export function verifyInclusion(
   root: string,
   size: bigint,
   index: bigint,

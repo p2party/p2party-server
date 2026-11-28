@@ -10,6 +10,7 @@ import { attestExecution, collectExecution } from "./execution.mjs";
 import { localCommittee } from "./test-support.mjs";
 import { createOrderedLedger } from "./native-replay.ts";
 import { verifyClaim, verifyWalletUnit } from "./wallet-proof.ts";
+import { verifyCertifiedTransfer } from "./certified-transfer.ts";
 
 test("three local validators replay native conflicts and certify independently verifiable wallet proofs", async (t) => {
   const env = process.env.P2PARTY_NATIVE_BIN;
@@ -74,6 +75,14 @@ test("three local validators replay native conflicts and certify independently v
   );
   const invalidSig =
     f.first.slice(0, -2) + (f.first.endsWith("aa") ? "bb" : "aa");
+  const initial = await ledgers[0]!.snapshot([]);
+  assert.equal(await initial.canAccept(invalidSig), false);
+  assert.equal(await initial.canAccept(f.first), true);
+  assert.equal(await initial.canAccept(f.second), false);
+  assert.equal(initial.hasReceipt(transferIds(f.first, f.chainId).id), false);
+  const advanced = await ledgers[0]!.snapshot([f.ceilingFirst]);
+  assert.equal(advanced.stillEligible(f.first), false);
+  assert.equal(await advanced.canAccept(f.first), false);
   // Source opening, expiry and owner uniqueness are meaningful only after
   // ordering. Exact duplicates can also arrive through different DAG vertices.
   const proposed = [invalidSig, f.first, f.alternate, f.reuse, f.second];
@@ -94,6 +103,7 @@ test("three local validators replay native conflicts and certify independently v
   );
   const cert = collectExecution(committee, signed);
   const snapshot = await ledgers[3]!.snapshot(ordered);
+  assert.equal(await snapshot.canAccept(f.alternate), false);
   const pin = {
     ...network,
     committeeId: committee.committeeId,
@@ -124,6 +134,46 @@ test("three local validators replay native conflicts and certify independently v
   assert.equal(pin.logRoot, receiptRoot);
   const first = transferIds(f.first, f.chainId),
     last = transferIds(f.second, f.chainId);
+  const inclusion = snapshot.receipt(first.id);
+  assert.ok(inclusion);
+  const paid = { ...inclusion, certificate: cert };
+  assert.deepEqual(verifyCertifiedTransfer(committee, first.id, paid), {
+    ...first,
+    index: "0x0",
+    checkpoint: pin,
+  });
+  assert.equal(snapshot.receipt(transferIds(f.alternate, f.chainId).id), null);
+  assert.throws(() => verifyCertifiedTransfer(committee, last.id, paid));
+  assert.throws(() =>
+    verifyCertifiedTransfer(committee, first.id, {
+      ...paid,
+      receipt: { ...paid.receipt, wire: f.second },
+    }),
+  );
+  assert.throws(() =>
+    verifyCertifiedTransfer(committee, first.id, {
+      ...paid,
+      receipt: { ...paid.receipt, outputId: last.outputId },
+    }),
+  );
+  assert.throws(() =>
+    verifyCertifiedTransfer(committee, first.id, {
+      ...paid,
+      receipt: { ...paid.receipt, index: "0x1" },
+    }),
+  );
+  assert.throws(() =>
+    verifyCertifiedTransfer(committee, first.id, {
+      ...paid,
+      inclusion: [],
+    }),
+  );
+  assert.throws(() =>
+    verifyCertifiedTransfer(committee, first.id, {
+      ...paid,
+      certificate: { ...cert, votes: cert.votes.slice(0, 1) },
+    }),
+  );
   function recipient(wire: Hex) {
     const raw = Buffer.from(wire.slice(2), "hex");
     return {
