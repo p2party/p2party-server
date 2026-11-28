@@ -13,6 +13,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
+  measurement,
   joinRoom,
   login,
   roomLocator,
@@ -120,7 +121,7 @@ describeWithThrowawayPostgres("socket table", () => {
         sessions,
       );
       const attackers = sessions.slice(2);
-      console.info(
+      measurement(
         `socket table: attackers hold ${String(attackers.filter((s) => !s.closed).length)} sockets; ${String(refused)} logins refused`,
       );
       // The table is full: the attackers' last logins evicted their own

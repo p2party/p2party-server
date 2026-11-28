@@ -13,6 +13,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
+  measurement,
   joinRoom,
   login,
   newIdentity,
@@ -130,7 +131,7 @@ describeWithThrowawayPostgres("creation budgets", () => {
 
     await Promise.all(attack);
     const minutes = (Date.now() - started) / 60_000;
-    console.info(
+    measurement(
       `creation budgets: 20 sources made ${String(identities)} identities and ${String(memberships)} memberships in ${minutes.toFixed(1)} min; a new source's identity joined a new room in ${String(newcomerMs)} ms`,
     );
     expect(newcomerMs).toBeLessThan(5000);

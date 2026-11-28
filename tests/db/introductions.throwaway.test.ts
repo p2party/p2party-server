@@ -11,6 +11,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
+  measurement,
   eventually,
   joinRoom,
   login,
@@ -71,7 +72,7 @@ describeWithThrowawayPostgres("introductions", () => {
         Math.ceil(
           (seconds * admissionLimits.introductionsPerTargetPerMinute) / 60,
         );
-      console.info(
+      measurement(
         `introductions: 1200 peers frames in ${seconds.toFixed(0)} s introduced the sender ${JSON.stringify(received)} times at each member (bound ${String(bound)})`,
       );
       for (const count of received) expect(count).toBeLessThanOrEqual(bound);

@@ -21,6 +21,14 @@ import { repositoryRoot } from "./throwawayPostgres";
 
 import type { Subprocess } from "bun";
 
+/**
+ * A measurement line from an attack test, printed only when
+ * P2PARTY_TEST_MEASUREMENTS=1, so the default test output stays clean.
+ */
+export const measurement = (line: string): void => {
+  if (process.env.P2PARTY_TEST_MEASUREMENTS === "1") console.info(line);
+};
+
 /** A free port from the operating system's ephemeral range (above 5000). */
 export const freePort = (): number => {
   const probe = Bun.serve({ port: 0, fetch: () => new Response() });

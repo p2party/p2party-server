@@ -16,6 +16,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
+  measurement,
   eventually,
   joinRoom,
   login,
@@ -165,7 +166,7 @@ describeWithThrowawayPostgres("slow readers", () => {
   test("32 paused receivers cost at most their backlog over the reading control, are closed, and a reading member keeps receiving", async () => {
     const control = await relayRun(false);
     const attack = await relayRun(true);
-    console.info(
+    measurement(
       `slow readers: control peak ${control.peakMiB.toFixed(0)} MiB, paused peak ${attack.peakMiB.toFixed(0)} MiB, paused receivers ended ${String(attack.receiversEnded)}/${String(RECEIVERS)}`,
     );
     // Reading receivers are never closed for back-pressure.
@@ -267,7 +268,7 @@ describeWithThrowawayPostgres("slow readers", () => {
       const snapshots = counter.received.filter(
         (f) => f.type === "peers" && f.rosterKind === "snapshot",
       ).length;
-      console.info(
+      measurement(
         `roster amplification: worker grew ${grown.toFixed(0)} MiB; the reading attacker got ${String(snapshots)} snapshots in ${String(attackSeconds)} s`,
       );
       const intervalSeconds = admissionLimits.rosterSnapshotIntervalMs / 1000;
