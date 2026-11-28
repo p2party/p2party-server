@@ -23,14 +23,15 @@ export async function createLocalNetwork(
     operatorId(a.publicKey).localeCompare(operatorId(b.publicKey)),
   );
   const owners = ops.map((_, i) => {
-    const key = nodeSigner(generateKeyPairSync("ml-dsa-65").privateKey);
+    const privateKey = generateKeyPairSync("ml-dsa-65").privateKey;
+    const key = nodeSigner(privateKey);
     const nonce = randomBytes(32);
     const unit = {
       ...receiveOwner(key, nonce),
       id: "0x" + randomBytes(64).toString("hex"),
       weight: i === 3 ? "0x2" : "0x4",
     };
-    return { key, nonce, unit, reclaimNonce: randomBytes(32) };
+    return { key, privateKey, nonce, unit, reclaimNonce: randomBytes(32) };
   });
   const genesis = join(dir, "genesis.json");
   writeFileSync(

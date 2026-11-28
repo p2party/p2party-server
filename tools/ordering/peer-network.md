@@ -22,7 +22,7 @@ devnet="${TMPDIR:-/tmp}/p2party-local-1"
 ./tools/ordering/local-payments.sh start "$devnet"
 ```
 
-`init` prints the chain ID, genesis hash, stake registry ID and four loopback ports. It creates two spendable genesis units of weight 8 each for the test wallet, plus the four units reserved for staking. Each payment slot has a separate receiving commitment controlled by the test wallet. The default interval is ten seconds between voting attempts per peer. The epoch accepts new proposals through round 28. Start a new directory to obtain another epoch after closure. You can choose an interval from 70 to 60,000 milliseconds as the last argument to `init`.
+`init` prints the chain ID, genesis hash, stake registry ID and four loopback ports. It creates two spendable genesis units of weight 8 each for the test wallet, plus the four units reserved for staking. Each payment slot has a separate receiving commitment controlled by the test wallet. The default interval is ten seconds between voting attempts per peer. The epoch accepts new proposals through round 28. After closure, continue this chain by authorizing a successor committee as described below. You can choose an interval from 70 to 60,000 milliseconds as the last argument to `init`.
 
 In a second terminal, use the same directory, native binaries and checkout. Sign the first payment, submit its signed wire to a running validator and wait for the receipt:
 
@@ -43,6 +43,42 @@ Stop the validators with Ctrl-C in the first terminal. In the second, verify the
 ```
 
 Offline verification uses the locally pinned chain, genesis and stake registry, reconstructs voting power from the signed bonds, checks the quorum signatures and verifies the payment's inclusion in the certified log. It reports the input and output IDs, zero-based log index and certified checkpoint. The check reads public proof material and the signed payment. It does not require a signing key. Run `start` again with the same directory to resume the journals. A historical receipt remains verifiable after epoch closure. Current ownership requires a fresh state proof.
+
+### Rotate the validators and continue the same chain
+
+Leave the first committee running after its payment. In the second terminal, wait for a closing checkpoint and export its ordered history:
+
+```sh
+./tools/ordering/local-payments.sh prepare "$devnet"
+```
+
+This can take several minutes with the default voting interval. The command groups closing attestations by checkpoint, verifies voting weight and replays the ordered history against the certified roots. Once it succeeds, stop the first terminal with Ctrl-C to free the four ports.
+
+The following commands model four owner contributions and three old validator endorsements. Each `bond` reads one stake owner's key and opening. It creates a new validator key, a new opening, and a renewal bond signed over the previous closing checkpoint and the new epoch terms. Each `endorse` uses one old validator's journal to replay the proposed successor and persist its choice. Retrying the same choice returns the recorded endorsement. The journal rejects a different choice. Only the public bonds and votes are inputs to the handoff proof.
+
+```sh
+for owner in 0 1 2 3; do
+  ./tools/ordering/local-payments.sh bond "$devnet" "$owner"
+done
+for validator in 0 1 2; do
+  ./tools/ordering/local-payments.sh endorse "$devnet" "$validator"
+done
+./tools/ordering/local-payments.sh handoff "$devnet"
+./tools/ordering/local-payments.sh start "$devnet/successor"
+```
+
+The three selected bootstrap validators have 12 of 14 stake. A different committee may require a different subset or all four endorsements. `handoff` checks the proof from the original registry pin before installing four fresh journals under `successor/`. Each new peer independently verifies the same proof before serving. In this local workflow one machine owns all four old stake keys and provisions all four new operator keys. Each `candidate/private-*.json` contains key material; keep the working directories private. The public `handoff.json` contains the signed bonds, closing history, certificate and endorsements.
+
+With the successors running, sign the _second_ genesis-funded payment. Request a proof for the earlier move from the new committee, too:
+
+```sh
+./tools/ordering/local-payments.sh sign "$devnet/successor" 2
+./tools/ordering/local-payments.sh submit "$devnet/successor" 2
+./tools/ordering/local-payments.sh receipt "$devnet/successor" 2
+./tools/ordering/local-payments.sh receipt "$devnet/successor" 1
+```
+
+The signed transfers stay with the original test wallet. The two receipt files in `successor/` use the new committee's certificate. If one payment was made in each epoch, the first remains at log index 4, the second appears at index 9, and the accepted log reaches height 10. Four renewal bonds occupy the intervening indices. Both receipts can be verified after all successor peers stop. [Stake epoch and handoff verification](stake-epoch.md)
 
 ### JSON-RPC for wallets
 
@@ -73,8 +109,8 @@ The timer starts when the original two validators rejoin the third and includes 
 
 The reader pins the chain, genesis and stake registry locally, generates a random 32-byte challenge and sets a five-second deadline. Each peer signs the challenge, its latest locally committed round and the complete execution checkpoint. The reader verifies both the fresh reply and the execution attestation under the expected peer's key. It accepts the first group with **strictly more than two thirds** of the pinned weight attesting to identical data. Repeated indices add no weight. A minority or an unavailable peer cannot override a valid group. The reader rejects a lower round or height, different roots at the same height and a conflicting anchor at the same round. Callers retain the last verified pin on failure.
 
-This establishes that a quorum recently confirmed that state in the pinned epoch. A stopped chain can confirm the same old height. If peers have moved to different anchors faster than the reader can collect matching replies, the read may fail and be retried with a new challenge. A node that signed epoch closure will no longer answer a freshness challenge. The transfer receipt supplies inclusion for an individual payment. A production wallet also needs trusted bootstrap, successor-committee updates and a consistency proof when checking a history extension.
+This establishes that a quorum recently confirmed that state in the pinned epoch. A stopped chain can confirm the same old height. If peers have moved to different anchors faster than the reader can collect matching replies, the read may fail and be retried with a new challenge. A node that signed epoch closure will no longer answer a freshness challenge. The transfer receipt supplies inclusion for an individual payment. The local wallet verifies successor-committee updates from its bootstrap registry pin. Wider deployment also needs authenticated bootstrap distribution and efficient history consistency checks.
 
 ## Scope of the transport
 
-Each peer binds to 127.0.0.1. The fixture configures a finite run of up to 32 rounds, bounded message sizes and explicit local peer ports. Each data source has a separate poller with at most two simultaneous certificate fetches. Voting advances independently and can finish a collection as soon as verified acknowledgments meet the stake threshold. Consensus objects carry native post-quantum signatures. The transport and polling interval are for local tests. Independent administration, authenticated wide-area transport, a reviewed pacemaker, congestion control, certified membership transitions and wide-area measurements remain open. Testnet 1 uses its existing single public validator.
+Each peer binds to 127.0.0.1. The fixture configures a finite run of up to 32 rounds, bounded message sizes and explicit local peer ports. Each data source has a separate poller with at most two simultaneous certificate fetches. Voting advances independently and can finish a collection as soon as verified acknowledgments meet the stake threshold. Consensus objects carry native post-quantum signatures. The transport and polling interval are for local tests. Independent administration, authenticated wide-area transport, a reviewed pacemaker, congestion control, and wide-area measurements remain open. Testnet 1 uses its existing single public validator.

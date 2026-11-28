@@ -409,7 +409,7 @@ export class Validator {
   close() {
     this.#db.close();
   }
-  #record(domain, key, subject, data) {
+  #record(domain, key, subject, data, requiredClose) {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const prior = this.#db
@@ -419,13 +419,16 @@ export class Validator {
         throw Error("Refusing conflicting vote in " + key);
       let signature = prior?.signature;
       if (!prior) {
-        if (
-          this.committee.weights &&
-          this.#db
-            .prepare("SELECT 1 FROM decisions WHERE slot='stake-close'")
-            .get()
-        )
-          throw Error("Validator has closed this stake epoch");
+        if (this.committee.weights) {
+          const close = this.#db
+            .prepare("SELECT subject FROM decisions WHERE slot='stake-close'")
+            .get();
+          if (requiredClose !== undefined) {
+            if (close?.subject !== requiredClose)
+              throw Error("Validator needs the matching durable stake close");
+          } else if (close)
+            throw Error("Validator has closed this stake epoch");
+        }
         signature = signSubject(
           this.committee,
           domain,
@@ -437,6 +440,8 @@ export class Validator {
           .prepare("INSERT INTO decisions VALUES(?,?,?,?)")
           .run(key, subject, JSON.stringify(data), signature);
       }
+      if (typeof signature !== "string")
+        throw Error("Invalid journal signature");
       this.#db.exec("COMMIT");
       return signature;
     } catch (e) {
@@ -508,5 +513,31 @@ export class Validator {
       checkpoint,
     );
     return { checkpoint, voter: this.index, signature };
+  }
+  async endorseSuccessor(closingCertificate, nextManifest) {
+    const certificate = structuredClone(closingCertificate);
+    const manifest = structuredClone(nextManifest);
+    const { anchorId } = certificate.checkpoint;
+    if (
+      !this.committee.successorRegistry ||
+      !this.epochClosed ||
+      !this.#dag.isClosingAnchor(anchorId)
+    )
+      throw Error("Validator must have durably closed this stake epoch");
+    const close = executionSubject(this.committee, certificate.checkpoint);
+    const subject = await this.committee.successorRegistry({
+      header: this.certificate(anchorId).proposal.header,
+      ordered: this.orderedWires(anchorId),
+      certificate,
+      manifest,
+    });
+    const signature = this.#record(
+      "stake-successor",
+      "stake-successor",
+      subject,
+      { closingSubject: close, registryId: subject },
+      close,
+    );
+    return { voter: this.index, signature };
   }
 }

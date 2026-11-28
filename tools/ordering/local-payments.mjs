@@ -15,11 +15,10 @@ import {
   signTransfer,
   transferIds,
 } from "../../clients/evm/src/wire.ts";
-import { ledgerConfig } from "../../src/ledger/config.ts";
+import { loadLocalEpoch, localHandoff } from "./local-handoff.mjs";
 import { verifyCertifiedTransfer } from "./certified-transfer.ts";
 import { Validator } from "./dag.mjs";
 import { createLocalNetwork } from "./local-network.mjs";
-import { buildStakeEpoch } from "./stake-epoch.ts";
 
 const [command, directory, arg, ...extra] = process.argv.slice(2);
 const dir = resolve(directory);
@@ -61,7 +60,7 @@ async function initialize() {
       receiverNonce: receiverNonce.toString("hex"),
     };
   });
-  const { genesis, network, epoch, ops, manifest, ports } =
+  const { genesis, network, epoch, ops, owners, manifest, ports } =
     await createLocalNetwork(
       dir,
       bin,
@@ -80,6 +79,23 @@ async function initialize() {
   write("payment-inputs.json", payments);
   write("manifest.json", manifest);
   for (const [index, key] of ops.entries()) {
+    const holder = owners[index],
+      holderKey = file("stake-" + index + ".pem");
+    writeFileSync(holderKey, pem(holder.privateKey), {
+      mode: 0o600,
+      flag: "wx",
+    });
+    const bond = transferIds(manifest.bonds[index].wire, chainId);
+    write("stake-" + index + ".json", {
+      keyFile: holderKey,
+      nonce: holder.reclaimNonce.toString("hex"),
+      moveId: bond.id,
+      unit: {
+        ...receiveOwner(holder.key, holder.reclaimNonce),
+        id: bond.outputId,
+        weight: holder.unit.weight,
+      },
+    });
     const journal = file(index + ".sqlite"),
       keyFile = file(index + ".pem");
     writeFileSync(keyFile, pem(key.privateKey), { mode: 0o600, flag: "wx" });
@@ -153,12 +169,13 @@ async function payment() {
   const signedName = "payment-" + arg + ".json",
     receiptName = "receipt-" + arg + ".json";
   if (command === "sign") {
+    const wallet = pins.walletDirectory ?? dir;
     const signer = nodeSigner(
-      createPrivateKey(readFileSync(file("wallet.pem"))),
+      createPrivateKey(readFileSync(join(wallet, "wallet.pem"))),
     );
-    const { unit, nonce, recipient } = read("payment-inputs.json")[
-      Number(arg) - 1
-    ];
+    const { unit, nonce, recipient } = JSON.parse(
+      readFileSync(join(wallet, "payment-inputs.json"), "utf8"),
+    )[Number(arg) - 1];
     const wire = await signTransfer(
       {
         chainId: pins.chainId,
@@ -169,13 +186,18 @@ async function payment() {
       signer,
       Buffer.from(nonce, "hex"),
     );
-    write(signedName, wire);
+    writeFileSync(join(wallet, signedName), JSON.stringify(wire), {
+      flag: "wx",
+      mode: 0o600,
+    });
     return report({
       moveId: transferIds(wire, pins.chainId).id,
       signed: signedName,
     });
   }
-  const wire = read(signedName),
+  const wire = JSON.parse(
+      readFileSync(join(pins.walletDirectory ?? dir, signedName), "utf8"),
+    ),
     id = transferIds(wire, pins.chainId).id;
   async function rpc(method, ...params) {
     const response = await fetch("http://127.0.0.1:" + pins.ports[0] + "/rpc", {
@@ -199,24 +221,20 @@ async function payment() {
       (await rpc("demos_getGenesisHash")) !== pins.genesisHash
     )
       throw Error("Validator differs from pinned chain and genesis");
+    const statusResponse = await fetch(
+      "http://127.0.0.1:" + pins.ports[0] + "/status",
+      { redirect: "error", signal: AbortSignal.timeout(6000) },
+    );
+    if (
+      !statusResponse.ok ||
+      (await statusResponse.json()).registryId !==
+        (pins.activeRegistryId ?? pins.registryId)
+    )
+      throw Error("Validator differs from pinned active stake registry");
     return report(await rpc("demos_submitTransfer", wire));
   }
   // Independently reconstruct voting power from the pinned genesis and signed bonds.
-  const bin = resolve(process.env.P2PARTY_NATIVE_BIN);
-  const source = ledgerConfig({
-    LEDGER_ENABLED: "true",
-    LEDGER_GENESIS_FILE: file("genesis.json"),
-    LEDGER_CHAIN_ID: pins.chainId,
-    LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),
-  });
-  if ("0x" + source.genesisHash !== pins.genesisHash)
-    throw Error("Genesis differs from pin");
-  const epoch = await buildStakeEpoch(
-    source,
-    bin,
-    read("manifest.json"),
-    pins.registryId,
-  );
+  const { epoch } = await loadLocalEpoch(dir);
   if (command === "verify" || existsSync(file(receiptName)))
     return report(
       verifyCertifiedTransfer(epoch.committee, id, read(receiptName)),
@@ -242,6 +260,11 @@ try {
   if (extra.length) throw Error("Unexpected arguments");
   if (command === "init") await initialize();
   else if (command === "start" && arg === undefined) await start();
+  else if (
+    (["prepare", "handoff"].includes(command) && arg === undefined) ||
+    ["bond", "endorse"].includes(command)
+  )
+    report(await localHandoff(command, dir, arg));
   else if (["sign", "submit", "receipt", "verify"].includes(command))
     await payment();
   else throw Error("Unknown local payment command");
