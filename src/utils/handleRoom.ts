@@ -20,6 +20,7 @@ import type {
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { admission, admissionLimits } from "./admission";
 import { describeError, ServerRefusal } from "./logError";
+import { sendBounded } from "./socketSend";
 
 /** A room request this server refuses; its message is a fixed sentence. */
 class RoomRequestRefused extends ServerRefusal {}
@@ -142,7 +143,8 @@ const handleRoomWithClient = async (
         process.env.COTURN_SECRET,
       );
 
-      ws.send(
+      sendBounded(
+        ws,
         JSON.stringify({
           type: "roomId",
           roomId,
@@ -159,7 +161,8 @@ const handleRoomWithClient = async (
     if (isCurrent()) {
       // Capacity and database failures refuse this request without stranding
       // an otherwise healthy authenticated socket.
-      ws.send(
+      sendBounded(
+        ws,
         JSON.stringify({
           type: "error",
           fromAction: "requestRoomId",

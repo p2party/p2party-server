@@ -114,6 +114,7 @@ describe("concurrent room joins", () => {
           isAlive: true,
         } satisfies P2PartyWSData,
         readyState: 1,
+        getBufferedAmount: () => 0,
         send: (serialized: string) => {
           responses.push(JSON.parse(serialized));
         },
@@ -196,6 +197,7 @@ describe("concurrent room joins", () => {
           isAlive: true,
         } satisfies P2PartyWSData,
         readyState: 1,
+        getBufferedAmount: () => 0,
         send: (serialized: string) => {
           frames.push(JSON.parse(serialized));
         },
@@ -268,6 +270,7 @@ describe("concurrent room joins", () => {
         isAlive: true,
       } satisfies P2PartyWSData,
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: (serialized: string) => {
         responses.push(JSON.parse(serialized));
       },

@@ -131,6 +131,7 @@ describe("operator logs", () => {
         isAuthenticating: false,
       },
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: () => {
         throw new Error("the drop path sends nothing");
       },

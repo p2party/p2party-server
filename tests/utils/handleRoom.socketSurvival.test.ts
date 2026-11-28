@@ -33,6 +33,7 @@ const rawClient = (): P2PartyWSClient & {
     data: state,
     sent,
     closeArgs,
+    getBufferedAmount: () => 0,
     send: (payload: string) => {
       sent.push(payload);
     },

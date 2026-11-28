@@ -1,3 +1,5 @@
+import { sendBounded } from "./socketSend";
+
 import type { P2PartyWSClient } from "../wsServer";
 
 // Configuration for ping-pong mechanism
@@ -15,7 +17,7 @@ const handleInterval = (ws: P2PartyWSClient) => {
     }
 
     // Send custom "ping" message
-    ws.send(JSON.stringify({ type: "ping" }));
+    if (!sendBounded(ws, JSON.stringify({ type: "ping" }))) return;
 
     // Set a timeout to wait for the "pong"
     ws.data.isAlive = false;

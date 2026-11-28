@@ -109,6 +109,7 @@ const membershipFixture = (
     const ws = {
       data,
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: (serialized: string) => {
         sent.push(JSON.parse(serialized));
         return serialized.length;

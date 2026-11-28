@@ -41,6 +41,7 @@ const socketOf = (
       isAlive: true,
     },
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: (frame: string) => {
       sent.push(frame);
       return 1;

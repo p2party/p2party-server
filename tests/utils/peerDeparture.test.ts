@@ -44,6 +44,7 @@ const socket = (
     readyState: 1,
     sent: [] as string[],
     closes: 0,
+    getBufferedAmount: () => 0,
     send(message: string) {
       this.sent.push(message);
       return message.length;

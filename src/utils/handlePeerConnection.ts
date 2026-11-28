@@ -13,6 +13,7 @@ import type {
   WebSocketMessagePeerConnectionRequest,
   WebSocketMessagePeerConnectionResponse,
 } from "./interfaces";
+import { sendBounded } from "./socketSend";
 
 type HandlePeerConnectionPrisma = Pick<ProcessPrismaClient, "peer">;
 type FindRoomPeers = typeof findRoomPeers;
@@ -69,7 +70,8 @@ const handlePeerConnectionWithClient = async (
     // query may have been synchronously replaced while the query was pending.
     const target = clients.get(msg.toPeerId);
     if (target) {
-      if (isCurrentVerifiedSocket(clients, target)) target.send(request);
+      if (isCurrentVerifiedSocket(clients, target))
+        sendBounded(target, request);
       return;
     }
 

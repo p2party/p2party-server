@@ -32,6 +32,7 @@ const socket = () => {
       isAlive: true,
     } satisfies P2PartyWSData,
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: (message: string) => {
       sent.push(message);
       return message.length;

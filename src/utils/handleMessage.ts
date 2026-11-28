@@ -30,6 +30,7 @@ import { isExactPongMessage } from "./handlePong";
 import { evictReplacedClaim, wakePendingSignalDrain } from "../pubsub";
 import { describeError } from "./logError";
 import { peerLogTag } from "./logTag";
+import { sendBounded } from "./socketSend";
 
 import {
   wsClients,
@@ -317,11 +318,10 @@ const handleMessage = async (
             // activateVerifiedSocket re-checks exact registry ownership after
             // the commit's await. No await belongs between that fence and
             // these activation side effects.
-            ws.send(JSON.stringify(authenticated));
+            sendBounded(ws, JSON.stringify(authenticated));
             if (ws.data.authenticationTimeout)
               clearTimeout(ws.data.authenticationTimeout);
             ws.data.pingInterval = handleInterval(ws);
-            ws.subscribe("global");
             events.open(ws);
             // An older socket of this identity whose claim this commit took:
             // on this instance registration closed it; on another one, that

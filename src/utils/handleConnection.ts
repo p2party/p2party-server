@@ -1,5 +1,6 @@
 import { createFreshSocketChallenge } from "./socketAuth";
 import { describeError } from "./logError";
+import { sendBounded } from "./socketSend";
 
 import type { P2PartyWSClient } from "../wsServer";
 import type {
@@ -10,10 +11,14 @@ import type {
 const handleConnection = (ws: P2PartyWSClient): void => {
   try {
     const request = createFreshSocketChallenge(ws.data);
-    ws.send(JSON.stringify(request satisfies WebSocketMessageChallengeRequest));
+    sendBounded(
+      ws,
+      JSON.stringify(request satisfies WebSocketMessageChallengeRequest),
+    );
   } catch (error) {
     console.error("handleConnection failed", describeError(error));
-    ws.send(
+    sendBounded(
+      ws,
       JSON.stringify({
         type: "error",
         fromAction: "requestPeerId",

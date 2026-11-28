@@ -71,6 +71,7 @@ describe("concurrent peer discovery", () => {
           isAlive: true,
         } satisfies P2PartyWSData,
         readyState: 1,
+        getBufferedAmount: () => 0,
         send: () => {},
         close: () => {
           closed.push(peerId);
@@ -122,6 +123,7 @@ describe("concurrent peer discovery", () => {
           isAlive: true,
         } satisfies P2PartyWSData,
         readyState: 1,
+        getBufferedAmount: () => 0,
         send: (frame: string) => {
           sent?.push(frame);
           return 1;

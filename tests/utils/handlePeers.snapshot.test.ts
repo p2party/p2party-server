@@ -29,6 +29,7 @@ const fixture = () => {
         isAlive: false,
       } satisfies P2PartyWSData,
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: (frame: string) => {
         frames[n].push(JSON.parse(frame));
         return 1;
@@ -82,6 +83,29 @@ describe("explicit membership snapshots", () => {
     expect((f.frames[0][0]?.peers as unknown[]).length).toBe(2);
     expect(f.frames[1]).toEqual([]);
     expect(f.frames[2][0]?.type).toBe("peerConnection");
+  });
+
+  test("a request past the identity's snapshot budget gets the introduction-only answer", async () => {
+    const f = fixture();
+    let snapshots = 1;
+    f.sockets[0].data.admission = {
+      rosterSnapshot: () => snapshots-- > 0,
+    } as unknown as P2PartyWSData["admission"];
+    await f.handler(ids[0], f.sockets[0], roomId, requestId);
+    expect(f.frames[0]).toHaveLength(1);
+    expect(f.frames[0][0]?.rosterKind).toBe("snapshot");
+    await f.handler(ids[0], f.sockets[0], roomId, ids[2]);
+    // No second snapshot; the other members are still introduced, so their
+    // acceptances reach the requester as deltas.
+    expect(f.frames[0]).toHaveLength(1);
+    expect(f.frames[1].map((frame) => frame.type)).toEqual([
+      "peerConnection",
+      "peerConnection",
+    ]);
+    expect(f.frames[2].map((frame) => frame.type)).toEqual([
+      "peerConnection",
+      "peerConnection",
+    ]);
   });
 
   test("legacy requests retain acceptance-only behavior", async () => {

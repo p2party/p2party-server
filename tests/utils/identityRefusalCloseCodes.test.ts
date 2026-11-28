@@ -33,6 +33,7 @@ const client = (
     data: state,
     sent,
     closeArgs,
+    getBufferedAmount: () => 0,
     send: (payload: string) => sent.push(payload),
     close: (code?: number, reason?: string) => {
       closeArgs.push({ code, reason });

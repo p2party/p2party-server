@@ -155,6 +155,9 @@ can join across workers.
 | `MAX_PEERS_PER_ROOM`                     |     128 | Members including offline peers; also the room requests that can wait for one room's membership lock         |
 | `MAX_TRACKED_ADDRESSES`                  |   10000 | Entries in each address-key, IPv6 /48 and identity accounting table                                          |
 | `AUTHENTICATION_TIMEOUT_MS`              |   15000 | Deadline for proof and routing activation                                                                    |
+| `MAX_SOCKET_BACKLOG_BYTES`               | 1048576 | Server-originated bytes one socket may have queued and unread; at least 524288                               |
+| `ROSTER_SNAPSHOT_INTERVAL_MS`            |    2000 | One membership snapshot per identity per interval, after a burst                                             |
+| `ROSTER_SNAPSHOT_BURST`                  |      16 | Membership snapshots one identity may receive at once                                                        |
 
 The address key is the IPv4 address, or the /64 prefix of an IPv6 address; an
 IPv4-mapped IPv6 address counts as its IPv4 address. Every IPv6 request is also
@@ -197,6 +200,35 @@ days since their last successful authentication (default 90). Cleanup runs at
 startup and every minute, up to 1,000 identities per pass. Removing an identity
 also removes its obsolete authentication challenges. Messages and files live
 on clients; the ledger has independent identities and storage.
+
+### Clients that stop reading
+
+Bun holds every byte the kernel has not taken from a socket. Every frame the
+server sends goes through one function
+([`src/utils/socketSend.ts`](src/utils/socketSend.ts)) that adds the frame's
+bytes to what the socket already holds. A frame that would pass
+`MAX_SOCKET_BACKLOG_BYTES` is not queued; the socket is closed with 1013. The
+largest frame an honest client is sent is a relayed description of about
+512 KiB (a 524,288-character frame of ASCII), so the 1 MiB default holds two.
+The same value is Bun's `backpressureLimit`, with `closeOnBackpressureLimit`, as
+a backstop. A closed socket's unsent bytes stay in the process until the client
+reads them or Bun's close timeout ends the connection (16 to 20 seconds
+measured), so a socket closed while it held unsent bytes keeps its admission
+lease for 30 seconds: those bytes keep counting against its address and the
+socket table. Each open or closing socket can therefore hold at most
+`MAX_SOCKET_BACKLOG_BYTES`.
+
+A membership snapshot lists every member of a room (about 24 KB for 128
+members) in answer to a request of about 170 bytes. Snapshots are a
+continuously refilling bucket per identity: `ROSTER_SNAPSHOT_BURST` at once,
+then one per `ROSTER_SNAPSHOT_INTERVAL_MS`. The defaults serve a reconnect into
+16 rooms at once (about 375 KB for 16 full rooms, inside the backlog limit) and
+then one snapshot every two seconds, the SDK's own minimum interval between
+two requests of one kind for one room. A request with no snapshot left is
+served as if it had no `rosterRequestId`: the other members are introduced and
+their acceptances reach the requester as `peers` deltas. The SDK applies a
+snapshot only when one arrives for its current request, so its known
+membership stays as it was until a later request.
 
 `TRUST_LOCAL_PROXY=true` accepts Caddy's overwritten `X-Real-IP` only when the
 TCP peer is loopback. It is enabled by the reference deployment and disabled
@@ -405,6 +437,8 @@ ownership check, before awaiting introduction routing.
 introduce the requester to every other room member, or send an empty array to
 request only the snapshot. Clients keep PIN and policy failures locally.
 Targeting introductions does not change the returned membership snapshot.
+Snapshots are rate-limited per identity; a request past the limit is answered
+as one without `rosterRequestId` (see "Clients that stop reading").
 
 The requester must still own the exact current verified socket and remain a
 member in the room lookup. Ownership is rechecked after database awaits and
@@ -558,8 +592,9 @@ and marks the socket not-alive. A `pong` clears the mark. If it is still unset
 5 seconds later, or still unset when the next ping is due, the server closes the
 socket ([`src/utils/handleInterval.ts`](src/utils/handleInterval.ts)).
 
-Bun's own socket limits sit behind that: `idleTimeout` 60 seconds and
-`maxPayloadLength` 1 MiB (`src/wsServer.ts:88-89`). The 60-second idle timer is
+Bun's own socket limits sit behind that: `idleTimeout` 60 seconds,
+`maxPayloadLength` 1 MiB and `backpressureLimit` `MAX_SOCKET_BACKLOG_BYTES`
+([`src/wsServer.ts`](src/wsServer.ts)). The 60-second idle timer is
 the backstop for a connection that sends nothing at all; in practice the
 10-second ping loop closes a dead socket first.
 

@@ -61,6 +61,42 @@ describe("bounded signaling admission", () => {
     expect(next.roomMutation()).toBe(true);
   });
 
+  test("roster snapshots refill one per interval after a burst, per identity", () => {
+    let now = 100000;
+    const guard = new AdmissionController(
+      {
+        ...admissionLimits,
+        rosterSnapshotBurst: 3,
+        rosterSnapshotIntervalMs: 2000,
+      },
+      () => now,
+    );
+    const unproved = guard.reserve("192.0.2.1")!;
+    expect(unproved.rosterSnapshot()).toBe(false);
+    const first = guard.reserve("192.0.2.2")!;
+    expect(first.authenticate("identity")).toBe(true);
+    for (let i = 0; i < 3; i++) expect(first.rosterSnapshot()).toBe(true);
+    expect(first.rosterSnapshot()).toBe(false);
+    // A replacement socket of the same identity shares the bucket.
+    first.release();
+    const next = guard.reserve("192.0.2.3")!;
+    expect(next.authenticate("identity")).toBe(true);
+    expect(next.rosterSnapshot()).toBe(false);
+    now += 1999;
+    expect(next.rosterSnapshot()).toBe(false);
+    now += 1;
+    expect(next.rosterSnapshot()).toBe(true);
+    expect(next.rosterSnapshot()).toBe(false);
+    // Another identity has its own.
+    const other = guard.reserve("192.0.2.4")!;
+    expect(other.authenticate("other")).toBe(true);
+    expect(other.rosterSnapshot()).toBe(true);
+    // A long pause refills to the burst, not beyond.
+    now += 3600000;
+    for (let i = 0; i < 3; i++) expect(next.rosterSnapshot()).toBe(true);
+    expect(next.rosterSnapshot()).toBe(false);
+  });
+
   test("the tracking map and global creation budget are bounded", () => {
     let now = 100000;
     const guard = new AdmissionController(

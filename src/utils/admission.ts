@@ -1,5 +1,7 @@
 import { isIP } from "node:net";
 
+import { MAX_SIGNALING_MESSAGE_CHARS } from "./signalingProtocol";
+
 const integer = (
   name: string,
   fallback: number,
@@ -40,7 +42,88 @@ export const admissionLimits = Object.freeze({
   roomsPerIdentity: integer("MAX_ROOMS_PER_IDENTITY", 64, 1000),
   peersPerRoom: integer("MAX_PEERS_PER_ROOM", 128, 10000),
   authenticationTimeoutMs: integer("AUTHENTICATION_TIMEOUT_MS", 15000, 60000),
+  /**
+   * Bytes of server-originated frames one socket may have queued in user
+   * space, not yet taken by the kernel. A send that would pass it is not
+   * queued, and the socket is closed with 1013 (socketSend.ts).
+   *
+   * The largest frame an honest client can be sent is a relayed description:
+   * the client's own frame is at most MAX_SIGNALING_MESSAGE_CHARS (512 Ki)
+   * characters, an SDP is ASCII, and the relay adds about 300 characters, so
+   * it is about 512 KiB. The 1 MiB default holds two such frames, or one on
+   * top of half a MiB that the client has not read yet. The minimum is one
+   * such frame. The limit is also Bun's backpressureLimit (wsServer.ts).
+   */
+  socketBacklogBytes: integer(
+    "MAX_SOCKET_BACKLOG_BYTES",
+    1024 * 1024,
+    64 * 1024 * 1024,
+    MAX_SIGNALING_MESSAGE_CHARS,
+  ),
+  /**
+   * One roster snapshot per this many milliseconds per identity, after a
+   * burst of ROSTER_SNAPSHOT_BURST: a continuously refilling bucket. A
+   * snapshot lists every member of a room, about 24 KB for a full room of
+   * 128, so without it a socket that sends a 170-byte `peers` request gets
+   * about 100 times that back. Two seconds is the SDK's own minimum interval
+   * between requests of one kind for one room. A request with no snapshot
+   * left is served as a request without `rosterRequestId` (handlePeers.ts).
+   */
+  rosterSnapshotIntervalMs: integer(
+    "ROSTER_SNAPSHOT_INTERVAL_MS",
+    2000,
+    3600000,
+  ),
+  /**
+   * Snapshots an identity may receive at once: one per room after a
+   * reconnect into 16 rooms. 16 full-room snapshots are about 375 KB, which
+   * fits MAX_SOCKET_BACKLOG_BYTES with a maximum frame on top.
+   */
+  rosterSnapshotBurst: integer("ROSTER_SNAPSHOT_BURST", 16, 1000),
 });
+
+/**
+ * How long a closed socket that still held unsent bytes keeps its admission
+ * lease (socketSend.ts). Bun keeps such a socket's bytes until the client reads
+ * them or its close timeout ends the connection. Measured with Bun 1.4.4: 100
+ * sockets holding 1 MiB each kept the memory for 16 to 20 seconds after
+ * close(). Keeping the lease until then counts those bytes against the
+ * socket's source and the socket table, so a source cannot close and reopen
+ * sockets to hold more than its share of MAX_SOCKET_BACKLOG_BYTES.
+ */
+export const SOCKET_LINGER_MS = 30_000;
+
+/** A continuously refilling bucket of tokens. */
+interface TokenBucket {
+  tokens: number;
+  at: number;
+}
+
+const fullBucket = (capacity: number, now: number): TokenBucket => ({
+  tokens: capacity,
+  at: now,
+});
+
+/**
+ * Take `cost` tokens from a bucket that holds at most `capacity` and gains one
+ * token every `intervalMs`; false, with nothing taken, when it holds fewer.
+ */
+const take = (
+  bucket: TokenBucket,
+  now: number,
+  capacity: number,
+  intervalMs: number,
+  cost = 1,
+): boolean => {
+  bucket.tokens = Math.min(
+    capacity,
+    bucket.tokens + Math.max(0, now - bucket.at) / intervalMs,
+  );
+  bucket.at = now;
+  if (bucket.tokens < cost) return false;
+  bucket.tokens -= cost;
+  return true;
+};
 
 /**
  * One source key (an IPv4 address or an IPv6 /64) may take at most this share
@@ -154,6 +237,8 @@ interface Bucket {
   offline: number;
   /** Departure frames this source key or /48 caused in the window. */
   departures: number;
+  /** Roster snapshots of this identity (ROSTER_SNAPSHOT_INTERVAL_MS). */
+  snapshots?: TokenBucket;
 }
 
 /**
@@ -252,6 +337,12 @@ export interface AdmissionLease {
    * release(), like offlineAnnouncement().
    */
   departureFrames(frames: number): boolean;
+  /**
+   * Charge one roster snapshot to this socket's identity; false when its
+   * bucket is empty (ROSTER_SNAPSHOT_INTERVAL_MS, ROSTER_SNAPSHOT_BURST) or
+   * the socket has not proved one.
+   */
+  rosterSnapshot(): boolean;
   /** Charge one new durable identity to this socket's source key and /48, then the process. */
   newIdentity(): boolean;
   /**
@@ -367,6 +458,18 @@ export class AdmissionController {
         source.departures += frames;
         if (prefix) prefix.departures += frames;
         return true;
+      },
+      rosterSnapshot: () => {
+        if (released || !key) return false;
+        const now = this.now();
+        const bucket = this.identities.use(identity, now);
+        bucket.snapshots ??= fullBucket(this.limits.rosterSnapshotBurst, now);
+        return take(
+          bucket.snapshots,
+          now,
+          this.limits.rosterSnapshotBurst,
+          this.limits.rosterSnapshotIntervalMs,
+        );
       },
       // Creation needs a proved socket; unproved ones only read.
       newIdentity: () => {

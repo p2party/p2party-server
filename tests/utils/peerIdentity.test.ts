@@ -25,6 +25,7 @@ const socket = (verified = false, id = provisionalPeerId(key)) =>
       socketGeneration: "00000000-0000-4000-8000-0000000000ee",
     },
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: () => 1,
     close: () => {},
   }) as unknown as P2PartyWSClient;
@@ -193,6 +194,7 @@ const provedSocket = (publicKey: string, admission?: AdmissionLease) =>
       admission,
     },
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: () => 1,
     close: () => {},
   }) as unknown as P2PartyWSClient;

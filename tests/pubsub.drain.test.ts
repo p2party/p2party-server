@@ -149,6 +149,7 @@ const socket = (peerId: string) => {
     data,
     readyState: 1,
     // Bun returns 0 for a frame it dropped.
+    getBufferedAmount: () => 0,
     send: (payload: string) => {
       if (refuse > 0) {
         refuse--;

@@ -32,6 +32,7 @@ const fixture = (
         socketGeneration: requestId,
       },
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: (frame: string) => {
         frames.push(JSON.parse(frame));
         return frame.length;
@@ -162,6 +163,7 @@ test("new memberships are charged to the requesting socket's source key", async 
         admission: lease,
       },
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: (frame: string) => {
         frames.push({ peer: suffix, ...JSON.parse(frame) });
         return frame.length;
@@ -251,6 +253,7 @@ test("a refused join to a full room spends no membership budget", async () => {
       admission: lease,
     },
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: (frame: string) => {
       frames.push(JSON.parse(frame));
       return frame.length;

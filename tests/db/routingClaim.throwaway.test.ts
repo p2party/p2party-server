@@ -40,6 +40,7 @@ const provedSocket = (publicKey: string, admission?: AdmissionLease) =>
       admission,
     },
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: () => 1,
     close: () => {},
   }) as unknown as P2PartyWSClient;

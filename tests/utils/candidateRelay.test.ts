@@ -161,6 +161,7 @@ const socket = (peerId: string, publicKey: string) => {
   const ws = {
     data,
     readyState: 1,
+    getBufferedAmount: () => 0,
     send: (message: string) => {
       sent.push(message);
       return message.length;

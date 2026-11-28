@@ -10,6 +10,7 @@ import type {
   WebSocketMessageCandidateSend,
   WebSocketMessageCandidateReceive,
 } from "./interfaces";
+import { sendBounded } from "./socketSend";
 
 interface HandleCandidateDependencies {
   clients?: Map<string, P2PartyWSClient>;
@@ -48,7 +49,8 @@ const handleCandidateWithDependencies = async (
     // Local socket: enforce the same checks as before. A local socket that
     // fails them is dropped rather than routed, since routing would take
     // sendToPeer's local fast path and skip exactly these checks.
-    if (isCurrentVerifiedSocket(clients, wsClient)) wsClient.send(payload);
+    if (isCurrentVerifiedSocket(clients, wsClient))
+      sendBounded(wsClient, payload);
     return;
   }
 

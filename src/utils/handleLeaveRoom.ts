@@ -14,6 +14,7 @@ import {
 } from "./membershipTransaction";
 import type { P2PartyWSClient } from "../wsServer";
 import type { WebSocketMessageRoomLeftResponse } from "./interfaces";
+import { sendBounded } from "./socketSend";
 
 type HandleLeaveRoomPrisma = MembershipDatabase;
 type SocketRegistry = Map<string, P2PartyWSClient>;
@@ -114,7 +115,8 @@ const handleLeaveRoomWithClient = async (
           "Room leave socket was replaced before acknowledgement",
         );
 
-      ws.send(
+      sendBounded(
+        ws,
         JSON.stringify({
           type: "roomLeft",
           protocolVersion: SIGNALING_PROTOCOL_VERSION,

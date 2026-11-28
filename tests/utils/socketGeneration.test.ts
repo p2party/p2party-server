@@ -47,6 +47,7 @@ const client = (
       isVerified: true,
     },
     sent,
+    getBufferedAmount: () => 0,
     send: (payload: string) => sent.push(payload),
     close: () => undefined,
     terminate: () => undefined,

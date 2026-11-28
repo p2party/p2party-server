@@ -22,6 +22,7 @@ describe("pending signal activation boundary", () => {
         isAlive: true,
       } satisfies P2PartyWSData,
       readyState: 1,
+      getBufferedAmount: () => 0,
       send: () => {
         sends += 1;
         return sendResult;

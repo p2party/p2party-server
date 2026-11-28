@@ -9,6 +9,7 @@ import {
 } from "./socketAuth";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { describeError } from "./logError";
+import { sendBounded } from "./socketSend";
 
 import type { P2PartyWSClient } from "../wsServer";
 import type {
@@ -57,7 +58,8 @@ const rejectAuthentication = (
   message: string,
   permanent: boolean,
 ): false => {
-  ws.send(
+  sendBounded(
+    ws,
     JSON.stringify({
       type: "error",
       fromAction: "sendChallengeResponse",

@@ -16,6 +16,7 @@ import {
 import type { ProcessPrismaClient } from "./prismaClient";
 import type { P2PartyWSClient } from "./wsServer";
 import type { RoutingClaim } from "./utils/peerIdentity";
+import { sendBounded } from "./utils/socketSend";
 
 /**
  * Cross-instance signal routing.
@@ -160,7 +161,7 @@ const deliverPendingSignal = (
   // A registered socket that is not current (one closing, or one replaced)
   // keeps the row rather than disclose SDP/ICE to it.
   if (!isCurrentVerifiedSocket(clients, target)) return false;
-  return target.send(signal.payload) !== 0;
+  return sendBounded(target, signal.payload);
 };
 
 /** The timer functions the drain's pass deadline uses; injectable for tests. */
@@ -573,11 +574,9 @@ export const sendToPeer = async (
 ): Promise<boolean> => {
   const local = wsClients.get(toPeerId);
   if (local) {
-    if (isCurrentVerifiedSocket(wsClients, local)) {
-      local.send(payload);
-      return true;
-    }
-    return false;
+    return (
+      isCurrentVerifiedSocket(wsClients, local) && sendBounded(local, payload)
+    );
   }
 
   // Deliberately never throws. Callers are signalling handlers whose own catch

@@ -27,6 +27,8 @@ const fakeSocket = () => {
   };
   const ws = {
     data,
+    readyState: 1,
+    getBufferedAmount: () => 0,
     send: (message: string) => {
       sent.push(message);
       return message.length;

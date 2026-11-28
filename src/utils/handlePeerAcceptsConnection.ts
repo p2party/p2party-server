@@ -14,6 +14,7 @@ import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { isCurrentVerifiedSocket, wireSocketGeneration } from "./socketAuth";
 import { peerLogTag } from "./logTag";
 import { describeError } from "./logError";
+import { sendBounded } from "./socketSend";
 
 type HandlePeerAcceptsConnectionPrisma = Pick<ProcessPrismaClient, "peer">;
 type FindRoomPeers = typeof findRoomPeers;
@@ -66,7 +67,8 @@ const handlePeerAcceptsConnectionWithClient = async (
 
       if (!isCurrentSource()) return;
       if (!fromPeer || ws.data.publicKey !== fromPeer.publicKey) {
-        ws.send(
+        sendBounded(
+          ws,
           JSON.stringify({
             type: "error",
             fromAction: "requestPeers",
@@ -106,7 +108,7 @@ const handlePeerAcceptsConnectionWithClient = async (
         // Same as handlePeers: the ping-to-pong window is not a liveness
         // verdict, and this is the frame that starts the WebRTC exchange.
         if (isCurrentVerifiedSocket(clients, peerWsClient))
-          peerWsClient.send(introduction);
+          sendBounded(peerWsClient, introduction);
       } else {
         // The introduction is what starts the WebRTC exchange. Dropping it
         // because the peer's socket lives on another worker is why a room
@@ -126,7 +128,8 @@ const handlePeerAcceptsConnectionWithClient = async (
         describeError(error),
       );
       if (!isCurrentSource()) return;
-      ws.send(
+      sendBounded(
+        ws,
         JSON.stringify({
           type: "error",
           fromAction: "requestPeers",
@@ -158,7 +161,8 @@ const handlePeerAcceptsConnectionWithClient = async (
     // error with its codes and version.
     console.error("handlePeerAcceptsConnection failed", describeError(error));
     if (!isCurrentSource()) return;
-    ws.send(
+    sendBounded(
+      ws,
       JSON.stringify({
         type: "error",
         fromAction: "requestPeers",

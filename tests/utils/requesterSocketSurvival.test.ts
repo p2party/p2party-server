@@ -30,6 +30,7 @@ const client = (
     data: state,
     sent,
     closes: 0,
+    getBufferedAmount: () => 0,
     send: (payload: string) => sent.push(payload),
     close: () => {
       (ws as { closes: number }).closes += 1;

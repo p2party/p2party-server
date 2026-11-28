@@ -21,6 +21,7 @@ import type {
   WebSocketMessagePeersResponse,
   WebSocketMessageConnectionRequest,
 } from "../utils/interfaces";
+import { sendBounded } from "./socketSend";
 
 type HandlePeersPrisma = Pick<ProcessPrismaClient, "peer" | "room">;
 type SendToPeer = typeof sendToPeer;
@@ -53,7 +54,8 @@ const handlePeersWithClient = async (
       if (!isCurrentRequester()) return;
 
       if (!fromPeer || fromPeer.publicKey !== ws.data.publicKey) {
-        ws.send(
+        sendBounded(
+          ws,
           JSON.stringify({
             type: "error",
             fromAction: "requestPeers",
@@ -86,7 +88,8 @@ const handlePeersWithClient = async (
       // exactly as findRoomPeers now does.
       console.error("handlePeers peer lookup failed", describeError(error));
       if (!isCurrentRequester()) return;
-      ws.send(
+      sendBounded(
+        ws,
         JSON.stringify({
           type: "error",
           fromAction: "requestPeers",
@@ -122,8 +125,16 @@ const handlePeersWithClient = async (
       // peer deltas. This is membership, including offline members, not proof
       // that any listed peer accepted a connection. Send before any remote
       // delivery await so a delayed introduction cannot stale this snapshot.
-      if (rosterRequestId)
-        ws.send(
+      //
+      // Snapshots are rate-limited per identity (ROSTER_SNAPSHOT_INTERVAL_MS).
+      // A request with none left gets the answer a request without
+      // rosterRequestId gets: the introductions below, whose acceptances
+      // reach the requester as `peers` deltas. The SDK applies a snapshot
+      // only when one arrives for its current rosterRequestId, so a missing
+      // one leaves its known membership as it was until a later request.
+      if (rosterRequestId && (ws.data.admission?.rosterSnapshot() ?? true))
+        sendBounded(
+          ws,
           JSON.stringify({
             type: "peers",
             rosterKind: "snapshot",
@@ -182,7 +193,7 @@ const handlePeersWithClient = async (
               isCurrentVerifiedSocket(clients, peerWsClient) &&
               peerWsClient.data.publicKey === peer.publicKey
             )
-              peerWsClient.send(introduction);
+              sendBounded(peerWsClient, introduction);
           } else {
             // This is the introduction that makes an existing room member dial
             // the joiner when an operator explicitly enables multiple workers.
@@ -211,7 +222,8 @@ const handlePeersWithClient = async (
       // identical for both causes, so no room-existence bit is exposed.
       console.error("handlePeers room lookup failed", describeError(error));
       if (!isCurrentRequester()) return;
-      ws.send(
+      sendBounded(
+        ws,
         JSON.stringify({
           type: "error",
           fromAction: "requestPeers",
@@ -232,7 +244,8 @@ const handlePeersWithClient = async (
     // error with its codes and version.
     console.error("handlePeers failed", describeError(error));
     if (!isCurrentRequester()) return;
-    ws.send(
+    sendBounded(
+      ws,
       JSON.stringify({
         type: "error",
         fromAction: "requestPeers",
@@ -410,8 +423,7 @@ const announce = async (
           delivery.local,
         )
       ) {
-        delivery.local.send(delivery.payload);
-        delivered++;
+        if (sendBounded(delivery.local, delivery.payload)) delivered++;
       }
     } else if (
       await send(delivery.toPeerId, delivery.serverId, delivery.payload)

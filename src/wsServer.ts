@@ -3,8 +3,10 @@ import {
   admission,
   admissionAddress,
   admissionLimits,
+  SOCKET_LINGER_MS,
   type AdmissionLease,
 } from "./utils/admission";
+import { mayLinger, noteSocketDrained } from "./utils/socketSend";
 
 import handleConnection from "./utils/handleConnection";
 import handleMessage from "./utils/handleMessage";
@@ -92,12 +94,23 @@ export class P2PartyWS {
             handleMessageWithEvents,
           ),
 
+        drain: (ws: P2PartyWSClient) => {
+          noteSocketDrained(ws);
+        },
+
         close: async (ws: P2PartyWSClient, _code: number, _message: string) => {
           closeSocketMessageQueue(ws);
-          ws.data.admission?.release();
+          // A socket closed with unsent bytes keeps them in this process
+          // until its client reads them or Bun's close timeout ends the
+          // connection; its lease is held until then (SOCKET_LINGER_MS).
+          const lease = ws.data.admission;
+          if (lease && mayLinger(ws))
+            setTimeout(() => {
+              lease.release();
+            }, SOCKET_LINGER_MS);
+          else lease?.release();
           if (ws.data.authenticationTimeout)
             clearTimeout(ws.data.authenticationTimeout);
-          ws.unsubscribe("global");
           if (ws.data.pongTimeout) clearTimeout(ws.data.pongTimeout);
           if (ws.data.pingInterval) clearInterval(ws.data.pingInterval);
           // A reconnect can replace this peer's registry entry before the old
@@ -114,8 +127,12 @@ export class P2PartyWS {
 
         idleTimeout: 60, // 60 seconds
         maxPayloadLength: 1024 * 1024, // 1mb
-        // backpressureLimit: 100 * 1024 * 1024, // 10mb max backlog
-        // closeOnBackpressureLimit: true, // close if backlog
+        // Every server-originated frame goes through sendBounded, which
+        // refuses a frame that would pass this limit and closes the socket
+        // with 1013 first. Bun's own limit is the backstop.
+        // MAX_SOCKET_BACKLOG_BYTES in admission.ts gives the value's reason.
+        backpressureLimit: admissionLimits.socketBacklogBytes,
+        closeOnBackpressureLimit: true,
       },
 
       fetch(req: Request, server: Server<P2PartyWSData>) {
@@ -194,9 +211,5 @@ export class P2PartyWS {
     ) {
       return handleMessage(ws, message, events, signalingHost);
     }
-  }
-  /** Publishes a message to all connected clients */
-  publish(msg: P2PartyWSMsg, compress?: boolean): number {
-    return this.server.publish("global", msg, compress);
   }
 }
