@@ -1,8 +1,11 @@
 /**
  * SEC-SRV-11: floods cannot bury the log. A real worker on a throwaway
  * database with its output captured, as the audit's p6-log probe ran it.
- * Lines are counted whatever they say: everything the worker wrote during
- * the flood, less what one honest login writes on its own.
+ * Lines are counted whatever they say. Each counted kind of event is
+ * reported at once the first time and then at most once a minute
+ * (logCounters.ts), so one flooding socket first makes both reports; within
+ * that minute a flood then writes nothing, and every line written while it
+ * runs is the honest visit's.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
@@ -52,13 +55,13 @@ const honestVisit = async (worker: SignalingWorker, ip: string) => {
   return joined.type;
 };
 
-/** 200 sockets that never authenticate, each sending one malformed frame. */
-const flood = async (worker: SignalingWorker) => {
+/** `sockets` sockets that never authenticate, each sending one malformed frame. */
+const flood = async (worker: SignalingWorker, sockets = 200) => {
   let closed = 0;
-  for (let batch = 0; batch < 10; batch++)
+  for (let batch = 0; batch < Math.ceil(sockets / 20); batch++)
     await Promise.all(
       Array.from(
-        { length: 20 },
+        { length: Math.min(20, sockets - batch * 20) },
         (_, i) =>
           new Promise<void>((resolve) => {
             const ws = new WebSocket(`ws://${worker.host}/ws`, {
@@ -78,12 +81,18 @@ const flood = async (worker: SignalingWorker) => {
 };
 
 describeWithThrowawayPostgres("log floods", () => {
-  test("200 unauthenticated sockets with one bad frame each make a bounded number of lines, and an honest login during them is served and logged", async () => {
+  test("200 unauthenticated sockets with one bad frame each add no line within the report interval, and an honest login during them is served and writes all its lines", async () => {
     const worker = await startSignalingWorker(database!.url, {}, true);
     try {
       await quiet(worker);
-      // What one honest visit writes on its own.
+      // One flooding socket makes the first report of each kind.
       let before = worker.lines.length;
+      expect(await flood(worker, 1)).toBe(1);
+      await quiet(worker);
+      const reports = worker.lines.length - before;
+      expect(reports).toBe(2);
+      // What one honest visit writes on its own.
+      before = worker.lines.length;
       expect(await honestVisit(worker, "198.51.100.1")).toBe("roomId");
       await Bun.sleep(500);
       const honestLines = worker.lines.length - before;
@@ -100,10 +109,9 @@ describeWithThrowawayPostgres("log floods", () => {
       measurement(
         `log floods: 200 sockets and one honest visit made ${String(written.length)} line(s), the visit alone ${String(honestLines)}: ${JSON.stringify(written)}`,
       );
-      // The honest visit's lines are there; the flood added at most one
-      // report line per counted kind.
-      expect(written.length).toBeGreaterThanOrEqual(honestLines);
-      expect(written.length - honestLines).toBeLessThanOrEqual(2);
+      // Exactly the honest visit's lines: the flood added none, and none of
+      // the visit's is missing.
+      expect(written.length).toBe(honestLines);
     } finally {
       await worker.stop();
     }
