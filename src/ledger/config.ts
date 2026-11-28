@@ -1,3 +1,4 @@
+import { isSuite, signatureSuites } from "../../clients/evm/src/suites.ts";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -52,13 +53,46 @@ export type LedgerConfig = {
   corsOrigins: string[];
 };
 
+// Canonical genesis fingerprint shared by node startup, replay and the wallet.
+export function genesisFingerprint(
+  config: Pick<
+    LedgerConfig,
+    "chainId" | "rpcChainId" | "spendMask" | "receiveMask" | "units"
+  >,
+) {
+  const { chainId, rpcChainId, spendMask, receiveMask } = config;
+  const units = config.units.map(({ id, weight, suite, commitment }) => ({
+    id,
+    weight,
+    suite,
+    commitment,
+  }));
+  return createHash("sha256")
+    .update(
+      JSON.stringify({ chainId, rpcChainId, spendMask, receiveMask, units }),
+    )
+    .digest("hex");
+}
+
+export function checkPinnedGenesis(
+  config: LedgerConfig,
+  network: { chainId: string; genesisHash: string },
+) {
+  if (
+    config.chainId !== network.chainId ||
+    "0x" + config.genesisHash !== network.genesisHash ||
+    config.genesisHash !== genesisFingerprint(config)
+  )
+    throw new Error("Local genesis differs from pinned checkpoint network");
+}
+
 function suiteMask(suites: unknown): number {
   if (
     !Array.isArray(suites) ||
     !suites.length ||
-    suites.length > 2 ||
+    suites.length > signatureSuites.length ||
     new Set(suites).size !== suites.length ||
-    suites.some((s) => s !== 1 && s !== 2)
+    !suites.every(isSuite)
   )
     throw new Error("Invalid ledger suite policy");
   return suites.reduce((mask, suite) => mask | (1 << (suite - 1)), 0);
@@ -152,7 +186,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       !u ||
       typeof u !== "object" ||
       !keys(u, ["id", "weight", "suite", "commitment"]) ||
-      (u.suite !== 1 && u.suite !== 2) ||
+      !isSuite(u.suite) ||
       !(spendMask & (1 << (u.suite - 1)))
     )
       throw new Error("Invalid genesis owner suite");
@@ -183,9 +217,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
     receiveMask,
     units,
   };
-  const genesisHash = createHash("sha256")
-    .update(JSON.stringify(config))
-    .digest("hex");
+  const genesisHash = genesisFingerprint(config);
   if (
     execFileSync(verifier, ["--version"], {
       timeout: 2000,

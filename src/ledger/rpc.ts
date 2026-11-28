@@ -1,3 +1,4 @@
+import { hasTransferHexLength, isSuite } from "../../clients/evm/src/suites.ts";
 import {
   bytes,
   hexQuantity,
@@ -78,7 +79,7 @@ async function call(store: LedgerStore, method: string, params: unknown) {
     case "demos_listUnspent": {
       const [suite, commitment, limit, after] = argumentsOf(params, 3, 4);
       if (
-        (suite !== 1 && suite !== 2) ||
+        !isSuite(suite) ||
         typeof limit !== "number" ||
         !Number.isInteger(limit) ||
         limit < 1 ||
@@ -94,10 +95,7 @@ async function call(store: LedgerStore, method: string, params: unknown) {
     }
     case "demos_sendRawTransfer": {
       const [raw] = argumentsOf(params, 1);
-      if (
-        typeof raw !== "string" ||
-        (raw.length !== 2 + 5505 * 2 && raw.length !== 2 + 16516 * 2)
-      )
+      if (typeof raw !== "string" || !hasTransferHexLength(raw.length))
         throw invalidParams();
       return store.submit(bytes(raw, (raw.length - 2) / 2));
     }
@@ -110,7 +108,7 @@ const failure = (id: unknown, code: number, message: string) => ({
   id,
   error: { code, message },
 });
-async function reply(store: LedgerStore, req: unknown) {
+async function reply(store: LedgerStore, req: unknown, readOnly: boolean) {
   if (req === null || typeof req !== "object" || Array.isArray(req))
     return failure(null, -32600, "Invalid request");
   const { jsonrpc, id, method, params } = req as Record<string, unknown>;
@@ -125,6 +123,8 @@ async function reply(store: LedgerStore, req: unknown) {
   )
     return failure(null, -32600, "Invalid request");
   try {
+    if (readOnly && method === "demos_sendRawTransfer")
+      throw new RpcError(-32601, "Read-only replica");
     const result = await call(store, method, params);
     return id === undefined ? undefined : { jsonrpc: "2.0", id, result };
   } catch (e) {
@@ -134,7 +134,7 @@ async function reply(store: LedgerStore, req: unknown) {
       : failure(id, -32603, "Internal error");
   }
 }
-export function ledgerRpc(store: LedgerStore) {
+export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
   let inFlight = 0;
   const dispatch = async (request: Request): Promise<Response> => {
     if (new URL(request.url).pathname === "/rpc/health") {
@@ -219,14 +219,14 @@ export function ledgerRpc(store: LedgerStore) {
           return json(failure(null, -32600, "Invalid request"));
         const results = [];
         for (const item of input) {
-          const r = await reply(store, item);
+          const r = await reply(store, item, readOnly);
           if (r !== undefined) results.push(r);
         }
         return results.length
           ? json(results)
           : new Response(null, { status: 204, headers: responseHeaders });
       }
-      const result = await reply(store, input);
+      const result = await reply(store, input, readOnly);
       return result === undefined
         ? new Response(null, { status: 204, headers: responseHeaders })
         : json(result);
