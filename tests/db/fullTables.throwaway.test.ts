@@ -49,15 +49,17 @@ const flood = async (ips: readonly string[]): Promise<number[]> => {
 
 describeWithThrowawayPostgres("full accounting tables", () => {
   test("with the address and aggregate tables full, a never-seen source logs in and joins a room, and tracked sources keep their limits", async () => {
-    // A tracked source spends its attempts before the flood.
-    const spent = await flood(
-      Array.from(
-        { length: admissionLimits.attemptsPerIpPerMinute },
-        () => "192.0.2.7",
-      ),
-    );
-    // Each one counted, admitted or refused past its 32 open sockets.
-    expect(spent).toHaveLength(admissionLimits.attemptsPerIpPerMinute);
+    // A tracked source spends its attempts before the flood. Only admitted
+    // attempts count, so one refused while its 32 sockets are still open
+    // is tried again once they close.
+    let admitted = 0;
+    const deadline = Date.now() + 20_000;
+    while (admitted < admissionLimits.attemptsPerIpPerMinute) {
+      expect(Date.now()).toBeLessThan(deadline);
+      if ((await upgradeStatus(worker!, "192.0.2.7")) === 101) admitted++;
+      else await Bun.sleep(100);
+    }
+    await Bun.sleep(500);
     expect(await upgradeStatus(worker!, "192.0.2.7")).toBe(429);
 
     // Fill the address table: 8 IPv6 /48s, 60 fresh /64s each, every one
