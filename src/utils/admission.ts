@@ -50,6 +50,17 @@ export const admissionLimits = Object.freeze({
     10,
     100,
   ),
+  /**
+   * Evicted sockets that may still hold unsent bytes, in percent of the socket
+   * table (56 at the default). An eviction gives the seat to the newcomer at
+   * once, but such a socket's bytes stay in the process until Bun's close
+   * timeout (SOCKET_LINGER_MS), so they stay counted here and against the
+   * socket's address and aggregate until then. Past this share, an eviction
+   * ends such a socket without a close frame, which frees its bytes at once.
+   * Every byte the sockets hold is then within (MAX_CONNECTIONS + this share)
+   * * MAX_SOCKET_BACKLOG_BYTES: 2872 * 1056 KiB = 2962 MiB at the defaults.
+   */
+  lingeringSharePercent: integer("MAX_LINGERING_SHARE_PERCENT", 2, 100),
   connectionsPerIdentity: integer("MAX_CONNECTIONS_PER_IDENTITY", 4, 100, 2),
   attemptsPerIpPerMinute: integer(
     "CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE",
@@ -476,8 +487,16 @@ export interface AdmissionLease {
   /**
    * The upgraded socket opened: from now on it can be evicted, with
    * `close(1013, EVICTED_CLOSE_REASON)`, to admit a newcomer to a full table.
+   * `holdsBytes` says whether it may still hold unsent bytes (socketSend.ts);
+   * such a socket's address and aggregate keep counting it for
+   * SOCKET_LINGER_MS, or, past MAX_LINGERING_SHARE_PERCENT, it is ended with
+   * `terminate`, which frees its bytes at once.
    */
-  attach(close: (code: number, reason: string) => void): void;
+  attach(
+    close: (code: number, reason: string) => void,
+    holdsBytes?: () => boolean,
+    terminate?: () => void,
+  ): void;
   /** Bind the proved key; false past MAX_CONNECTIONS_PER_IDENTITY. */
   authenticate(identity: string): boolean;
   /** The socket became its identity's current socket. */
@@ -543,6 +562,8 @@ export class AdmissionController {
   private connections = 0;
   /** Leases whose socket has not become current. */
   private unauthenticated = 0;
+  /** Evicted sockets whose unsent bytes may still be held (lingeringSharePercent). */
+  private lingering = 0;
   /** Why the last reservation that returned undefined was refused. */
   lastRefusal: AdmissionRefusal | undefined;
   /** The process-wide backstops; full at the first charge. */
@@ -550,6 +571,10 @@ export class AdmissionController {
   constructor(
     private readonly limits = admissionLimits,
     private readonly now = Date.now,
+    /** Runs `release` once SOCKET_LINGER_MS have passed. */
+    private readonly afterLinger: (release: () => void) => void = (release) => {
+      setTimeout(release, SOCKET_LINGER_MS);
+    },
   ) {
     this.ips = new BucketTable(limits.trackedAddresses, true);
     this.aggregates = new BucketTable(limits.trackedAddresses, true);
@@ -559,6 +584,11 @@ export class AdmissionController {
   /** Sockets one aggregate may hold (MAX_SHARE_PERCENT_PER_AGGREGATE). */
   get connectionsPerAggregate(): number {
     return share(this.limits.connections, this.limits.aggregateSharePercent);
+  }
+
+  /** Evicted sockets whose bytes may linger, at most (MAX_LINGERING_SHARE_PERCENT). */
+  get lingeringConnections(): number {
+    return share(this.limits.connections, this.limits.lingeringSharePercent);
   }
 
   /** Sockets that have not become current, at most (MAX_UNAUTHENTICATED_SHARE_PERCENT). */
@@ -586,15 +616,21 @@ export class AdmissionController {
   reserve(ip: string): AdmissionLease | undefined {
     const now = this.now();
     const sources = admissionSources(ip);
-    const address = this.ips.use(sources.key, now);
-    const aggregate = address && this.aggregates.use(sources.aggregate, now);
-    if (!address || !aggregate) return this.refuse("source");
-    // Both counted before either is checked: a refused attempt still counts.
-    address.count++;
-    aggregate.count++;
+    // The aggregate pays for every attempt first, refused or not, and an
+    // address entry is made only while it has attempts left. An aggregate's
+    // entries in the address table were each used by one of its attempts in
+    // the last minute, so they are at most two windows of its attempt
+    // budget, however many address keys it has.
+    const aggregate = this.aggregates.use(sources.aggregate, now);
     if (
-      address.count > this.limits.attemptsPerIpPerMinute ||
-      aggregate.count > this.limits.attemptsPerAggregatePerMinute ||
+      !aggregate ||
+      ++aggregate.count > this.limits.attemptsPerAggregatePerMinute
+    )
+      return this.refuse("source");
+    const address = this.ips.use(sources.key, now);
+    if (
+      !address ||
+      ++address.count > this.limits.attemptsPerIpPerMinute ||
       address.active >= this.limits.connectionsPerIp ||
       aggregate.active >= this.connectionsPerAggregate
     )
@@ -618,22 +654,45 @@ export class AdmissionController {
     this.connections++;
     this.unauthenticated++;
     let released = false;
+    /** The source's socket counts, held past release by a lingering eviction. */
+    let sourceHeld = false;
+    let sourceReleased = false;
+    const releaseSource = () => {
+      if (sourceReleased) return;
+      sourceReleased = true;
+      this.ips.close(sources.key, address);
+      this.aggregates.close(sources.aggregate, aggregate);
+    };
     const lease: AdmissionLease = {
       release: () => {
         if (released) return;
         released = true;
         this.table.remove(entry);
-        this.ips.close(sources.key, address);
-        this.aggregates.close(sources.aggregate, aggregate);
         if (key) this.identities.close(identity, key);
         this.connections--;
         if (!current) this.unauthenticated--;
+        if (!sourceHeld) releaseSource();
       },
-      attach: (close) => {
+      attach: (close, holdsBytes = () => false, terminate) => {
         if (released) return;
         this.table.attach(entry, () => {
+          // The seat goes to the newcomer now. Bytes the socket may still
+          // hold stay counted: against its address and aggregate, and in
+          // the process's lingering share, until Bun has let them go.
+          if (holdsBytes() && this.lingering < this.lingeringConnections) {
+            sourceHeld = true;
+            this.lingering++;
+            this.afterLinger(() => {
+              this.lingering--;
+              releaseSource();
+            });
+            lease.release();
+            close(1013, EVICTED_CLOSE_REASON);
+            return;
+          }
           lease.release();
-          close(1013, EVICTED_CLOSE_REASON);
+          if (holdsBytes() && terminate) terminate();
+          else close(1013, EVICTED_CLOSE_REASON);
         });
       },
       authenticate: (provedIdentity) => {

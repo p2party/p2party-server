@@ -81,9 +81,15 @@ export class P2PartyWS {
           }
           // From now on the socket can be evicted for a newcomer to a full
           // table, least valuable first (socketTable.ts).
-          ws.data.admission?.attach((code, reason) => {
-            ws.close(code, reason);
-          });
+          ws.data.admission?.attach(
+            (code, reason) => {
+              ws.close(code, reason);
+            },
+            () => mayLinger(ws),
+            () => {
+              ws.terminate();
+            },
+          );
           ws.data.authenticationTimeout = setTimeout(() => {
             if (!isCurrentVerifiedSocket(wsClients, ws))
               ws.close(1013, "Authentication timed out");
