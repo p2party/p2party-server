@@ -3,7 +3,6 @@ import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,15 +14,14 @@ import {
   signTransfer,
   transferIds,
 } from "../../clients/evm/src/wire.ts";
-import { ledgerConfig } from "../../src/ledger/config.ts";
-import { operatorId } from "../checkpoint-crypto.mjs";
-import { buildStakeEpoch, signStakeBond } from "./stake-epoch.ts";
+import { createLocalNetwork } from "./local-network.mjs";
 import { collectExecution } from "./execution.mjs";
 import { newChallenge, readFreshTip, verifyFreshTip } from "./fresh-tip.mjs";
+import { verifyCertifiedTransfer } from "./certified-transfer.ts";
 
 test(
-  "stake-backed validators recover over loopback and refresh a wallet checkpoint",
-  { timeout: 65000 },
+  "live transfers survive a restart, receive stake-backed receipts and fund a second payment",
+  { timeout: 120000 },
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "p2party-peer-"));
     const bin = resolve(process.env.P2PARTY_NATIVE_BIN);
@@ -47,86 +45,22 @@ test(
       spender,
       nonces[0],
     );
-    const second = await signTransfer(
+    const firstId = transferIds(first, chainId).id;
+    const conflict = await signTransfer(
       {
         chainId,
-        input: {
-          ...recipients[1],
-          id: transferIds(first, chainId).outputId,
-          weight: unit.weight,
-          createdHeight: "0x5",
-          spentHeight: null,
-        },
+        input: { ...unit, createdHeight: "0x0", spentHeight: null },
         recipient: recipients[2],
         expiryHeight: 0n,
       },
       spender,
-      nonces[1],
+      nonces[0],
     );
-    const ops = Array.from({ length: 4 }, () =>
-      generateKeyPairSync("ml-dsa-65"),
-    ).sort((a, b) =>
-      operatorId(a.publicKey).localeCompare(operatorId(b.publicKey)),
-    );
-    const owners = ops.map((_, i) => {
-      const key = nodeSigner(generateKeyPairSync("ml-dsa-65").privateKey);
-      const nonce = randomBytes(32);
-      const unit = {
-        ...receiveOwner(key, nonce),
-        id: "0x" + randomBytes(64).toString("hex"),
-        weight: i === 3 ? "0x2" : "0x4",
-      };
-      return { key, nonce, unit, reclaimNonce: randomBytes(32) };
-    });
-    const genesis = join(dir, "genesis.json");
-    const write = (path, data) =>
-      writeFileSync(path, JSON.stringify(data), { mode: 0o600 });
-    write(genesis, {
-      version: 1,
-      chainId: chainId,
-      rpcChainId: 123,
-      spendSuites: [1, 2],
-      receiveSuites: [1, 2],
-      units: [...owners.map((o) => o.unit), unit],
-    });
-    const source = ledgerConfig({
-      LEDGER_ENABLED: "true",
-      LEDGER_CHAIN_ID: chainId,
-      LEDGER_GENESIS_FILE: genesis,
-      LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),
-    });
-    const network = {
-      chainId: chainId,
-      genesisHash: "0x" + source.genesisHash,
-    };
-    const terms = { epoch: 1, activeThroughRound: 4, exitDelayRounds: 4 };
-    const bonds = await Promise.all(
-      owners.map((o, i) =>
-        signStakeBond(
-          network,
-          terms,
-          ops[i].publicKey.export({ format: "pem", type: "spki" }),
-          { ...o.unit, createdHeight: "0x0", spentHeight: null },
-          o.key,
-          o.nonce,
-          o.reclaimNonce,
-        ),
-      ),
-    );
-    const manifest = { ...terms, bonds };
-    const epoch = await buildStakeEpoch(source, bin, manifest);
-    const sockets = await Promise.all(
-      ops.map(async () => {
-        const s = createServer();
-        s.listen(0, "127.0.0.1");
-        await once(s, "listening");
-        return s;
-      }),
-    );
-    const ports = sockets.map((s) => s.address().port);
-    await Promise.all(
-      sockets.map((s) => new Promise((resolve) => s.close(resolve))),
-    );
+    const conflictId = transferIds(conflict, chainId).id;
+    const { genesis, network, epoch, ops, owners, bonds, manifest, ports } =
+      await createLocalNetwork(dir, bin, chainId, [unit], {
+        epoch: 1, activeThroughRound: 10, exitDelayRounds: 6,
+      });
     const children = new Map(),
       logs = [];
     t.after(async () => {
@@ -142,7 +76,7 @@ test(
           { mode: 0o600, flag: "wx" },
         );
       const path = join(dir, i + ".json");
-      write(path, {
+      writeFileSync(path, JSON.stringify({
         manifest,
         registryId: epoch.registryId,
         chainId: chainId,
@@ -153,8 +87,7 @@ test(
         roundLimit,
         keyFile,
         create,
-        batches: { 1: [first, second] },
-      });
+      }), {mode: 0o600});
       const child = spawn(process.execPath, [peer, path], {
         stdio: ["ignore", "ignore", "pipe"],
       });
@@ -177,22 +110,44 @@ test(
       const r = await fetch("http://127.0.0.1:" + ports[i] + route, {
         method: body ? "POST" : "GET",
         body: body ? JSON.stringify(body) : undefined,
+        headers: body ? { "Content-Type": "application/json" } : undefined,
         signal,
       });
       if (!r.ok) throw Error("Peer returned " + r.status);
       return r.json();
     }
-    async function until(fn) {
+    async function rpc(i, method, ...params) {
+      const response = await get(
+        i,
+        "/rpc",
+        { jsonrpc: "2.0", id: 1, method, params },
+        AbortSignal.timeout(7000),
+      );
+      assert.equal(response.id, 1);
+      assert.equal(response.jsonrpc, "2.0");
+      if (response.error)
+        throw Object.assign(new Error(response.error.message), {
+          code: response.error.code,
+        });
+      return response.result;
+    }
+    async function until(fn, waitingFor = "peer progress") {
       const end = Date.now() + 17000;
+      let latestError;
       while (Date.now() < end) {
         for (const c of children.values())
           if (c.exitCode !== null) throw Error(logs.join("\n"));
         try {
           if (await fn()) return;
-        } catch {}
+        } catch (err) {
+          latestError = err;
+        }
         await sleep(80);
       }
-      throw Error("Timed out waiting for peers " + logs.join("\n"));
+      throw Error(
+        "Timed out waiting for " + waitingFor + ": " + logs.join("\n"),
+        { cause: latestError },
+      );
     }
     const read = async (i, nonce, signal) => {
       const tip = await get(i, "/fresh-tip", { nonce }, signal);
@@ -207,11 +162,37 @@ test(
       };
     };
     start(0, true);
+    await until(async () => (await get(0, "/status")).ready);
+    assert.equal(await rpc(0, "demos_chainId"), chainId);
+    assert.equal(await rpc(0, "demos_getGenesisHash"), network.genesisHash);
+    assert.deepEqual(await rpc(0, "demos_getTransferStatus", firstId), {
+      moveId: firstId,
+      status: "unknown",
+    });
+    assert.equal(await rpc(0, "demos_getCertifiedTransfer", firstId), null);
+    const queued = { moveId: firstId, status: "queued" };
+    assert.deepEqual(await rpc(0, "demos_submitTransfer", first), queued);
+    assert.deepEqual(await rpc(0, "demos_submitTransfer", first), queued);
+    await assert.rejects(rpc(0, "demos_submitTransfer", conflict), {
+      code: -32010,
+    });
+    // No other process has seen this payment. Only the local journal can restore it.
+    await stop(0);
+    start(0, false);
+    await until(async () => (await get(0, "/status")).ready);
+    assert.deepEqual(await rpc(0, "demos_getTransferStatus", firstId), queued);
+    assert.deepEqual((await get(0, "/mempool")).ids, [firstId]);
     start(1, true);
     await until(
       async () =>
         (await get(0, "/status")).ready && (await get(1, "/status")).ready,
     );
+    await until(
+      async () =>
+        (await rpc(1, "demos_getTransferStatus", firstId)).status === "queued",
+      "gossip of the first transfer",
+    );
+    assert.equal(await rpc(1, "demos_getCertifiedTransfer", firstId), null);
     assert.equal((await get(0, "/inventory")).length, 0);
     await assert.rejects(
       readFreshTip(epoch.committee, read),
@@ -227,11 +208,28 @@ test(
     const reached = performance.now();
     const live = await readFreshTip(epoch.committee, read);
     assert.equal(live.pin.round, 4);
-    assert.equal(live.pin.checkpoint.height, "0x6");
-    const expected = await epoch.replay([first, second]);
+    assert.equal(live.pin.checkpoint.height, "0x5");
+    const expected = await epoch.replay([first]);
     for (const [k, val] of Object.entries(expected))
       assert.equal(live.pin.checkpoint[k], val);
     assert.equal(live.certificate.votes.length, 3);
+    const firstProof = await rpc(0, "demos_getCertifiedTransfer", firstId);
+    const received = verifyCertifiedTransfer(
+      epoch.committee,
+      firstId,
+      firstProof,
+    );
+    assert.equal(received.inputId, unit.id);
+    assert.equal(received.index, "0x4");
+    assert.deepEqual(received.checkpoint, live.pin.checkpoint);
+    assert.deepEqual(await rpc(0, "demos_submitTransfer", first), {
+      moveId: firstId,
+      status: "finalized",
+    });
+    await assert.rejects(rpc(1, "demos_submitTransfer", conflict), {
+      code: -32010,
+    });
+    assert.equal(await rpc(1, "demos_getCertifiedTransfer", conflictId), null);
     // This source still advertises its genuinely certified inventory, but its
     // certificate storage is unavailable. A cold node must keep making progress
     // through the other independent sources while requests to this one time out.
@@ -309,18 +307,83 @@ test(
         }),
       /conflicts/,
     );
-    // A saved, valid certificate cannot be presented as a fresh result if too
-    // little stake answers this challenge.
+    // A restarted node can serve the stored historical receipt below quorum.
+    // A peer that never collected the certificate cannot claim finality on its own.
     await Promise.all([stop(2), stop(3)]);
+    assert.deepEqual(
+      await rpc(0, "demos_getCertifiedTransfer", firstId),
+      firstProof,
+    );
+    assert.deepEqual(await rpc(1, "demos_getTransferStatus", firstId), {
+      moveId: firstId,
+      status: "awaiting-certificate",
+    });
+    await assert.rejects(rpc(1, "demos_getCertifiedTransfer", firstId), {
+      code: -32005,
+    });
     await assert.rejects(
       readFreshTip(epoch.committee, read, saved.pin),
       /quorum|timed out/,
     );
-    // No process has produced round eight yet. Its scheduled leader (3) stays
-    // offline. The other three can certify a later leader and close the epoch.
+    const second = await signTransfer(
+      {
+        chainId,
+        input: {
+          ...recipients[1],
+          id: received.outputId,
+          weight: unit.weight,
+          createdHeight: "0x" + (BigInt(received.index) + 1n).toString(16),
+          spentHeight: null,
+        },
+        recipient: recipients[2],
+        expiryHeight: 0n,
+      },
+      spender,
+      nonces[1],
+    );
+    const secondId = transferIds(second, chainId).id;
+    assert.deepEqual(await rpc(1, "demos_submitTransfer", second), {
+      moveId: secondId,
+      status: "queued",
+    });
+    await until(
+      async () =>
+        (await rpc(0, "demos_getTransferStatus", secondId)).status === "queued",
+      "gossip of the recipient's spend",
+    );
+    assert.equal(await rpc(0, "demos_getCertifiedTransfer", secondId), null);
     await Promise.all([stop(0), stop(1)]);
     const available = [0, 1, 2];
     for (const i of available) start(i, false, 12);
+    await until(async () => {
+      const tip = await readFreshTip(epoch.committee, read, saved.pin);
+      return tip.pin.round === 10 && tip.pin.checkpoint.height === "0x6";
+    }, "quorum execution of the recipient's spend");
+    const secondTip = await readFreshTip(epoch.committee, read, saved.pin);
+    const secondProof = await rpc(2, "demos_getCertifiedTransfer", secondId);
+    const spent = verifyCertifiedTransfer(
+      epoch.committee,
+      secondId,
+      secondProof,
+    );
+    assert.equal(spent.inputId, received.outputId);
+    assert.equal(spent.index, "0x5");
+    assert.deepEqual(spent.checkpoint, secondTip.pin.checkpoint);
+    const expectedSpent = await epoch.replay([first, second]);
+    for (const [key, val] of Object.entries(expectedSpent))
+      assert.equal(spent.checkpoint[key], val);
+    assert.deepEqual(await rpc(2, "demos_submitTransfer", second), {
+      moveId: secondId,
+      status: "finalized",
+    });
+    assert.deepEqual(await rpc(2, "demos_getTransferStatus", conflictId), {
+      moveId: conflictId,
+      status: "unknown",
+    });
+    // Round sixteen's scheduled leader (3) stays offline. The other three
+    // can certify a later leader and close the epoch.
+    await Promise.all(available.map(stop));
+    for (const i of available) start(i, false, 20);
     await until(async () =>
       (await Promise.all(available.map((i) => get(i, "/status")))).every(
         (s) => s.epochClosed,
@@ -334,7 +397,7 @@ test(
       await Promise.all(available.map((i) => get(i, "/execution/" + close))),
     );
     const terminal = await get(0, "/certificate/" + close);
-    assert.equal(terminal.proposal.header.round, 10);
+    assert.equal(terminal.proposal.header.round, 18);
     await assert.rejects(
       readFreshTip(epoch.committee, read, saved.pin),
       /quorum|timed out/,
@@ -364,7 +427,7 @@ test(
     );
     assert.equal(settled.roots.height, "0x7");
     await stop(0);
-    start(0, false, 12);
+    start(0, false, 20);
     await until(async () => (await get(0, "/status")).epochClosed);
     assert.deepEqual(
       (await get(0, "/execution/" + close)).checkpoint,

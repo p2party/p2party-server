@@ -222,7 +222,7 @@ export async function buildStakeEpoch(
     ...ordered.filter((wire) => !isLockedSpend(wire)),
   ];
   const snapshot = (ordered: readonly string[]) =>
-    ledger.snapshot(epochPrefix(ordered));
+    ledger.snapshot(epochPrefix(ordered), (wire) => !isLockedSpend(wire));
   const replay = (ordered: readonly string[]) =>
     ledger.replay(epochPrefix(ordered));
 

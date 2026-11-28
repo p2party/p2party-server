@@ -59,7 +59,10 @@ export function createOrderedLedger(
       maxBuffer: 64 * 1024,
     });
   }
-  async function snapshot(orderedWires: readonly string[]) {
+  async function snapshot(
+    orderedWires: readonly string[],
+    allowsPending: (wire: string) => boolean = () => true,
+  ) {
     const units = new Map<string, StoredUnit>();
     const owners = new Set<string>();
     const receipts: { id: string; wire: string }[] = [];
@@ -79,25 +82,38 @@ export function createOrderedLedger(
       owners.add(unit.commitment);
       claims.push("owner " + unit.commitment + "\n");
     }
-    for (const candidate of orderedWires) {
+    function nextInput(candidate: string, ordered: boolean) {
       if (
         typeof candidate !== "string" ||
         !hasTransferHexLength(candidate.length) ||
         !/^0x[0-9a-f]+$/.test(candidate)
       )
-        continue;
+        return;
       // The DAG gives each wire one ordered position, including rejected wires.
-      if (seenWires.has(candidate)) continue;
-      seenWires.add(candidate);
+      if (seenWires.has(candidate)) return;
+      if (ordered) seenWires.add(candidate);
       const wire = Buffer.from(candidate.slice(2), "hex");
       const source = units.get(hex(wire.subarray(34, 98)));
-      if (!source || source.spent !== null) continue;
+      if (!source || source.spent !== null) return;
       const height = BigInt(receipts.length) + 1n;
+      const expiry = wire.readBigUInt64BE(106);
+      if (
+        !ordered &&
+        ((expiry !== 0n && expiry < height) ||
+          owners.has(hex(wire.subarray(116, 180))))
+      )
+        return;
+      return { wire, source, height };
+    }
+    async function check(candidate: string, ordered: boolean) {
+      const next = nextInput(candidate, ordered);
+      if (!next) return;
+      const { wire, source, height } = next;
       let result;
       try {
         result = await validateTransfer(config, height, source, wire);
       } catch (err) {
-        if (err instanceof RpcError && err.code === -32010) continue;
+        if (err instanceof RpcError && err.code === -32010) return;
         throw err;
       }
       const owner = hex(result.commitment),
@@ -111,10 +127,16 @@ export function createOrderedLedger(
         !result.commitment.equals(wire.subarray(116, 180))
       )
         throw new Error("Native verifier response disagrees with signed wire");
-      if (owners.has(owner) || moves.has(id) || units.has(output)) continue;
+      if (owners.has(owner) || moves.has(id) || units.has(output)) return;
       // The native offline set generator permits at most 65,536 distinct claims.
       if (claims.length + 3 > 65536)
         throw new Error("Local state snapshot capacity exceeded");
+      return { ...next, result, owner, id, output };
+    }
+    for (const candidate of orderedWires) {
+      const checked = await check(candidate, true);
+      if (!checked) continue;
+      const { source, height, result, owner, id, output } = checked;
       units.set(output, {
         id: result.outputId,
         weight: source.weight,
@@ -143,6 +165,28 @@ export function createOrderedLedger(
       logRoot: hex(frontier.root()),
       stateRoot,
     };
+    function inclusion(pos: number) {
+      return readHashRecords(
+        tool(
+          "log",
+          ["inclusion", hexQuantity(pos)],
+          receipts.map((r) => r.id + "\n").join(""),
+        ),
+      );
+    }
+    function receipt(id: string) {
+      const pos = receipts.findIndex((item) => item.id === id);
+      if (pos < 0) return null;
+      const wire = receipts[pos]!.wire as Hex;
+      return {
+        receipt: {
+          ...transferIds(wire, config.chainId as Hex),
+          wire,
+          index: hexQuantity(pos),
+        },
+        inclusion: inclusion(pos),
+      };
+    }
     function prove(unitId: string): WalletProof {
       const unit = units.get(unitId);
       if (!unit) throw new Error("Unknown unit");
@@ -155,23 +199,29 @@ export function createOrderedLedger(
       if (unit.created === "0") return { origin: "genesis", ...witnesses };
       const pos = Number(unit.created) - 1;
       const receipt = receipts[pos]!;
-      const path = readHashRecords(
-        tool(
-          "log",
-          ["inclusion", hexQuantity(pos)],
-          receipts.map((r) => r.id + "\n").join(""),
-        ),
-      );
       return {
         origin: "transfer",
         index: hexQuantity(pos),
         wire: receipt.wire,
-        inclusion: path,
+        inclusion: inclusion(pos),
         move: proof("move", receipt.id),
         ...witnesses,
       };
     }
-    return { roots, prove };
+    // Only use stillEligible for immutable wires previously checked by the
+    // native verifier. Admission and ordered execution share the full check.
+    const stillEligible = (wire: string) =>
+      allowsPending(wire) && Boolean(nextInput(wire, false));
+    const canAccept = async (wire: string) =>
+      allowsPending(wire) && Boolean(await check(wire, false));
+    return {
+      roots,
+      prove,
+      receipt,
+      hasReceipt: (id: string) => moves.has(id),
+      canAccept,
+      stillEligible,
+    };
   }
   return {
     snapshot,

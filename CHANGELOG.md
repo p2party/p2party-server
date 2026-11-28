@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## [Unreleased]
 
+- Accept native transfers through a running local stake committee. Peers keep pending submissions through restart, relay them to one another and return a receipt with a weighted execution certificate and SHA-512 inclusion proof. A recipient can verify the payment after its output has been spent again. [Run the payment and recovery checks](tools/ordering/peer-network.md)
+
 - Exercise four local stake-backed validators over loopback and verify wallet checkpoint reads with one-use challenges. [Network test and recovery results](tools/ordering/peer-network.md)
 
 - Add a local stake-backed epoch. Native whole-unit bonds determine quorum weight and leader turns. The fixture verifies spend locks, a delayed closing certificate, restart protection and owner-signed withdrawal candidates. [Implementation and tests](tools/ordering/stake-epoch.md)

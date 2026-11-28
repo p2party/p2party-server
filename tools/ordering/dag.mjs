@@ -334,6 +334,10 @@ export class Validator {
         identity.voter !== this.index
       )
         throw Error("Journal committee or voter mismatch");
+      this.#db.exec(
+        "CREATE TABLE IF NOT EXISTS executed_certificates(" +
+          "anchor TEXT PRIMARY KEY, height INTEGER NOT NULL, data TEXT NOT NULL)",
+      );
       for (const row of this.#db
         .prepare("SELECT data FROM certs ORDER BY rowid")
         .iterate())
@@ -385,6 +389,22 @@ export class Validator {
     fixed(id, 64);
     const row = this.#db.prepare("SELECT data FROM certs WHERE id=?").get(id);
     return row ? JSON.parse(row.data) : null;
+  }
+  latestExecutionCertificate() {
+    const row = this.#db
+      .prepare(
+        "SELECT data FROM executed_certificates ORDER BY height DESC, rowid DESC LIMIT 1",
+      )
+      .get();
+    return row ? JSON.parse(row.data) : null;
+  }
+  rememberExecutionCertificate(certificate) {
+    const { anchorId, height } = certificate.checkpoint;
+    this.#db
+      .prepare(
+        "INSERT OR IGNORE INTO executed_certificates(anchor,height,data) VALUES(?,?,?)",
+      )
+      .run(anchorId, BigInt(height), JSON.stringify(certificate));
   }
   close() {
     this.#db.close();

@@ -217,6 +217,10 @@ test("whole-unit bonds select voting power, freeze spending, then allow certifie
   const all = [0, 1, 2, 3],
     high = [0, 1],
     low = [0, 2, 3];
+  const initial = await epoch.snapshot([]);
+  assert.equal(await initial.canAccept(exit), false);
+  assert.equal(initial.stillEligible(exit), false);
+  assert.equal(await initial.canAccept(transfer), true);
   const r1 = round(1, {
     authors: all,
     voters: high,
