@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
   createPersistVerifiedIdentity,
+  IdentityAdmissionRefused,
   provisionalPeerId,
 } from "../../src/utils/peerIdentity";
+import { OverloadRefusal } from "../../src/utils/socketAuth";
 import {
   AdmissionController,
   admissionAddress,
@@ -358,7 +360,7 @@ describe("proof-gated durable identity", () => {
     // same transaction: when it fails, the row is rolled back and the charge
     // given back.
     const guard = new AdmissionController(
-      { ...admissionLimits, newIdentitiesPerMinute: 20 },
+      { ...admissionLimits, newIdentitiesPerSourcePerMinute: 1 },
       () => NOW,
     );
     const lease = () => {
@@ -396,8 +398,8 @@ describe("proof-gated durable identity", () => {
       "claim write failed",
     );
     expect(table.rows).toEqual([]);
-    // One creation per minute is this address's whole share (5% of 20): it
-    // is still unspent.
+    // One creation per minute is this address's whole budget: it is still
+    // unspent.
     expect(lease().newIdentity()).toBe(true);
     expect(lease().newIdentity()).toBe(false);
   });
@@ -519,13 +521,20 @@ describe("proof-gated durable identity", () => {
       "activating",
       provisionalPeerId("01".repeat(32)),
     ]);
-    // With only members or young rows left, pressure can reclaim eligible offline rows.
-    expect(await outcome(persist(provedSocket("02".repeat(32))))).toBe(
-      "persisted",
+    // With only members, online, young or activating rows left, the
+    // newcomer is refused as overloaded and nobody is removed.
+    const refused = await persist(provedSocket("02".repeat(32))).catch(
+      (error: unknown) => error,
     );
-    expect(rows.map(({ id }) => id)).toContain("online");
-    expect(rows.map(({ id }) => id)).toContain("activating");
-    expect(rows.map(({ id }) => id)).not.toContain("member");
+    expect(refused).toBeInstanceOf(IdentityAdmissionRefused);
+    expect(refused).toBeInstanceOf(OverloadRefusal);
+    expect(rows.map(({ id }) => id)).toEqual([
+      "member",
+      "online",
+      "young",
+      "activating",
+      provisionalPeerId("01".repeat(32)),
+    ]);
   });
 
   test("total identity rows never exceed the hard cap", async () => {
@@ -589,30 +598,36 @@ describe("proof-gated durable identity", () => {
     expect(mixed.rows.length).toBeLessThanOrEqual(cap);
   });
 
-  test("bounded passes make progress when a reduced cap initially has no free slot", async () => {
+  test("a reduced cap removes no member, however long offline, and makes progress through memberless rows", async () => {
     const { database, rows } = peerTable([
       ...Array.from({ length: 1002 }, (_, i) =>
-        existingRow("old-" + String(i), 3 * DAY, 2 * DAY, { rooms: 1 }),
+        existingRow("member-" + String(i), 3 * DAY, 2 * DAY, { rooms: 1 }),
+      ),
+      ...Array.from({ length: 1001 }, (_, i) =>
+        existingRow("memberless-" + String(i), 3 * DAY, 2 * DAY + i),
       ),
       existingRow("reconnecting", 3 * DAY, 60_000),
     ]);
     const persist = createPersistVerifiedIdentity(
       database,
       () => true,
-      2,
+      1003,
       () => NOW,
     );
+    // One bounded pass removes 1000 memberless rows; 1004 remain, still at
+    // the cap, so this request is refused, and the next pass finishes.
     expect(await outcome(persist(provedSocket("04".repeat(32))))).toBe(
       "Identity admission capacity reached",
     );
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(1004);
     expect(await outcome(persist(provedSocket("04".repeat(32))))).toBe(
-      "persisted",
+      "Identity admission capacity reached",
     );
-    expect(rows.map(({ id }) => id)).toEqual([
-      "reconnecting",
-      provisionalPeerId("04".repeat(32)),
-    ]);
+    expect(rows).toHaveLength(1003);
+    expect(rows.filter(({ id }) => id.startsWith("member-"))).toHaveLength(
+      1002,
+    );
+    expect(rows.map(({ id }) => id)).toContain("reconnecting");
   });
 
   test("identities far below the cap are never pruned", async () => {

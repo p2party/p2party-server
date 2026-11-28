@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
 import { SERVER_ID } from "../serverId";
 import { admission, admissionLimits } from "./admission";
+import { OverloadRefusal } from "./socketAuth";
 import type { ProcessPrismaClient } from "../prismaClient";
 import type { P2PartyWSClient } from "../wsServer";
 
@@ -14,7 +15,13 @@ const IDENTITY_PRUNE_MIN_AGE_MS = DAY_MS;
  */
 const IDENTITY_PRUNE_BATCH = 1000;
 const MINIMUM_OFFLINE_MS = 10 * 60 * 1000;
-const MEMBER_EVICTION_HEADROOM = 8;
+
+/**
+ * A new identity refused by a creation budget or the identity ceiling. The
+ * socket closes with 1013 (socketAuth.ts): the client backs off and retries.
+ */
+export class IdentityAdmissionRefused extends OverloadRefusal {}
+const IDENTITY_ADMISSION_REFUSED = "Identity admission capacity reached";
 
 /**
  * The peer id of an identity public key, derived from the key alone: every
@@ -138,7 +145,7 @@ export const createPersistVerifiedIdentity =
           if (!existing) {
             if (!charged) {
               if (!admitCreation(ws))
-                throw new Error("Identity admission capacity reached");
+                throw new IdentityAdmissionRefused(IDENTITY_ADMISSION_REFUSED);
               charged = true;
             }
             // Enforce the hard cap in the serializable creation transaction.
@@ -164,24 +171,8 @@ export const createPersistVerifiedIdentity =
                 identities -= count;
               }
             }
-            if (identities >= maxIdentities) {
-              const oldest = await transaction.peer.findMany({
-                where: offline,
-                select: { id: true },
-                orderBy: [{ lastPing: "asc" }, { id: "asc" }],
-                take: Math.min(
-                  IDENTITY_PRUNE_BATCH,
-                  identities - maxIdentities + 1 + MEMBER_EVICTION_HEADROOM,
-                ),
-              });
-              if (oldest.length) {
-                const { count } = await transaction.peer.deleteMany({
-                  where: { ...offline, id: { in: oldest.map(({ id }) => id) } },
-                });
-                identities -= count;
-                pruned += count;
-              }
-            }
+            // Identities that hold room memberships are never removed to
+            // make room: at the ceiling a new identity is refused instead.
             // A lowered ceiling may require several bounded passes. Commit
             // the removals even when this request still cannot claim a slot.
             if (identities >= maxIdentities) return null;
@@ -224,7 +215,8 @@ export const createPersistVerifiedIdentity =
         console.warn("p2party: identities pruned for admission", {
           count: pruned,
         });
-      if (!commit) throw new Error("Identity admission capacity reached");
+      if (!commit)
+        throw new IdentityAdmissionRefused(IDENTITY_ADMISSION_REFUSED);
       if (charged && !commit.created) refundCreation(ws);
       return commit;
     } catch (error) {

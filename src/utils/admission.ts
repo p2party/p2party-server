@@ -84,8 +84,61 @@ export const admissionLimits = Object.freeze({
    * keys inside one minute.
    */
   trackedAddresses: integer("MAX_TRACKED_ADDRESSES", 100000, 10000000),
-  newIdentitiesPerMinute: integer("NEW_IDENTITIES_PER_MINUTE", 120, 10000),
-  newMembershipsPerMinute: integer("NEW_MEMBERSHIPS_PER_MINUTE", 600, 100000),
+  /**
+   * New identities and new memberships are charged to continuously refilling
+   * buckets, each holding one minute's worth: per source key, per aggregate
+   * (IPv4 /24, IPv6 /48) and, as a backstop only, per process. No set of
+   * sources can then take a process-wide budget at the start of a window:
+   * the backstop is reached only by more aggregates than these defaults name
+   * (1200 / 12 = 100 aggregates for identities, 6000 / 60 = 100 for
+   * memberships). PostgreSQL absorbs 100 membership inserts a second; new
+   * identities each cost a serializable transaction with a count.
+   */
+  newIdentitiesPerSourcePerMinute: integer(
+    "NEW_IDENTITIES_PER_SOURCE_PER_MINUTE",
+    6,
+    100000,
+  ),
+  newIdentitiesPerAggregatePerMinute: integer(
+    "NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE",
+    12,
+    100000,
+  ),
+  newIdentitiesPerMinute: integer("NEW_IDENTITIES_PER_MINUTE", 1200, 1000000),
+  newMembershipsPerSourcePerMinute: integer(
+    "NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE",
+    30,
+    100000,
+  ),
+  newMembershipsPerAggregatePerMinute: integer(
+    "NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE",
+    60,
+    100000,
+  ),
+  newMembershipsPerMinute: integer(
+    "NEW_MEMBERSHIPS_PER_MINUTE",
+    6000,
+    10000000,
+  ),
+  /**
+   * New memberships are also charged per identity, from a bucket that refills
+   * one membership a minute and holds more the older the identity is: this
+   * many for an identity created now, MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE
+   * more for each full hour of its age, at most MAX_ROOMS_PER_IDENTITY (64
+   * at seven hours). A fresh identity cannot join 30 rooms in a second; an
+   * established one can join every room it may hold at once. Rejoining a
+   * room the identity is already a member of is not a new membership.
+   */
+  newMembershipsPerNewIdentity: integer(
+    "NEW_MEMBERSHIPS_PER_NEW_IDENTITY",
+    8,
+    1000,
+  ),
+  membershipAllowancePerHourOfAge: integer(
+    "MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE",
+    8,
+    1000,
+  ),
   persistentIdentities: integer("MAX_PERSISTENT_IDENTITIES", 100000, 10000000),
   membershipTtlDays: integer("MEMBERSHIP_TTL_DAYS", 90, 36500),
   roomsPerIdentity: integer("MAX_ROOMS_PER_IDENTITY", 64, 1000),
@@ -153,39 +206,65 @@ const fullBucket = (capacity: number, now: number): TokenBucket => ({
   at: now,
 });
 
-/**
- * Take `cost` tokens from a bucket that holds at most `capacity` and gains one
- * token every `intervalMs`; false, with nothing taken, when it holds fewer.
- */
-const take = (
+/** Refill a bucket that holds at most `capacity` and gains one token every `intervalMs`. */
+const refill = (
   bucket: TokenBucket,
   now: number,
   capacity: number,
   intervalMs: number,
-  cost = 1,
-): boolean => {
+): void => {
   bucket.tokens = Math.min(
     capacity,
     bucket.tokens + Math.max(0, now - bucket.at) / intervalMs,
   );
   bucket.at = now;
-  if (bucket.tokens < cost) return false;
-  bucket.tokens -= cost;
+};
+
+/** Take one token after refilling; false, with nothing taken, when it holds none. */
+const take = (
+  bucket: TokenBucket,
+  now: number,
+  capacity: number,
+  intervalMs: number,
+): boolean => {
+  refill(bucket, now, capacity, intervalMs);
+  if (bucket.tokens < 1) return false;
+  bucket.tokens -= 1;
   return true;
 };
 
-/**
- * One source key (an IPv4 address or an IPv6 /64) may take at most this share
- * of a process-wide creation budget (new identities, new memberships) in one
- * window.
- */
-export const MAX_CREATION_SHARE_PERCENT_PER_SOURCE = 5;
-/**
- * One IPv6 /48 may take at most this share of a process-wide creation budget
- * in one window, and of the process-wide socket pool. A /48 holds 65,536 /64s,
- * so without it twenty /64s at 5% each would exhaust a budget.
- */
-export const MAX_SHARE_PERCENT_PER_IPV6_48 = 10;
+/** A bucket with the capacity and refill interval it is charged at. */
+type Charge = [bucket: TokenBucket, capacity: number, intervalMs: number];
+
+/** Refill every bucket; whether each holds at least one token. */
+const holdsAll = (charges: readonly Charge[], now: number): boolean => {
+  for (const [bucket, capacity, intervalMs] of charges)
+    refill(bucket, now, capacity, intervalMs);
+  return charges.every(([bucket]) => bucket.tokens >= 1);
+};
+
+/** One token from every bucket, all or none. */
+const takeAll = (charges: readonly Charge[], now: number): boolean => {
+  if (!holdsAll(charges, now)) return false;
+  for (const [bucket] of charges) bucket.tokens -= 1;
+  return true;
+};
+
+/** Give back one token taken by takeAll. */
+const giveBack = (charges: readonly Charge[]): void => {
+  for (const [bucket, capacity] of charges)
+    bucket.tokens = Math.min(capacity, bucket.tokens + 1);
+};
+
+/** A per-minute rate as a bucket holding one minute's worth. */
+const perMinute = (bucket: TokenBucket, rate: number): Charge => [
+  bucket,
+  rate,
+  60_000 / rate,
+];
+
+const HOUR_MS = 3_600_000;
+
 /**
  * How many times one identity's last socket closing is announced to its rooms
  * (`peerLeft` with reason "offline") per minute, per process. One announcement
@@ -297,6 +376,10 @@ interface Bucket {
   departures: number;
   /** Roster snapshots of this identity (ROSTER_SNAPSHOT_INTERVAL_MS). */
   snapshots?: TokenBucket;
+  /** New identities charged to this source key or aggregate. */
+  identities?: TokenBucket;
+  /** New memberships charged to this source key, aggregate or identity. */
+  memberships?: TokenBucket;
 }
 
 /**
@@ -381,14 +464,6 @@ class BucketTable {
 }
 
 type Creation = "identity" | "membership";
-interface CreationWindow {
-  start: number;
-  count: number;
-  /** Creations per source key and per aggregate in this window; at most 2 * `count` entries. */
-  bySource: Map<string, number>;
-  /** Creations in this window charged without a lease (process budget only). */
-  leaseless: number;
-}
 
 /** Why the last refused reservation was refused. */
 export type AdmissionRefusal = "source" | "capacity";
@@ -437,17 +512,23 @@ export interface AdmissionLease {
    * the socket has not proved one.
    */
   rosterSnapshot(): boolean;
-  /** Charge one new durable identity to this socket's source key and /48, then the process. */
-  newIdentity(): boolean;
   /**
-   * Give back this socket's identity charge: its insert did not win, or was
-   * undone. A no-op once the window it was charged to has ended.
+   * Charge one new durable identity to this socket's source key, its
+   * aggregate and the process backstop, all or none.
    */
+  newIdentity(): boolean;
+  /** Give back this socket's identity charge: its insert did not win, or was undone. */
   refundIdentity(): void;
-  /** Whether newMembership() would succeed now. Charges nothing. */
-  canAddMembership(): boolean;
-  /** Charge one new room membership to this socket's source key and /48, then the process. */
-  newMembership(): boolean;
+  /**
+   * Whether newMembership(createdAt) would succeed now. Charges nothing.
+   * `createdAt` is the identity row's; unknown counts as created now.
+   */
+  canAddMembership(createdAt?: Date): boolean;
+  /**
+   * Charge one new room membership to this socket's identity (its age's
+   * allowance), source key, aggregate and the process backstop, all or none.
+   */
+  newMembership(createdAt?: Date): boolean;
 }
 
 /** Fixed windows and least-recently-used eviction keep admission accounting bounded. */
@@ -464,10 +545,8 @@ export class AdmissionController {
   private unauthenticated = 0;
   /** Why the last reservation that returned undefined was refused. */
   lastRefusal: AdmissionRefusal | undefined;
-  private created: Record<Creation, CreationWindow> = {
-    identity: { start: 0, count: 0, bySource: new Map(), leaseless: 0 },
-    membership: { start: 0, count: 0, bySource: new Map(), leaseless: 0 },
-  };
+  /** The process-wide backstops; full at the first charge. */
+  private backstops: Partial<Record<Creation, TokenBucket>> = {};
   constructor(
     private readonly limits = admissionLimits,
     private readonly now = Date.now,
@@ -531,7 +610,7 @@ export class AdmissionController {
     // quota, otherwise anyone could lock a known user's key out of the service.
     let identity = "";
     let key: Bucket | undefined;
-    let identityCharge: CreationWindow | undefined;
+    let identityCharge: Charge[] | undefined;
     let current = false;
     const entry = newTableEntry();
     this.ips.open(sources.key, address);
@@ -637,136 +716,125 @@ export class AdmissionController {
       // Creation needs a proved socket; unproved ones only read.
       newIdentity: () => {
         if (released || !key) return false;
-        identityCharge = this.charge("identity", sources);
-        return identityCharge !== undefined;
+        const now = this.now();
+        const charges = this.charges("identity", now, sources);
+        if (!charges || !takeAll(charges, now)) return false;
+        identityCharge = charges;
+        return true;
       },
       refundIdentity: () => {
-        if (identityCharge) this.refund("identity", identityCharge, sources);
+        if (identityCharge) giveBack(identityCharge);
         identityCharge = undefined;
       },
-      canAddMembership: () =>
-        !released && !!key && this.create("membership", sources, false),
-      newMembership: () =>
-        !released && !!key && this.create("membership", sources),
+      canAddMembership: (createdAt) => {
+        if (released || !key) return false;
+        const now = this.now();
+        const charges = this.charges("membership", now, sources, {
+          identity,
+          createdAt,
+        });
+        return !!charges && holdsAll(charges, now);
+      },
+      newMembership: (createdAt) => {
+        if (released || !key) return false;
+        const now = this.now();
+        const charges = this.charges("membership", now, sources, {
+          identity,
+          createdAt,
+        });
+        return !!charges && takeAll(charges, now);
+      },
     };
     return lease;
   }
 
-  /** With `charge` false, only reports whether the creation would be admitted. */
-  private create(
-    kind: Creation,
-    sources?: AdmissionSources,
-    charge = true,
-  ): boolean {
-    return charge
-      ? this.charge(kind, sources) !== undefined
-      : this.admits(kind, sources);
-  }
-
-  private admits(kind: Creation, sources?: AdmissionSources): boolean {
-    const window = this.window(kind);
-    const limits = this.charges(kind, sources);
-    return (
-      limits.every(
-        ([source, limit]) => (window.bySource.get(source) ?? 0) < limit,
-      ) && window.count < this.budget(kind)
-    );
-  }
-
-  /** Charge one creation; the window charged, or undefined when refused. */
-  private charge(
-    kind: Creation,
-    sources?: AdmissionSources,
-  ): CreationWindow | undefined {
-    if (!this.admits(kind, sources)) return undefined;
-    const window = this.window(kind);
-    for (const [source] of this.charges(kind, sources))
-      window.bySource.set(source, (window.bySource.get(source) ?? 0) + 1);
-    window.count++;
-    if (!sources) window.leaseless++;
-    return window;
-  }
-
-  /** Undo one charge, if the window it was made in is still the current one. */
-  private refund(
-    kind: Creation,
-    window: CreationWindow,
-    sources?: AdmissionSources,
-  ): void {
-    if (this.created[kind] !== window || window.count === 0) return;
-    window.count--;
-    if (!sources) window.leaseless = Math.max(0, window.leaseless - 1);
-    for (const [source] of this.charges(kind, sources)) {
-      const count = (window.bySource.get(source) ?? 0) - 1;
-      if (count > 0) window.bySource.set(source, count);
-      else window.bySource.delete(source);
-    }
-  }
-
-  private budget(kind: Creation): number {
-    return kind === "identity"
-      ? this.limits.newIdentitiesPerMinute
-      : this.limits.newMembershipsPerMinute;
-  }
-
-  /** The kind's current window, started afresh once a minute has passed. */
-  private window(kind: Creation): CreationWindow {
-    const now = this.now();
-    if (now - this.created[kind].start >= 60000)
-      this.created[kind] = {
-        start: now,
-        count: 0,
-        bySource: new Map(),
-        leaseless: 0,
-      };
-    return this.created[kind];
+  /** The process backstop for `kind`, created full. */
+  private backstop(kind: Creation, now: number): Charge {
+    const rate =
+      kind === "identity"
+        ? this.limits.newIdentitiesPerMinute
+        : this.limits.newMembershipsPerMinute;
+    return perMinute((this.backstops[kind] ??= fullBucket(rate, now)), rate);
   }
 
   /**
-   * The source key and its /48, with each one's share of the budget. They are
-   * checked before the process budget, and their counts belong to the process
-   * window, so neither can take more than its share of any one window.
+   * The buckets one creation is charged to: the identity's age allowance (a
+   * membership only), the source key, its aggregate, then the process. Only
+   * the backstop without `sources`. Undefined when a full source table
+   * refuses the source's key.
    */
   private charges(
     kind: Creation,
+    now: number,
     sources?: AdmissionSources,
-  ): [string, number][] {
-    const budget = this.budget(kind);
-    const charges: [string, number][] = [];
-    if (sources) {
+    member?: { identity: string; createdAt?: Date },
+  ): Charge[] | undefined {
+    const charges: Charge[] = [];
+    if (member) {
+      const ageHours = member.createdAt
+        ? Math.max(0, Math.floor((now - member.createdAt.getTime()) / HOUR_MS))
+        : 0;
+      const allowance = Math.min(
+        this.limits.roomsPerIdentity,
+        this.limits.newMembershipsPerNewIdentity +
+          ageHours * this.limits.membershipAllowancePerHourOfAge,
+      );
+      const bucket = this.identities.use(member.identity, now)!;
+      // One a minute, up to the age's allowance; created full.
       charges.push([
-        sources.key,
-        share(budget, MAX_CREATION_SHARE_PERCENT_PER_SOURCE),
+        (bucket.memberships ??= fullBucket(allowance, now)),
+        allowance,
+        60_000,
       ]);
-      // Creation budgets charge an IPv6 /48; an IPv4 /24 is not charged.
-      if (sources.key.endsWith("/64"))
-        charges.push([
-          sources.aggregate,
-          share(budget, MAX_SHARE_PERCENT_PER_IPV6_48),
-        ]);
     }
+    if (sources) {
+      const source = this.ips.use(sources.key, now);
+      const aggregate = source && this.aggregates.use(sources.aggregate, now);
+      if (!source || !aggregate) return undefined;
+      const [perSource, perAggregate] =
+        kind === "identity"
+          ? [
+              this.limits.newIdentitiesPerSourcePerMinute,
+              this.limits.newIdentitiesPerAggregatePerMinute,
+            ]
+          : [
+              this.limits.newMembershipsPerSourcePerMinute,
+              this.limits.newMembershipsPerAggregatePerMinute,
+            ];
+      const field = kind === "identity" ? "identities" : "memberships";
+      charges.push(
+        perMinute((source[field] ??= fullBucket(perSource, now)), perSource),
+        perMinute(
+          (aggregate[field] ??= fullBucket(perAggregate, now)),
+          perAggregate,
+        ),
+      );
+    }
+    charges.push(this.backstop(kind, now));
     return charges;
   }
 
-  /** Process-wide budget only, for callers that hold no socket lease. */
+  /** Process backstop only, for callers that hold no socket lease. */
   newIdentity(): boolean {
-    return this.create("identity");
+    const now = this.now();
+    return takeAll([this.backstop("identity", now)], now);
   }
 
-  /** Give back one leaseless identity charge of the current window. */
+  /** Give back one leaseless identity charge. */
   refundIdentity(): void {
-    const window = this.created.identity;
-    if (window.leaseless > 0) this.refund("identity", window);
+    giveBack([this.backstop("identity", this.now())]);
   }
 
-  /** Process-wide budget only, for callers that hold no socket lease. Charges nothing. */
-  canAddMembership(): boolean {
-    return this.create("membership", undefined, false);
+  /** Process backstop only, for callers that hold no socket lease. Charges nothing. */
+  canAddMembership(_createdAt?: Date): boolean {
+    const now = this.now();
+    return holdsAll([this.backstop("membership", now)], now);
   }
 
-  /** Process-wide budget only, for callers that hold no socket lease. */
-  newMembership(): boolean {
-    return this.create("membership");
+  /** Process backstop only, for callers that hold no socket lease. */
+  newMembership(_createdAt?: Date): boolean {
+    const now = this.now();
+    return takeAll([this.backstop("membership", now)], now);
   }
 }
 

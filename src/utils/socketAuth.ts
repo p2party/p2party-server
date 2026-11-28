@@ -4,6 +4,7 @@ import {
   BUILD_MISMATCH_CLOSE_CODE,
   SIGNALING_PROTOCOL_VERSION,
 } from "./signalingProtocol";
+import { ServerRefusal } from "./logError";
 
 export interface SocketAuthState {
   peerId: string;
@@ -60,6 +61,19 @@ export interface ReplaceableSocketAuthClient extends CurrentSocketAuthClient {
  * sends it.
  */
 export const PERMANENT_CLOSE_CODE = 1008;
+
+/**
+ * Close code for a refusal caused by load or a budget: the contract's
+ * "overloaded", after which the client backs off and retries. Never a bare
+ * close and never a permanent code.
+ */
+export const OVERLOADED_CLOSE_CODE = 1013;
+
+/**
+ * A refusal caused by load or a budget; a socket it ends closes with
+ * OVERLOADED_CLOSE_CODE and this fixed message as the reason.
+ */
+export class OverloadRefusal extends ServerRefusal {}
 
 /** The reason sent with PERMANENT_CLOSE_CODE to a socket a newer session replaced. */
 export const REPLACED_SESSION_CLOSE_REASON =
@@ -524,10 +538,12 @@ export const activateVerifiedSocket = async <
   pending.add(ws);
 
   let committed: C | false = false;
+  let refusal: OverloadRefusal | undefined;
   try {
     committed = await commit(peerId);
-  } catch {
+  } catch (error) {
     committed = false;
+    if (error instanceof OverloadRefusal) refusal = error;
   } finally {
     pending.delete(ws);
     if (pending.size === 0 && byPeer.get(peerId) === pending)
@@ -554,10 +570,12 @@ export const activateVerifiedSocket = async <
   ws.data.isVerified = false;
   ws.data.isAuthenticating = false;
   // A newer session took over while this one committed: final, like the
-  // eviction it would otherwise have suffered. Any other failure may retry.
+  // eviction it would otherwise have suffered. A budget's refusal is
+  // overloaded, so the client backs off. Any other failure may retry.
   if (!evicted) {
     if (committed && replaced)
       ws.close(PERMANENT_CLOSE_CODE, REPLACED_SESSION_CLOSE_REASON);
+    else if (refusal) ws.close(OVERLOADED_CLOSE_CODE, refusal.message);
     else ws.close();
   }
   if (committed)

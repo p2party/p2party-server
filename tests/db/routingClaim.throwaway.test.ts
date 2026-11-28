@@ -12,6 +12,7 @@ import { createFindRoomTarget } from "../../src/utils/findRoomPeers";
 import {
   createPersistVerifiedIdentity,
   createUndoIdentityCommit,
+  IdentityAdmissionRefused,
   provisionalPeerId,
 } from "../../src/utils/peerIdentity";
 import {
@@ -135,7 +136,7 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
     );
   }, 60_000);
 
-  test("cap pressure reclaims the least recently authenticated offline members and preserves online or just-disconnected identities", async () => {
+  test("at the ceiling no identity that holds a membership is removed: a new identity is refused, and memberless offline ones make room", async () => {
     database = await freshDatabase();
     const { prisma } = database;
     const now = Date.now();
@@ -161,15 +162,41 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
       ids.length,
       () => now,
     );
-    expect(
-      await persist(provedSocket(randomBytes(32).toString("hex"))),
-    ).toMatchObject({ created: true });
+    // Every identity holds a membership: the newcomer is refused as
+    // overloaded and nothing is removed.
+    const refused = await persist(
+      provedSocket(randomBytes(32).toString("hex")),
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(IdentityAdmissionRefused);
+    expect(await prisma.peer.count()).toBe(ids.length);
     const members = await prisma.peer.findMany({
       where: { rooms: { some: { id: room.id } } },
     });
-    expect(members.map(({ id }) => id).sort()).toEqual(
-      [ids[0]!, ids[1]!, ids[11]!, ids[12]!].sort(),
+    expect(members.map(({ id }) => id).sort()).toEqual([...ids].sort());
+    // An offline, memberless identity created over a day ago makes room.
+    const memberless = await prisma.peer.create({
+      data: {
+        publicKey: randomBytes(32).toString("hex"),
+        lastPing: BigInt(now - 86400000),
+        createdAt: new Date(now - 3 * 86400000),
+        updatedAt: new Date(now - 86400000),
+      },
+    });
+    const grown = createPersistVerifiedIdentity(
+      prisma,
+      () => true,
+      ids.length + 1,
+      () => now,
     );
+    expect(
+      await grown(provedSocket(randomBytes(32).toString("hex"))),
+    ).toMatchObject({ created: true });
+    expect(
+      await prisma.peer.findUnique({ where: { id: memberless.id } }),
+    ).toBeNull();
+    expect(
+      await prisma.peer.count({ where: { rooms: { some: { id: room.id } } } }),
+    ).toBe(ids.length);
   }, 60_000);
 
   test("a late release from an old socket does not clear the new socket's claim", async () => {

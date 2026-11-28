@@ -1,10 +1,7 @@
-import { admissionLimits, SOCKET_LINGER_MS } from "./admission";
+import { admissionLimits } from "./admission";
+import { OVERLOADED_CLOSE_CODE } from "./socketAuth";
 
-/**
- * Close code for a refusal caused by load: the contract's "overloaded", after
- * which the client backs off and retries.
- */
-export const OVERLOADED_CLOSE_CODE = 1013;
+export { OVERLOADED_CLOSE_CODE };
 
 /** The reason sent with OVERLOADED_CLOSE_CODE to a client that stopped reading. */
 export const SOCKET_BACKLOG_CLOSE_REASON =

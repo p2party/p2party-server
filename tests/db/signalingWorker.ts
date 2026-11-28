@@ -151,7 +151,8 @@ export interface Session {
   closed?: { code: number; reason: string };
   closedAt: Promise<{ code: number; reason: string }>;
   send(frame: object): void;
-  next(type: string, ms?: number): Promise<Frame>;
+  /** The first frame, queued or arriving, whose type is one of `type`. */
+  next(type: string | readonly string[], ms?: number): Promise<Frame>;
   close(): void;
 }
 
@@ -176,7 +177,10 @@ export const login = (
         ...(options.origin ? { origin: options.origin } : {}),
       },
     } as unknown as string[]);
-    const waiters: { type: string; resolve: (frame: Frame) => void }[] = [];
+    const waiters: {
+      types: readonly string[];
+      resolve: (frame: Frame) => void;
+    }[] = [];
     let markClosed!: (close: { code: number; reason: string }) => void;
     const session: Session = {
       ws,
@@ -191,18 +195,21 @@ export const login = (
       },
       next: (type, ms = 10000) =>
         new Promise((resolveNext, rejectNext) => {
-          const found = session.frames.findIndex((f) => f.type === type);
+          const types = typeof type === "string" ? [type] : type;
+          const found = session.frames.findIndex((f) => types.includes(f.type));
           if (found >= 0) {
             resolveNext(session.frames.splice(found, 1)[0]!);
             return;
           }
-          const waiter = { type, resolve: resolveNext };
+          const waiter = { types, resolve: resolveNext };
           waiters.push(waiter);
           setTimeout(() => {
             const index = waiters.indexOf(waiter);
             if (index < 0) return;
             waiters.splice(index, 1);
-            rejectNext(new Error(`timed out waiting for ${type}`));
+            rejectNext(
+              new Error(`timed out waiting for ${types.join(" or ")}`),
+            );
           }, ms);
         }),
       close: () => {
@@ -231,7 +238,7 @@ export const login = (
         return;
       }
       session.received.push(frame);
-      const waiter = waiters.findIndex((w) => w.type === frame.type);
+      const waiter = waiters.findIndex((w) => w.types.includes(frame.type));
       if (waiter >= 0) waiters.splice(waiter, 1)[0]!.resolve(frame);
       else session.frames.push(frame);
     };
@@ -259,7 +266,7 @@ export const joinRoom = async (
   ms = 10000,
 ): Promise<Frame> => {
   session.send(roomRequest(session, locator));
-  return Promise.race([session.next("roomId", ms), session.next("error", ms)]);
+  return session.next(["roomId", "error"], ms);
 };
 
 // ------------------------------------------------------------- raw client

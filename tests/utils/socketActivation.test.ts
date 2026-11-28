@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { consumeProofOwnerPong } from "../../src/utils/handlePong";
+import { IdentityAdmissionRefused } from "../../src/utils/peerIdentity";
 import { isCurrentVerifiedSocket } from "../../src/utils/socketAuth";
 import {
   activate,
@@ -64,6 +65,38 @@ describe("a successor evicts its predecessor only after it commits", () => {
       expect(successor.readyState, cause).toBe(3);
       expect(store.claim(), cause).toEqual(store.claimOf(old));
     }
+  });
+
+  test("a first login refused by a budget closes as overloaded, not bare", async () => {
+    const clients = new Map<string, P2PartyWSClient>();
+    const store = claimStore();
+    const fresh = socket("fresh");
+    expect(await prove(fresh)).toBeTruthy();
+    expect(
+      await activate(
+        clients,
+        store,
+        fresh,
+        Promise.reject(
+          new IdentityAdmissionRefused("Identity admission capacity reached"),
+        ),
+      ),
+    ).toBe(false);
+    expect(fresh.closeArgs).toEqual([
+      { code: 1013, reason: "Identity admission capacity reached" },
+    ]);
+    // Any other failure still closes bare, so the client retries at once.
+    const other = socket("other");
+    expect(await prove(other)).toBeTruthy();
+    expect(
+      await activate(
+        clients,
+        store,
+        other,
+        Promise.reject(new Error("database unavailable")),
+      ),
+    ).toBe(false);
+    expect(other.closeArgs).toEqual([BARE]);
   });
 
   test("a rejected signature never reaches activation and leaves the existing socket", async () => {

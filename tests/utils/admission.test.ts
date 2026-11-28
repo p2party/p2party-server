@@ -336,16 +336,10 @@ describe("bounded signaling admission", () => {
     expect(mappedFirst.reserve(source("198.51.100.5"))).toBeUndefined();
   });
 
-  test("one key cannot exhaust the global creation budget", () => {
+  test("creation buckets per source key and aggregate refill continuously, below a process backstop", () => {
     let now = 100000;
-    const guard = new AdmissionController(
-      {
-        ...admissionLimits,
-        newIdentitiesPerMinute: 120,
-        newMembershipsPerMinute: 600,
-      },
-      () => now,
-    );
+    const guard = new AdmissionController(admissionLimits, () => now);
+    const established = new Date(now - 30 * 86400000);
     const proved = (remote: string, identity: string) => {
       const lease = guard.reserve(admissionAddress(remote, null, false)!)!;
       expect(lease.authenticate(identity)).toBe(true);
@@ -361,68 +355,118 @@ describe("bounded signaling admission", () => {
     for (let i = 0; i < 120; i++)
       if (attacker[i % 2]!.newIdentity()) identities++;
     for (let i = 0; i < 600; i++)
-      if (attacker[i % 2]!.newMembership()) memberships++;
-    // 5% of 120 and of 600.
-    expect(identities).toBe(6);
-    expect(memberships).toBe(30);
+      if (attacker[i % 2]!.newMembership(established)) memberships++;
+    expect(identities).toBe(admissionLimits.newIdentitiesPerSourcePerMinute);
+    expect(memberships).toBe(admissionLimits.newMembershipsPerSourcePerMinute);
+    expect([identities, memberships]).toEqual([6, 30]);
 
+    // Another source is untouched: there is no shared window to spend.
     const victim = proved("198.51.100.7", "victim");
     expect(victim.newIdentity()).toBe(true);
-    expect(victim.newMembership()).toBe(true);
+    expect(victim.newMembership(established)).toBe(true);
 
-    // Many keys together still stop at the process-wide budget.
-    let admitted = identities + 1;
-    for (let key = 10; key < 60; key++) {
-      const lease = proved(`198.51.100.${key}`, `identity-${key}`);
-      for (let i = 0; i < 6; i++) if (lease.newIdentity()) admitted++;
-    }
-    expect(admitted).toBe(120);
+    // The buckets refill continuously, never a whole minute's worth at a
+    // boundary: one identity every 10 s, one membership every 2 s.
+    now += 9999;
+    expect(attacker[0]!.newIdentity()).toBe(false);
+    now += 1;
+    expect(attacker[0]!.newIdentity()).toBe(true);
+    expect(attacker[0]!.newIdentity()).toBe(false);
+    let refilled = 0;
+    while (attacker[1]!.newMembership(established)) refilled++;
+    expect(refilled).toBe(5);
 
     // An unproved socket creates nothing.
     const unproved = guard.reserve("203.0.113.1")!;
-    now += 60000;
     expect(unproved.newIdentity()).toBe(false);
-    expect(unproved.newMembership()).toBe(false);
-    // The next window restores the key's share.
-    expect(attacker[0]!.newIdentity()).toBe(true);
+    expect(unproved.newMembership(established)).toBe(false);
   });
 
-  test("twenty /64s inside one /48 cannot exhaust the global creation budget", () => {
+  test("an aggregate shares one bucket, and only many aggregates reach the backstop", () => {
+    let now = 100000;
+    const guard = new AdmissionController(admissionLimits, () => now);
+    const proved = (remote: string, identity: string) => {
+      const lease = guard.reserve(admissionAddress(remote, null, false)!)!;
+      expect(lease.authenticate(identity)).toBe(true);
+      return lease;
+    };
+    const established = new Date(now - 30 * 86400000);
+    for (const [label, address] of [
+      ["/48", (n: number) => `2001:db8:aaaa:${n.toString(16)}::1`],
+      ["/24", (n: number) => `203.0.113.${n}`],
+    ] as const) {
+      let identities = 0,
+        memberships = 0;
+      // Each address key tries its full budget.
+      for (let n = 1; n <= 20; n++) {
+        const lease = proved(address(n), `${label}-${n}`);
+        for (let i = 0; i < 6; i++) if (lease.newIdentity()) identities++;
+        for (let i = 0; i < 30; i++)
+          if (lease.newMembership(established)) memberships++;
+      }
+      expect([label, identities, memberships]).toEqual([label, 12, 60]);
+    }
+    // Neighbours keep their own.
+    const neighbour = proved("2001:db8:aaab:1::1", "neighbour");
+    expect(neighbour.newIdentity()).toBe(true);
+    expect(neighbour.newMembership(established)).toBe(true);
+
+    // 100 aggregates at their full rate spend the backstop of 1200 a
+    // minute; the 101st is refused until it refills.
+    // 25 so far: 12 + 12 above and the neighbour's one.
+    let admitted = 25;
+    for (let n = 0; n < 100 && admitted < 1300; n++)
+      for (let k = 0; k < 2; k++) {
+        const lease = proved(`10.${n}.${k}.1`, `backstop-${n}-${k}`);
+        for (let i = 0; i < 6; i++) if (lease.newIdentity()) admitted++;
+      }
+    expect(admitted).toBe(admissionLimits.newIdentitiesPerMinute);
+    expect(proved("192.0.2.200", "late").newIdentity()).toBe(false);
+    now += 50;
+    expect(proved("192.0.2.201", "later").newIdentity()).toBe(true);
+  });
+
+  test("an identity's membership allowance grows with its age", () => {
+    let now = 100 * 86400000;
     const guard = new AdmissionController(
       {
         ...admissionLimits,
-        newIdentitiesPerMinute: 120,
-        newMembershipsPerMinute: 600,
+        newMembershipsPerSourcePerMinute: 1000,
+        newMembershipsPerAggregatePerMinute: 1000,
       },
-      () => 100000,
+      () => now,
     );
     const proved = (remote: string, identity: string) => {
       const lease = guard.reserve(admissionAddress(remote, null, false)!)!;
       expect(lease.authenticate(identity)).toBe(true);
       return lease;
     };
-    let identities = 0,
-      memberships = 0;
-    // Each /64 tries its full 5% share.
-    for (let subnet = 1; subnet <= 20; subnet++) {
-      const lease = proved(
-        `2001:db8:aaaa:${subnet.toString(16)}::1`,
-        `attacker-${subnet}`,
-      );
-      for (let i = 0; i < 6; i++) if (lease.newIdentity()) identities++;
-      for (let i = 0; i < 30; i++) if (lease.newMembership()) memberships++;
-    }
-    // 10% of 120 and of 600 for the whole /48.
-    expect(identities).toBe(12);
-    expect(memberships).toBe(60);
-
-    // Another /48 and an IPv4 address keep their own shares.
-    const neighbour = proved("2001:db8:aaab:1::1", "neighbour");
-    expect(neighbour.newIdentity()).toBe(true);
-    expect(neighbour.newMembership()).toBe(true);
-    const victim = proved("198.51.100.7", "victim");
-    expect(victim.newIdentity()).toBe(true);
-    expect(victim.newMembership()).toBe(true);
+    const allowance = (lease: ReturnType<typeof proved>, createdAt: Date) => {
+      let joined = 0;
+      while (lease.newMembership(createdAt)) joined++;
+      return joined;
+    };
+    // Created seconds ago: 8 at once, then one a minute.
+    const fresh = proved("198.51.100.1", "fresh");
+    const born = new Date(now - 5000);
+    expect(allowance(fresh, born)).toBe(8);
+    expect(fresh.canAddMembership(born)).toBe(false);
+    now += 60000;
+    expect(allowance(fresh, born)).toBe(1);
+    // A replacement socket of the identity shares it.
+    fresh.release();
+    expect(allowance(proved("198.51.100.2", "fresh"), born)).toBe(0);
+    // Three hours old: 8 + 3 * 8; seven hours or more: every room it may hold.
+    expect(
+      allowance(proved("198.51.100.3", "hours"), new Date(now - 3 * 3600000)),
+    ).toBe(32);
+    expect(
+      allowance(proved("198.51.100.4", "old"), new Date(now - 7 * 3600000)),
+    ).toBe(admissionLimits.roomsPerIdentity);
+    // Unknown age counts as new.
+    expect(
+      allowance(proved("198.51.100.5", "unknown"), undefined as never),
+    ).toBe(8);
   });
 
   test("only explicit loopback proxy trust accepts a client address header", () => {

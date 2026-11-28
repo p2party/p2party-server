@@ -22,7 +22,11 @@ import {
   type SignalingWorker,
 } from "./signalingWorker";
 
-const SETUP_LIMITS = { NEW_IDENTITIES_PER_MINUTE: "10000" };
+const SETUP_LIMITS = {
+  NEW_IDENTITIES_PER_MINUTE: "10000",
+  NEW_IDENTITIES_PER_SOURCE_PER_MINUTE: "10000",
+  NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE: "10000",
+};
 const SOURCES = 64;
 const PER_SOURCE = 32;
 

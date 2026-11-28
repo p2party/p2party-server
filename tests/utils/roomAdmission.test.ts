@@ -181,6 +181,8 @@ test("new memberships are charged to the requesting socket's source key", async 
         findUnique: async ({ where }: { where: { id: string } }) => ({
           id: where.id,
           publicKey: clients.get(where.id)!.data.publicKey,
+          // Established identities: their own allowance is 64.
+          createdAt: new Date(100000 - 30 * 86400000),
           rooms: [],
           _count: { rooms: joined.get(where.id) ?? 0 },
         }),
@@ -221,7 +223,7 @@ test("new memberships are charged to the requesting socket's source key", async 
     }),
   ).toEqual(["Room membership capacity reached"]);
   const attackerFrames = frames.filter(({ peer }) => peer !== "b1");
-  // 5% of 600 new memberships per minute.
+  // NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE.
   expect(attackerFrames.filter(({ type }) => type === "roomId")).toHaveLength(
     30,
   );
@@ -232,9 +234,9 @@ test("new memberships are charged to the requesting socket's source key", async 
 });
 
 test("a refused join to a full room spends no membership budget", async () => {
-  // 5% of 20 new memberships per minute: this source key may add one.
+  // This source key may add one new membership a minute.
   const guard = new AdmissionController(
-    { ...admissionLimits, newMembershipsPerMinute: 20 },
+    { ...admissionLimits, newMembershipsPerSourcePerMinute: 1 },
     () => 100000,
   );
   const publicKey = "e1".repeat(32);

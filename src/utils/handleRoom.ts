@@ -28,6 +28,8 @@ class RoomRequestRefused extends ServerRefusal {}
 interface Peer {
   id: string;
   publicKey: string;
+  /** The identity's age sets its membership allowance (admission.ts). */
+  createdAt?: Date;
   rooms: { id: string }[];
   _count?: { rooms: number };
 }
@@ -61,6 +63,7 @@ const handleRoomWithClient = async (
             select: {
               id: true,
               publicKey: true,
+              createdAt: true,
               _count: { select: { rooms: true } },
               rooms: {
                 where: { identifier },
@@ -76,15 +79,17 @@ const handleRoomWithClient = async (
             );
 
           const wasMember = peer.rooms.length > 0;
-          // A new membership is charged to the socket's source key and /48 before
-          // the process, but only once the join is about to be written: a refusal
-          // below (full room, replaced socket) must not spend it. Checking here
-          // first keeps a source with no budget left from creating room rows.
+          // A new membership is charged to the identity's age allowance, the
+          // socket's source key and aggregate and the process backstop, but
+          // only once the join is about to be written: a refusal below (full
+          // room, replaced socket) must not spend it. Checking here first
+          // keeps a source with no budget left from creating room rows. A
+          // rejoin of a room the identity is already in is not charged.
           const membershipBudget = ws.data.admission ?? admission;
           if (
             !wasMember &&
             ((peer._count?.rooms ?? 0) >= admissionLimits.roomsPerIdentity ||
-              !membershipBudget.canAddMembership())
+              !membershipBudget.canAddMembership(peer.createdAt))
           )
             throw new RoomRequestRefused("Room membership capacity reached");
 
@@ -106,7 +111,7 @@ const handleRoomWithClient = async (
             (room._count?.peers ?? 0) >= admissionLimits.peersPerRoom
           )
             throw new RoomRequestRefused("Room member capacity reached");
-          if (!wasMember && !membershipBudget.newMembership())
+          if (!wasMember && !membershipBudget.newMembership(peer.createdAt))
             throw new RoomRequestRefused("Room membership capacity reached");
           await tx.room.update({
             where: { id: room.id },
