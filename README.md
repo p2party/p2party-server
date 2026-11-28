@@ -49,7 +49,9 @@ Postgres rather than SQLite keeps routing state out of any one process. The
 schema carries `Peer.serverId` and a durable `PendingSignal` table so an
 instance can hand a signal to the instance that currently claims the target
 peer's socket. `LISTEN`/`NOTIFY` is the low-latency wake-up, not the durable
-authority: the row remains authoritative if a notification is missed. The same
+authority: the row remains authoritative if a notification is missed. A row
+and its `pg_notify` are one statement on the Prisma pool, so a send never
+waits on the worker's dedicated LISTEN connection, which only receives. The same
 path carries session fencing between workers: a login on one worker closes the
 identity's older socket on another (see "Protocol-v5 authentication"). Joins
 and leaves lock the authenticated peer's database claim and then the shared
@@ -1099,7 +1101,8 @@ its charge is refunded.
 
 When a new socket's claim replaces one held by another worker, that worker is
 told through the same queue as relayed frames (a `PendingSignal` row of kind
-`evict` naming the replaced socket's generation, then `NOTIFY`) and closes the
+`evict` naming the replaced socket's generation, and its `NOTIFY` in the same
+statement) and closes the
 older socket with the same `1008` and reason, so one socket per identity is
 live across workers. If the `NOTIFY` is lost, the owner's 5-second safety poll
 reads the row. If the row is never read (it is swept after 120 seconds, or the

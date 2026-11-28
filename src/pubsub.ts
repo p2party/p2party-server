@@ -31,8 +31,8 @@ import { sendBounded } from "./utils/socketSend";
  *
  * So each process claims a `SERVER_ID`, records it on every peer row it holds a
  * socket for, and delivers to peers it does not hold by writing a PendingSignal
- * row and issuing NOTIFY on the owning process's channel. The owner wakes,
- * drains its rows, and delivers locally.
+ * row and a NOTIFY on the owning process's channel, in one statement on the
+ * pool. The owner wakes, drains its rows, and delivers locally.
  */
 
 export { SERVER_ID };
@@ -99,6 +99,47 @@ let claimReconciliation: ReturnType<typeof setInterval> | undefined;
 
 type RoutingStore = Pick<ProcessPrismaClient, "peer" | "pendingSignal">;
 type ActivityClient = Pick<pg.Client, "query">;
+
+/**
+ * What queueing a row for another process needs: one statement on the pool
+ * (queueForServer). The Prisma client has it.
+ */
+export type RoutingQueue = Pick<ProcessPrismaClient, "$queryRaw">;
+
+/**
+ * The pool rows are queued through, set once routing is initialised. Until
+ * then nothing is queued, so a unit test that never runs initPubSub cannot
+ * open a database connection through a relay.
+ */
+let routingQueue: RoutingQueue | undefined;
+
+/** The LISTEN channel of the process `serverId`. */
+const channelOf = (serverId: string): string => `server_${serverId}`;
+
+/**
+ * Queue one row for the process `serverId` and wake it, in one statement on
+ * the pool. The insert and its pg_notify commit together, so a wake-up is
+ * sent exactly when a row is, and nothing waits on this process's LISTEN
+ * connection, which only receives. Returns whether the row was queued.
+ */
+const queueForServer = async (
+  store: RoutingQueue,
+  serverId: string,
+  toPeerId: string,
+  kind: "frame" | "evict",
+  payload: string,
+): Promise<boolean> => {
+  const rows = await store.$queryRaw<{ queued: bigint }[]>`
+    WITH queued AS (
+      INSERT INTO "PendingSignal" (id, "targetServerId", "targetPeerId", kind, payload)
+      VALUES (gen_random_uuid(), ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload})
+      RETURNING 1
+    ), woken AS (
+      SELECT pg_notify(${channelOf(serverId)}, '') FROM queued
+    )
+    SELECT count(*) AS queued FROM woken`;
+  return Number(rows[0]?.queued ?? 0) > 0;
+};
 
 interface PendingSignalFrame {
   id: string;
@@ -527,6 +568,7 @@ export const initPubSub = async (): Promise<void> => {
   // other, so wsClients does not exist yet while this module is evaluated.
   const drain = createPendingSignalDrain(prisma, wsClients, SERVER_ID);
   pendingSignalDrain = drain;
+  routingQueue = prisma;
   listenClient.on("notification", (message) => {
     if (message.channel === CHANNEL) void drain();
   });
@@ -584,11 +626,11 @@ export const sendToPeer = async (
   // briefly unreachable, or this process not yet initialised — must not tear
   // down sockets that are working fine. Undelivered signalling is retried by
   // the client; a closed socket is not.
-  // Checked before any query. Without a listener this process cannot NOTIFY the
-  // owner, so the lookup would be wasted work — and in unit tests, where
+  // Checked before any query. Until routing is initialised nothing can be
+  // queued, so the lookup would be wasted work — and in unit tests, where
   // initPubSub never runs, it would otherwise open a real database connection
   // and break the isolation those tests are written to have.
-  if (!listenClient) return false;
+  if (!routingQueue) return false;
 
   try {
     const peer = await prisma.peer.findUnique({
@@ -618,27 +660,24 @@ const SERVER_ID_SHAPE =
  * already read the target's routing claim (the relay's membership query
  * returns it), so no second lookup is needed. Never throws, like sendToPeer.
  *
- * `store` and `notifier` default to this process's Prisma client and LISTEN
- * connection; without the latter nothing is queued, as in sendToPeer.
+ * The row and its wake-up go out in one statement on the pool
+ * (queueForServer); this process's LISTEN connection is never awaited, so a
+ * hung one cannot delay a send. Only the channel name is sent; the owner's
+ * safety poll also drains a committed row whose wake-up it missed.
+ *
+ * `store` defaults to the pool routing was initialised with; without one
+ * nothing is queued, as in sendToPeer.
  */
 export const sendToPeerOnServer = async (
   toPeerId: string,
   serverId: string,
   payload: string,
-  store: Pick<RoutingStore, "pendingSignal"> = prisma,
-  notifier: ActivityClient | undefined = listenClient,
+  store: RoutingQueue | undefined = routingQueue,
   kind: "frame" | "evict" = "frame",
 ): Promise<boolean> => {
-  if (!notifier || !SERVER_ID_SHAPE.test(serverId)) return false;
+  if (!store || !SERVER_ID_SHAPE.test(serverId)) return false;
   try {
-    await store.pendingSignal.create({
-      data: {
-        targetServerId: serverId,
-        targetPeerId: toPeerId,
-        kind,
-        payload,
-      },
-    });
+    return await queueForServer(store, serverId, toPeerId, kind, payload);
   } catch (error) {
     console.error(
       "p2party: failed to route signal to peer",
@@ -647,23 +686,12 @@ export const sendToPeerOnServer = async (
     );
     return false;
   }
-  try {
-    // Only the channel name is sent. The owner's safety poll also drains the
-    // committed row if the wake-up connection is temporarily unavailable.
-    await notifier.query(`NOTIFY "server_${serverId}"`);
-  } catch (error) {
-    console.error(
-      "p2party: signal queued but wake-up failed",
-      describeError(error),
-    );
-  }
-  return true;
 };
 
 /**
  * Close the socket whose claim a newer session of its identity replaced and
  * did not give back: on this instance at once, on another one through its
- * queue (the same row-plus-NOTIFY path as relayed frames).
+ * queue (the same one-statement row-and-wake-up path as relayed frames).
  *
  * An eviction row carries no SDP or ICE, only the replaced socket's
  * generation. A lost NOTIFY is caught by the owner's next safety poll (5 s); a
@@ -677,8 +705,7 @@ export const evictReplacedClaim = async (
   replaced: RoutingClaim | null,
   clients: Map<string, P2PartyWSClient> = wsClients,
   self: string = SERVER_ID,
-  store: Pick<RoutingStore, "pendingSignal"> = prisma,
-  notifier: ActivityClient | undefined = listenClient,
+  store: RoutingQueue | undefined = routingQueue,
 ): Promise<void> => {
   if (!replaced?.socketGeneration) return;
   if (replaced.serverId === self)
@@ -689,7 +716,6 @@ export const evictReplacedClaim = async (
       replaced.serverId,
       replaced.socketGeneration,
       store,
-      notifier,
       "evict",
     );
 };
@@ -807,6 +833,7 @@ export const shutdownPubSub = async (): Promise<void> => {
   safetyPoll = undefined;
   pendingSignalDrain?.stop();
   pendingSignalDrain = undefined;
+  routingQueue = undefined;
   if (pendingSignalSweep) clearInterval(pendingSignalSweep);
   pendingSignalSweep = undefined;
   if (claimReconciliation) clearInterval(claimReconciliation);

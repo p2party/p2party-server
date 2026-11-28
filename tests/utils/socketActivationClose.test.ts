@@ -172,20 +172,14 @@ describe("eviction from another instance", () => {
   });
 
   test("a claim replaced on another instance is evicted there, through its queue", async () => {
-    const queued: unknown[] = [];
+    // The queue's one statement (pubsub.ts queueForServer): its values are
+    // the target server, the target peer, the kind, the payload and the
+    // channel woken in the same statement.
+    const statements: unknown[][] = [];
     const store = {
-      pendingSignal: {
-        create: async (query: { data: unknown }) => {
-          queued.push(query.data);
-          return query.data;
-        },
-      },
-    };
-    const notified: string[] = [];
-    const notifier = {
-      query: async (sql: string) => {
-        notified.push(sql);
-        return { rows: [] };
+      $queryRaw: async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+        statements.push(values);
+        return [{ queued: 1n }];
       },
     };
 
@@ -195,18 +189,17 @@ describe("eviction from another instance", () => {
       new Map(),
       HERE,
       store as never,
-      notifier as never,
     );
 
-    expect(queued).toEqual([
-      {
-        targetServerId: ELSEWHERE,
-        targetPeerId: PEER_ID,
-        kind: "evict",
-        payload: "gen-on-the-other-instance",
-      },
+    expect(statements).toEqual([
+      [
+        ELSEWHERE,
+        PEER_ID,
+        "evict",
+        "gen-on-the-other-instance",
+        `server_${ELSEWHERE}`,
+      ],
     ]);
-    expect(notified).toEqual([`NOTIFY "server_${ELSEWHERE}"`]);
   });
 
   test("a socket replaced from another instance while it commits closes, and so does the socket it replaced", async () => {

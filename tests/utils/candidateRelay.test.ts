@@ -117,26 +117,17 @@ const roomStore = () => {
         throw new Error("the relay must not load a room's membership");
       },
     },
-    pendingSignal: {
-      create: async (query: {
-        data: { targetServerId: string; targetPeerId: string };
-      }) => {
-        queries.push(
-          `pendingSignal.create(${query.data.targetServerId}, ${query.data.targetPeerId})`,
-        );
-        return query.data;
-      },
-    },
-  };
-  const notifier = {
-    query: async (sql: string) => {
-      queries.push(sql);
-      return { rows: [] };
+    // The queue's one statement (pubsub.ts queueForServer): its values are
+    // the target server, the target peer, the kind, the payload and the
+    // channel woken in the same statement.
+    $queryRaw: async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+      const [serverId, peerId, , , channel] = values as string[];
+      queries.push(`queue(${serverId}, ${peerId}) + pg_notify(${channel})`);
+      return [{ queued: 1n }];
     },
   };
   return {
     database,
-    notifier,
     peers,
     rooms,
     queries,
@@ -199,13 +190,7 @@ const relay = (
     clients,
     findRoomTarget: createFindRoomTarget(store.database as never, clients),
     sendToPeerOnServer: (toPeerId: string, serverId: string, payload: string) =>
-      sendToPeerOnServer(
-        toPeerId,
-        serverId,
-        payload,
-        store.database as never,
-        store.notifier as never,
-      ),
+      sendToPeerOnServer(toPeerId, serverId, payload, store.database as never),
   };
   return {
     candidate: createHandleCandidate(dependencies),
@@ -214,25 +199,35 @@ const relay = (
 };
 
 describe("candidate relay database work", () => {
-  test("a committed cross-worker frame stays accepted if its wake-up fails", async () => {
+  test("a cross-worker frame's row and its wake-up are one statement, and a failed one is refused", async () => {
     const store = roomStore();
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const handedOff = await sendToPeerOnServer(
+    expect(
+      await sendToPeerOnServer(
         TARGET_ID,
         OTHER_SERVER_ID,
         "queued frame",
         store.database as never,
+      ),
+    ).toBe(true);
+    expect(store.queries).toEqual([
+      `queue(${OTHER_SERVER_ID}, ${TARGET_ID}) + pg_notify(server_${OTHER_SERVER_ID})`,
+    ]);
+
+    // Nothing is half done: a statement that fails queued no row and sent no
+    // wake-up, and the sender is told the frame was not handed on.
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failed = await sendToPeerOnServer(
+        TARGET_ID,
+        OTHER_SERVER_ID,
+        "queued frame",
         {
-          query: async () => {
-            throw Error("listener disconnected");
+          $queryRaw: async () => {
+            throw Error("pool exhausted");
           },
         } as never,
       );
-      expect(handedOff).toBe(true);
-      expect(store.queries).toEqual([
-        `pendingSignal.create(${OTHER_SERVER_ID}, ${TARGET_ID})`,
-      ]);
+      expect(failed).toBe(false);
       expect(log).toHaveBeenCalledTimes(1);
     } finally {
       log.mockRestore();
@@ -280,8 +275,7 @@ describe("candidate relay database work", () => {
 
       expect(store.queries).toEqual([
         "peer.findFirst",
-        `pendingSignal.create(${OTHER_SERVER_ID}, ${TARGET_ID})`,
-        `NOTIFY "server_${OTHER_SERVER_ID}"`,
+        `queue(${OTHER_SERVER_ID}, ${TARGET_ID}) + pg_notify(server_${OTHER_SERVER_ID})`,
       ]);
       expect(store.rowsLoaded()).toBe(1);
     }

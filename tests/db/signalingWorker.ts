@@ -40,6 +40,8 @@ export const freePort = (): number => {
 export interface SignalingWorker {
   port: number;
   host: string;
+  /** The worker's SERVER_ID, as its /health reports it. */
+  serverId: string;
   process: Subprocess<"ignore", "pipe" | "ignore", "pipe" | "ignore">;
   /** Lines the worker wrote to stdout and stderr, when `capture` was set. */
   lines: string[];
@@ -95,6 +97,7 @@ export const startSignalingWorker = async (
   const worker: SignalingWorker = {
     port,
     host,
+    serverId: "",
     process: child,
     lines,
     rssMiB: () => {
@@ -107,11 +110,17 @@ export const startSignalingWorker = async (
     },
   };
   for (let attempt = 0; attempt < 400; attempt++) {
-    const healthy = await fetch(`http://${host}/health`).then(
-      (response) => response.ok,
-      () => false,
+    const health = await fetch(`http://${host}/health`).then(
+      async (response) =>
+        response.ok
+          ? ((await response.json()) as { serverId: string })
+          : undefined,
+      () => undefined,
     );
-    if (healthy) return worker;
+    if (health) {
+      worker.serverId = health.serverId;
+      return worker;
+    }
     if (child.exitCode !== null) break;
     await Bun.sleep(50);
   }
@@ -266,6 +275,44 @@ export const roomRequest = (session: Pick<Session, "id">, locator: string) => ({
   roomRequestId: crypto.randomUUID(),
   protocolVersion: 5,
 });
+
+/** A relayed ICE candidate from `from` to `to`, told apart by `marker`. */
+export const candidateFrame = (
+  from: Pick<Session, "id">,
+  to: Pick<Session, "id">,
+  roomId: string,
+  marker: string,
+) => ({
+  type: "candidate",
+  fromPeerId: from.id.peerId,
+  toPeerId: to.id.peerId,
+  roomId,
+  candidate: { candidate: `candidate:${marker}`, sdpMid: "0" },
+  protocolVersion: 5,
+});
+
+/** Whether `frame` is the candidate `candidateFrame` sent with `marker`. */
+export const isCandidate = (frame: Frame, marker: string): boolean =>
+  frame.type === "candidate" &&
+  (frame.candidate as { candidate?: string } | undefined)?.candidate ===
+    `candidate:${marker}`;
+
+/**
+ * When (Date.now()) a received frame first matched `matches`, polling every
+ * 5 ms; undefined if none did within `ms`.
+ */
+export const arrival = async (
+  session: Pick<Session, "received">,
+  matches: (frame: Frame) => boolean,
+  ms: number,
+): Promise<number | undefined> => {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (session.received.some(matches)) return Date.now();
+    if (Date.now() > deadline) return undefined;
+    await Bun.sleep(5);
+  }
+};
 
 /** Join a room; resolves to the `roomId` frame or the request's error frame. */
 export const joinRoom = async (

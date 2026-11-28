@@ -176,7 +176,7 @@ describe("test isolation", () => {
     // uses the module-level prisma singleton. Without this guard a unit test
     // opens a real database connection through the routing path.
     const body = /export const sendToPeer[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    const guard = body.indexOf("if (!listenClient) return false;");
+    const guard = body.indexOf("if (!routingQueue) return false;");
     const query = body.indexOf("prisma.");
     expect(guard).toBeGreaterThan(-1);
     expect(query).toBeGreaterThan(guard);

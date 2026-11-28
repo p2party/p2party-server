@@ -69,7 +69,8 @@ model Challenge {
 }
 
 /// A signal produced on one instance for a peer whose socket lives on another.
-/// The producer writes the row and issues NOTIFY "server_<targetServerId>"; the
+/// The producer writes the row and pg_notify("server_<targetServerId>") in one
+/// statement on its pool (src/pubsub.ts queueForServer); the
 /// owner drains and deletes. These rows are transient routing state, not history:
 /// the age sweep (src/pubsub.ts) deletes any row older than 120 seconds through
 /// the createdAt index.
