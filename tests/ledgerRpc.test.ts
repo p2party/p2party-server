@@ -7,6 +7,8 @@ import {
 } from "../src/ledger/config";
 import {
   ledgerRpc,
+  RPC_BODIES,
+  RPC_BODIES_PER_AGGREGATE,
   RPC_BODIES_PER_SOURCE,
   RPC_BODY_DEADLINE_MS,
   RPC_IN_FLIGHT,
@@ -152,6 +154,43 @@ test("unfinished bodies hold no dispatch slot, and only their own source's body 
     await Promise.all(reads);
   }
   expect((await handle(request("{}"), "slow")).status).toBe(200);
+});
+
+test("body slots are limited per aggregate as well as per source, and the total is sized by memory", async () => {
+  const handle = rpc();
+  const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const unfinished = () =>
+    request(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          controllers.push(c);
+        },
+      }),
+    );
+  const reads: Promise<Response>[] = [];
+  try {
+    // 64 sources in 16 aggregates, each source at its own limit.
+    for (let aggregate = 0; aggregate < 16; aggregate++)
+      for (let source = 0; source < 4; source++)
+        for (let body = 0; body < RPC_BODIES_PER_SOURCE; body++)
+          reads.push(
+            handle(unfinished(), `s${aggregate}.${source}`, `a${aggregate}`),
+          );
+    // A fifth source of a full aggregate is refused; any other source reads.
+    expect((await handle(unfinished(), "s0.9", "a0")).status).toBe(429);
+    const other = await handle(
+      request(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId" })),
+      "other",
+      "elsewhere",
+    );
+    expect(other.status).toBe(200);
+    expect(RPC_BODIES_PER_AGGREGATE).toBe(4 * RPC_BODIES_PER_SOURCE);
+    // Every body is at most 68 KiB: the total bounds them to 136 MiB.
+    expect(RPC_BODIES * 68 * 1024).toBe(136 * 1024 * 1024);
+  } finally {
+    for (const c of controllers) c.close();
+    await Promise.all(reads);
+  }
 });
 
 test("a body that does not arrive within the deadline is answered 408 and frees its slot", async () => {

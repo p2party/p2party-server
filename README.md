@@ -370,10 +370,13 @@ membership stays as it was until a later request.
 When the ledger is enabled, `POST /rpc` reads each request body whole, at most
 68 KiB within 2 seconds (`RPC_BODY_DEADLINE_MS`, 68 KiB at 272 kbit/s),
 before the request may take a dispatch slot; a body that does not arrive in
-time is answered 408. At most 4 bodies per source and 64 in all are read at
-once, and at most 2 requests per source and 8 in all are dispatched at once;
-past either, HTTP 429 with `Retry-After: 1`. The source is the admission
-address key above. `GET /rpc/health` answers from the head read every second
+time is answered 408. At most 4 bodies per source, 16 per aggregate and 2,048
+in all are read at once. The total is sized by memory: a body holds only what
+has arrived of it, at most 68 KiB, so 2,048 nearly whole stalled bodies hold
+136 MiB, and holding every slot takes 128 aggregates at their full 16. At most
+2 requests per source and 8 in all are dispatched at once. Past any of these,
+HTTP 429 with `Retry-After: 1`. The source and aggregate are the admission
+address key and its /24 or /48 above. `GET /rpc/health` answers from the head read every second
 and after each accepted transfer, never takes a slot, and answers 503 once its
 last good read is more than 10 seconds old. The constants are in
 [`src/ledger/rpc.ts`](src/ledger/rpc.ts).

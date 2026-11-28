@@ -19,11 +19,16 @@ const maxBody = 68 * 1024;
  */
 export const RPC_BODY_DEADLINE_MS = 2000;
 /**
- * Bodies being read at once, per source and in total. A body is at most 68
- * KiB, so reads hold at most 272 KiB per source and 4.25 MiB in all.
+ * Bodies being read at once, per source (address key), per aggregate (its
+ * IPv4 /24 or IPv6 /48) and in total. A body holds what has arrived of it,
+ * at most 68 KiB, and gives its slot up at RPC_BODY_DEADLINE_MS, so the
+ * total is sized by memory, not by a small count: 2048 * 68 KiB = 136 MiB
+ * when every body is nearly whole and stalled. Holding every slot takes 128
+ * aggregates at their full 16, renewing each slot every two seconds.
  */
 export const RPC_BODIES_PER_SOURCE = 4;
-export const RPC_BODIES = 64;
+export const RPC_BODIES_PER_AGGREGATE = 16;
+export const RPC_BODIES = 2048;
 /**
  * Requests dispatched at once (database reads, the native verifier), per
  * source and in total: one source can never hold more than a quarter of them.
@@ -70,27 +75,27 @@ async function readBody(request: Request) {
   }
 }
 
-/** Counts held per source and in total; at most one entry per holder. */
+/** Counts held per key and in total; one map entry per key holding any. */
 class Slots {
   private total = 0;
-  private bySource = new Map<string, number>();
+  private byKey = new Map<string, number>();
   constructor(
-    private readonly perSource: number,
+    private readonly perKey: number,
     private readonly limit: number,
   ) {}
-  /** Take one for `source`; false, taking nothing, when either limit is reached. */
-  take(source: string): boolean {
-    const held = this.bySource.get(source) ?? 0;
-    if (this.total >= this.limit || held >= this.perSource) return false;
-    this.total++;
-    this.bySource.set(source, held + 1);
-    return true;
+  /** Whether `key` and the total each have one to spare. */
+  free(key: string): boolean {
+    return this.total < this.limit && (this.byKey.get(key) ?? 0) < this.perKey;
   }
-  give(source: string): void {
+  take(key: string): void {
+    this.total++;
+    this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1);
+  }
+  give(key: string): void {
     this.total--;
-    const held = (this.bySource.get(source) ?? 1) - 1;
-    if (held > 0) this.bySource.set(source, held);
-    else this.bySource.delete(source);
+    const held = (this.byKey.get(key) ?? 1) - 1;
+    if (held > 0) this.byKey.set(key, held);
+    else this.byKey.delete(key);
   }
 }
 
@@ -195,11 +200,14 @@ async function reply(
 }
 /**
  * The RPC handler. `source` is the requester's admission key (its IPv4
- * address or IPv6 /64, wsServer.ts), so one source's slow or busy requests
- * cannot take the slots every other source needs.
+ * address or IPv6 /64, wsServer.ts) and `aggregate` its /24 or /48, so a few
+ * sources' slow or busy requests cannot take the slots every other source
+ * needs.
  */
 export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
   const bodies = new Slots(RPC_BODIES_PER_SOURCE, RPC_BODIES);
+  // The total is the one above; this counts per aggregate only.
+  const aggregateBodies = new Slots(RPC_BODIES_PER_AGGREGATE, Infinity);
   const inFlight = new Slots(RPC_IN_FLIGHT_PER_SOURCE, RPC_IN_FLIGHT);
   const busyResponse = () =>
     Response.json(failure(null, busy().code, "Validator busy; retry"), {
@@ -231,6 +239,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
   const dispatch = async (
     request: Request,
     source: string,
+    aggregate: string,
   ): Promise<Response> => {
     if (new URL(request.url).pathname === "/rpc/health") {
       if (request.method !== "GET")
@@ -289,7 +298,10 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       return new Response(null, { status: 415, headers: responseHeaders });
     // The body is read whole, within RPC_BODY_DEADLINE_MS, before the
     // request may take a dispatch slot.
-    if (!bodies.take(source)) return busyResponse();
+    if (!bodies.free(source) || !aggregateBodies.free(aggregate))
+      return busyResponse();
+    bodies.take(source);
+    aggregateBodies.take(aggregate);
     let input: unknown;
     try {
       input = await readBody(request);
@@ -301,8 +313,10 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       return json(failure(null, -32700, "Parse error"));
     } finally {
       bodies.give(source);
+      aggregateBodies.give(aggregate);
     }
-    if (!inFlight.take(source)) return busyResponse();
+    if (!inFlight.free(source)) return busyResponse();
+    inFlight.take(source);
     try {
       if (Array.isArray(input)) {
         if (!input.length || input.length > 8)
@@ -324,7 +338,15 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       inFlight.give(source);
     }
   };
-  return async (request: Request, source = ""): Promise<Response> => {
+  /**
+   * `source` is the requester's admission key and `aggregate` its /24 or /48
+   * (wsServer.ts); without one, a source counts as its own aggregate.
+   */
+  return async (
+    request: Request,
+    source = "",
+    aggregate = source,
+  ): Promise<Response> => {
     const origin = request.headers.get("origin");
     const wildcard = store.config.corsOrigins.includes("*");
     if (
@@ -337,7 +359,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         status: 403,
         headers: { ...responseHeaders, Vary: "Origin" },
       });
-    const response = await dispatch(request, source);
+    const response = await dispatch(request, source, aggregate);
     if (wildcard) response.headers.set("access-control-allow-origin", "*");
     else {
       response.headers.append("vary", "Origin");

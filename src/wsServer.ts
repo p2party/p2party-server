@@ -70,7 +70,11 @@ export class P2PartyWS {
     port: number,
     events: P2PartyWSEvents,
     signalingHost = requireSignalingHost(process.env.SIGNALING_HOST),
-    ledgerHandler?: (request: Request, source: string) => Promise<Response>,
+    ledgerHandler?: (
+      request: Request,
+      source: string,
+      aggregate: string,
+    ) => Promise<Response>,
   ) {
     this.server = Bun.serve({
       ...(ledgerHandler && { maxRequestBodySize: 68 * 1024 }),
@@ -157,10 +161,10 @@ export class P2PartyWS {
             req.headers.get("x-real-ip"),
             process.env.TRUST_LOCAL_PROXY === "true",
           );
-          return ledgerHandler(
-            req,
-            address ? admissionSources(address).key : "unparseable",
-          );
+          const sources = address
+            ? admissionSources(address)
+            : { key: "unparseable", aggregate: "unparseable" };
+          return ledgerHandler(req, sources.key, sources.aggregate);
         }
         if (req.headers.get("upgrade") !== "websocket") {
           // Everything else here needs an authenticated socket, which means a

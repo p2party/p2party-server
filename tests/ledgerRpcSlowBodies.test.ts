@@ -90,3 +90,25 @@ test("ten slow bodies from one source leave eth_chainId and /rpc/health answerin
     for (const socket of pool) socket.destroy();
   }
 }, 30_000);
+
+test("64 sources in 16 aggregates holding slow bodies leave another source's read answering", async () => {
+  const pool: net.Socket[] = [];
+  try {
+    // 16 /24s, 4 addresses each, 4 unfinished bodies per address: 256
+    // bodies, 16 per aggregate.
+    for (let aggregate = 0; aggregate < 16; aggregate++)
+      for (let address = 1; address <= 4; address++)
+        for (let body = 0; body < 4; body++)
+          pool.push(slowBody(`198.18.${aggregate}.${address}`));
+    await Bun.sleep(500);
+    for (let round = 0; round < 3; round++) {
+      const rpc = await chainId("203.0.113.40");
+      expect(rpc.status).toBe(200);
+      await Bun.sleep(300);
+    }
+    // Each aggregate is held to its own share of body slots.
+    expect((await chainId("198.18.0.200")).status).toBe(429);
+  } finally {
+    for (const socket of pool) socket.destroy();
+  }
+}, 30_000);
