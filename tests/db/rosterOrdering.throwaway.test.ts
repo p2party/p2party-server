@@ -60,8 +60,19 @@ describeWithThrowawayPostgres("routed order and remote room generation", () => {
       await db.client.query("COMMIT");
       for (let n = 1; n <= 4; n++)
         expect((await b.next("orderingTest")).n).toBe(n);
+      await workers[1]!.stop();
+      expect((await b.closedAt).code).toBe(1012);
+      expect(await a.next("peerLeft")).toMatchObject({
+        peerId: b.id.peerId,
+        reason: "offline",
+      });
+      expect(
+        await db.prisma.worker.findUnique({ where: { serverId: worker } }),
+      ).toBeNull();
+      expect(await db.prisma.peer.count({ where: { serverId: worker } })).toBe(
+        0,
+      );
       a.close();
-      b.close();
     } finally {
       await db.client.query("ROLLBACK");
       await Promise.all(workers.map((w) => w.stop()));

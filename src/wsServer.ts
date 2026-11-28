@@ -58,6 +58,10 @@ export interface P2PartyWSEvents {
   close: (ws: P2PartyWSClient) => void;
 }
 
+/** Spread retries from one planned restart across half a second. */
+export const SHUTDOWN_STAGGER_MS = 500;
+export const SHUTDOWN_DEADLINE_MS = 5_000;
+
 export const wsClients = new Map<string, P2PartyWSClient>();
 
 export class P2PartyWS {
@@ -154,7 +158,10 @@ export class P2PartyWS {
           // clear a claim another instance has already taken. Only a release
           // that cleared the claim, so the identity's last socket closed,
           // announces the identity offline to its rooms (handlePeers.ts).
-          await retireClosedSocketAndAnnounce(ws);
+          if (this.stopping) {
+            if (wsClients.get(ws.data.peerId) === ws)
+              wsClients.delete(ws.data.peerId);
+          } else await retireClosedSocketAndAnnounce(ws);
           ws.terminate();
           events.close(ws);
         },
@@ -296,6 +303,23 @@ export class P2PartyWS {
       closeSocketMessageQueue(ws);
       ws.close(1012, "Signaling worker restarting");
     }
+  }
+
+  async drain(): Promise<void> {
+    this.stopping = true;
+    const draining = this.server.stop(false);
+    const clients = [...this.sockets];
+    const batch = Math.max(1, Math.ceil(clients.length / 20));
+    for (let i = 0; i < clients.length; i += batch) {
+      if (i) await Bun.sleep(SHUTDOWN_STAGGER_MS / 20);
+      for (const ws of clients.slice(i, i + batch)) {
+        ws.data.isVerified = false;
+        closeSocketMessageQueue(ws);
+        ws.close(1012, "Signaling worker restarting");
+      }
+    }
+    await draining;
+    admission.settleLingering();
   }
 
   stop(): void {

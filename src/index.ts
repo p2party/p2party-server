@@ -2,7 +2,7 @@ import { ledgerConfig } from "./ledger/config";
 import { LedgerStore } from "./ledger/store";
 import { ledgerRpc } from "./ledger/rpc";
 import { requireSignalingHost } from "./utils/loginProof";
-import { P2PartyWS } from "./wsServer";
+import { P2PartyWS, SHUTDOWN_DEADLINE_MS } from "./wsServer";
 import { prisma } from "./prismaClient";
 import { startWorkerLease } from "./db/workerLease";
 import { startupDatabaseCheck } from "./db/schemaCheck";
@@ -114,15 +114,30 @@ wsServer = new P2PartyWS(
 
 // Release this instance's peer claims and routing rows on the way out, so a
 // reconnecting peer is not routed to a process that no longer exists.
+let shuttingDown = false;
 const shutdown = (signal: NodeJS.Signals) => {
-  workerLease.stop();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const exitCode = signal === "SIGTERM" ? 0 : 130;
+  const renewalsStopped = workerLease.stop();
   clearInterval(roomRetention);
-  void Promise.all([shutdownPubSub(), ledger?.close()])
-    .catch((error: unknown) => {
-      console.error("p2party: shutdown failed", describeError(error));
-    })
+  // A disconnected PostgreSQL or a client that never closes cannot keep a
+  // retiring process alive. Surviving workers recover a remaining lease.
+  const deadline = setTimeout(
+    () => process.exit(exitCode),
+    SHUTDOWN_DEADLINE_MS,
+  );
+  void Promise.all([
+    wsServer?.drain(),
+    Promise.resolve(renewalsStopped).then(shutdownPubSub),
+    ledger?.close(),
+  ])
+    .catch((error: unknown) =>
+      console.error("p2party: shutdown failed", describeError(error)),
+    )
     .finally(() => {
-      process.exit(signal === "SIGTERM" ? 0 : 130);
+      clearTimeout(deadline);
+      process.exit(exitCode);
     });
 };
 process.on("SIGTERM", shutdown);

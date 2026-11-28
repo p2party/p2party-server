@@ -125,8 +125,10 @@ export async function startWorkerLease(db: Database, onFence: () => void) {
   await renew();
   if (!allowsTraffic())
     throw Error("Failed to acquire the signaling worker lease");
+  let inFlight: Promise<void> | undefined;
   const tick = setInterval(() => {
-    void renew().catch((error) =>
+    if (busy) return;
+    inFlight = renew().catch((error) =>
       console.error("p2party: worker heartbeat failed", describeError(error)),
     );
   }, WORKER_HEARTBEAT_MS);
@@ -139,6 +141,7 @@ export async function startWorkerLease(db: Database, onFence: () => void) {
       stopped = true;
       clearInterval(tick);
       clearInterval(fence);
+      return inFlight;
     },
   };
 }

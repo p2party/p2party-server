@@ -93,8 +93,7 @@ describe("cross-instance signal routing", () => {
   test("shutdown clears this instance's claims and routing rows", () => {
     const body =
       /export const shutdownPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    expect(body).toContain("pendingSignal.deleteMany");
-    expect(body).toContain("serverId: null");
+    expect(body).toContain("retireWorker(prisma, SERVER_ID)");
   });
 
   test("the listener uses its own connection, not the Prisma pool", () => {
@@ -119,7 +118,7 @@ describe("data ownership", () => {
   test("shutdown deletes only this instance's rows", () => {
     const body =
       /export const shutdownPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    expect(body).toContain("targetServerId: SERVER_ID");
+    expect(body).toContain("retireWorker(prisma, SERVER_ID)");
   });
 
   test("nothing in pubsub drops a table or database", () => {

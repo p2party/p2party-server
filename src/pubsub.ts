@@ -813,13 +813,9 @@ export const shutdownPubSub = async (): Promise<void> => {
   if (claimReconciliation) clearInterval(claimReconciliation);
   claimReconciliation = undefined;
   try {
-    await prisma.pendingSignal.deleteMany({
-      where: { targetServerId: SERVER_ID },
-    });
-    await prisma.peer.updateMany({
-      where: { serverId: SERVER_ID },
-      data: { serverId: null, socketGeneration: null },
-    });
+    // Closing sockets during a graceful drain leaves departure ownership here.
+    // The same atomic operation also recovers an interrupted shutdown.
+    while (await retireWorker(prisma, SERVER_ID)) {}
   } catch (error) {
     console.error(
       "p2party: error during pubsub shutdown",
