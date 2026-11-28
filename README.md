@@ -483,8 +483,8 @@ t:
   reads asks less often for any F up to 1,024 at calls up to 7.8 ms.
   Against 48, 96 and 400 flooding prefixes, 100 reads were never refused;
   the slowest took 1 ms at 1 ms calls and 8 ms at 5 ms calls. Through the
-  handler, against 96 prefixes and a store answering in 5 ms, 100 reads
-  were never refused and the slowest took 13.6 ms. Asking more often, a
+  handler, against 96 prefixes and a store answering in 5 ms, 100 reads a
+  quarter of a second apart were never refused and the slowest took 18 ms. Asking more often, a
   source gets its share.
 - A source shares its aggregate's turn with the other sources of its
   aggregate, and its coarse prefix's with the other aggregates of its
