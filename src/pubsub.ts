@@ -93,6 +93,9 @@ const SESSION_KEEPALIVE = {
 } as const;
 
 let listenClient: pg.Client | undefined;
+let stopListener: (() => void) | undefined;
+const LISTEN_RETRY_MIN_MS = 100;
+const LISTEN_RETRY_MAX_MS = 3000;
 let safetyPoll: ReturnType<typeof setInterval> | undefined;
 let pendingSignalSweep: ReturnType<typeof setInterval> | undefined;
 let claimReconciliation: ReturnType<typeof setInterval> | undefined;
@@ -520,38 +523,88 @@ export const initPubSub = async (): Promise<void> => {
   // `ssl` option, which is why passing one alone did not take effect.
   const pgConnection = postgresConnection(connectionString);
 
-  listenClient = new pg.Client({
-    connectionString: pgConnection.connectionString,
-    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
-    query_timeout: CONNECT_TIMEOUT_MS,
-    // The shared parser verifies every encrypted connection. Production pins
-    // the CA installed by postgres-tls.yml; only explicit local sslmode=disable
-    // skips TLS. The LISTEN channel and Prisma must use the same trust policy.
-    ssl: pgConnection.ssl,
-  });
-
+  const drain = createPendingSignalDrain(prisma, wsClients, SERVER_ID);
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = LISTEN_RETRY_MIN_MS;
+  const reconnect = () => {
+    if (stopped || retry) return;
+    // Half-to-full exponential jitter avoids aligning every worker after a
+    // database restart; a healthy connection resets the backoff.
+    const wait = Math.ceil(delay * (0.5 + Math.random() / 2));
+    delay = Math.min(LISTEN_RETRY_MAX_MS, delay * 2);
+    retry = setTimeout(() => {
+      retry = undefined;
+      void open().catch(reconnect);
+    }, wait);
+    retry.unref();
+  };
+  const open = async () => {
+    if (stopped) return;
+    const client = new pg.Client({
+      connectionString: pgConnection.connectionString,
+      keepAlive: true,
+      connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+      query_timeout: CONNECT_TIMEOUT_MS,
+      // The shared parser verifies every encrypted connection. Production pins
+      // the CA installed by postgres-tls.yml; only explicit local sslmode=disable
+      // skips TLS. The LISTEN channel and Prisma must use the same trust policy.
+      ssl: pgConnection.ssl,
+    });
+    listenClient = client;
+    let listening = false,
+      lost = false;
+    const disconnected = () => {
+      lost = true;
+      if (client !== listenClient) return;
+      listenClient = undefined;
+      if (listening) reconnect();
+    };
+    client.on("error", disconnected);
+    client.on("end", disconnected);
+    client.on("notification", (message) => {
+      if (!stopped && client === listenClient && message.channel === CHANNEL)
+        void drain();
+    });
+    try {
+      await client.connect();
+      // Name the session before this process can claim a peer, so a sibling
+      // that starts later sees it as live. Set after connecting so a parameter
+      // in DATABASE_URL cannot override it.
+      await client.query(
+        "SELECT set_config('application_name', $1, false)," +
+          " set_config('tcp_keepalives_idle', $2, false)," +
+          " set_config('tcp_keepalives_interval', $3, false)," +
+          " set_config('tcp_keepalives_count', $4, false)," +
+          " set_config('tcp_user_timeout', $5, false)",
+        [
+          routingSessionName(SERVER_ID),
+          SESSION_KEEPALIVE.tcp_keepalives_idle,
+          SESSION_KEEPALIVE.tcp_keepalives_interval,
+          SESSION_KEEPALIVE.tcp_keepalives_count,
+          SESSION_KEEPALIVE.tcp_user_timeout,
+        ],
+      );
+      await client.query(`LISTEN "${CHANNEL}"`);
+      if (stopped || lost)
+        throw new Error("Routing listener closed while opening");
+      listening = true;
+      delay = LISTEN_RETRY_MIN_MS;
+      void drain();
+    } catch (error) {
+      disconnected();
+      await client.end().catch(() => undefined);
+      throw error;
+    }
+  };
+  stopListener = () => {
+    stopped = true;
+    if (retry) clearTimeout(retry);
+  };
   try {
-    await listenClient.connect();
-    // Name the session before this process can claim a peer, so a sibling
-    // that starts later sees it as live. Set after connecting so a parameter
-    // in DATABASE_URL cannot override it.
-    await listenClient.query(
-      "SELECT set_config('application_name', $1, false)," +
-        " set_config('tcp_keepalives_idle', $2, false)," +
-        " set_config('tcp_keepalives_interval', $3, false)," +
-        " set_config('tcp_keepalives_count', $4, false)," +
-        " set_config('tcp_user_timeout', $5, false)",
-      [
-        routingSessionName(SERVER_ID),
-        SESSION_KEEPALIVE.tcp_keepalives_idle,
-        SESSION_KEEPALIVE.tcp_keepalives_interval,
-        SESSION_KEEPALIVE.tcp_keepalives_count,
-        SESSION_KEEPALIVE.tcp_user_timeout,
-      ],
-    );
-    await listenClient.query(`LISTEN "${CHANNEL}"`);
+    await open();
   } catch (cause) {
-    listenClient = undefined;
+    stopListener();
     // Name the host: the message lands in journalctl, where the reader has no
     // access to the environment that produced it.
     const target = /@([^/?]+)/.exec(connectionString)?.[1] ?? "the database";
@@ -564,33 +617,18 @@ export const initPubSub = async (): Promise<void> => {
     );
   }
 
-  // Built here, not at module load: this module and wsServer.ts import each
-  // other, so wsClients does not exist yet while this module is evaluated.
-  const drain = createPendingSignalDrain(prisma, wsClients, SERVER_ID);
   pendingSignalDrain = drain;
   routingQueue = prisma;
-  listenClient.on("notification", (message) => {
-    if (message.channel === CHANNEL) void drain();
-  });
-
-  // A dropped LISTEN connection would otherwise strand every later signal.
-  listenClient.on("error", (error) => {
-    console.error(
-      "p2party: pubsub listen connection error",
-      describeError(error),
-    );
-  });
-
   safetyPoll = setInterval(() => void drain(), SAFETY_POLL_MS);
 
   // LISTEN is ready. Maintenance can wait for a busy database without
   // delaying health or peer admission. Retry the startup liveness cleanup
   // after a failed pass, then keep only the age sweep on the periodic timer.
-  const client = listenClient;
   let checkedLiveness = false;
   pendingSignalSweep = startRoutingMaintenance(async () => {
     await sweepStalePendingSignals();
-    if (checkedLiveness) return;
+    const client = listenClient;
+    if (checkedLiveness || !client) return;
     const cleared = await clearDeadServerState(prisma, (serverIds) =>
       connectedServerIds(client, serverIds),
     );
@@ -829,6 +867,8 @@ export const releasePeer = async (
 
 /** Drop this process's claims and routing rows so peers can reconnect elsewhere. */
 export const shutdownPubSub = async (): Promise<void> => {
+  stopListener?.();
+  stopListener = undefined;
   if (safetyPoll) clearInterval(safetyPoll);
   safetyPoll = undefined;
   pendingSignalDrain?.stop();
