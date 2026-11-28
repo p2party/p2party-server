@@ -29,6 +29,7 @@ import {
 import { isExactPongMessage } from "./handlePong";
 import { evictReplacedClaim, wakePendingSignalDrain } from "../pubsub";
 import { describeError } from "./logError";
+import { reportRefusedFrame } from "./logCounters";
 import { peerLogTag } from "./logTag";
 import { sendBounded } from "./socketSend";
 
@@ -323,6 +324,7 @@ const handleMessage = async (
               clearTimeout(ws.data.authenticationTimeout);
             ws.data.pingInterval = handleInterval(ws);
             ws.data.admission?.current();
+            ws.data.becameCurrent = true;
             events.open(ws);
             // An older socket of this identity whose claim this commit took:
             // on this instance registration closed it; on another one, that
@@ -465,7 +467,8 @@ const handleMessage = async (
       }
     }
   } catch (error) {
-    console.error("p2party: signaling frame refused", describeError(error));
+    // Counted, not logged per frame: refused frames are what a flood sends.
+    reportRefusedFrame(describeError(error));
 
     // A version mismatch and the nine malformed-shape throws above are
     // provably a client-build mismatch that retrying can never fix; every

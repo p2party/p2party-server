@@ -44,6 +44,8 @@ export interface P2PartyWSData extends SocketAuthState {
   messageQueueClosed?: boolean;
   admission?: AdmissionLease;
   authenticationTimeout?: Timer;
+  /** Set once the socket became its identity's current socket. */
+  becameCurrent?: boolean;
 }
 
 /** ServerWebSocket with server-bound identity and authentication state. */

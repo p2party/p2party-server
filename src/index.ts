@@ -7,6 +7,7 @@ import { startupDatabaseCheck } from "./db/schemaCheck";
 import { assertSecureTurnSecret } from "./utils/socketAuth";
 import { peerLogTag } from "./utils/logTag";
 import { describeError } from "./utils/logError";
+import { reportUnauthenticatedClose } from "./utils/logCounters";
 import { initPubSub, shutdownPubSub } from "./pubsub";
 import { startRoomRetention } from "./utils/roomRetention";
 
@@ -64,8 +65,11 @@ const events: P2PartyWSEvents = {
     // console.log(`Received message: ${msg} from ${ws.data.peerId}`);
   },
 
+  // A socket that never became current is counted, not logged: anyone can
+  // open and drop such sockets far faster than an operator can read them.
   close: (ws: P2PartyWSClient) => {
-    console.log("Client has disconnected:", peerLogTag(ws.data.peerId));
+    if (!ws.data.becameCurrent) reportUnauthenticatedClose("socket(s)");
+    else console.log("Client has disconnected:", peerLogTag(ws.data.peerId));
   },
 };
 

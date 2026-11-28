@@ -301,6 +301,13 @@ an identity disconnected less than ten minutes ago is also protected. A
 returning identity can always authenticate with its same key and rejoin its
 rooms. Capacity pruning logs the count only.
 
+Sockets that close without ever becoming current, and frames the message
+handler refuses, are counted rather than logged one line each: each kind is
+reported at warn level at most once a minute, as counts by reason with no
+identifiers ([`src/utils/logCounters.ts`](src/utils/logCounters.ts)), and the
+first event after a quiet minute is reported at once. 200 sockets that each
+sent one malformed frame make two lines, not 400.
+
 Offline identities and all their memberships expire after `MEMBERSHIP_TTL_DAYS`
 days since their last successful authentication (default 90). Cleanup runs at
 startup and every minute, up to 1,000 identities per pass. Removing an identity
