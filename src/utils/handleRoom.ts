@@ -11,6 +11,7 @@ import { wsClients } from "../wsServer";
 import type { P2PartyWSClient } from "../wsServer.js";
 import {
   withClaimedRoom,
+  LostRoomClaim,
   type MembershipDatabase,
 } from "./membershipTransaction";
 import type {
@@ -162,6 +163,10 @@ const handleRoomWithClient = async (
       );
     });
   } catch (error) {
+    if (error instanceof LostRoomClaim) {
+      error.close(ws);
+      return;
+    }
     console.error("p2party: room request refused", describeError(error));
 
     if (isCurrent()) {

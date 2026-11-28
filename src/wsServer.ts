@@ -43,6 +43,7 @@ export interface P2PartyWSData extends SocketAuthState {
   messageQueueClosed?: boolean;
   admission?: AdmissionLease;
   authenticationTimeout?: Timer;
+  authenticationDeadline?: number;
   /** Set once the socket became its identity's current socket. */
   becameCurrent?: boolean;
 }
@@ -109,6 +110,8 @@ export class P2PartyWS {
             },
             () => ws.readyState === 1,
           );
+          ws.data.authenticationDeadline =
+            performance.now() + admissionLimits.authenticationTimeoutMs;
           ws.data.authenticationTimeout = setTimeout(() => {
             if (!isCurrentVerifiedSocket(wsClients, ws))
               ws.close(1013, "Authentication timed out");

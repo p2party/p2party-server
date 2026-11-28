@@ -7,7 +7,10 @@ type Models = Pick<MembershipDatabase, "peer" | "room">;
 /** Isolate the handler tests from PostgreSQL. The cross-worker integration
  * tests exercise real session locks, rollback and generation checks. */
 function transactionStub(models: Models): MembershipDatabase {
-  const tx = { ...models, $queryRaw: async () => [{ id: "current" }] };
+  const tx = {
+    ...models,
+    $queryRaw: async () => [{ claimed: true, matches: true }],
+  };
   return {
     ...models,
     $transaction: ((work: (models: typeof tx) => unknown) =>

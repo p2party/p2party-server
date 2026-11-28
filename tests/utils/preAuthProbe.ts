@@ -69,6 +69,12 @@ const recordingPrisma = new Proxy(
           calls.push("$transaction");
           return run(recordingPrisma);
         };
+      if (property === "$queryRaw")
+        return async (sql: TemplateStringsArray) => {
+          calls.push("$queryRaw");
+          if (sql.join("").includes('FROM "Worker"')) return [{ id: "worker" }];
+          throw new Error("Unexpected raw query in recording store");
+        };
       if (String(property).startsWith("$"))
         return async () => {
           calls.push(String(property));

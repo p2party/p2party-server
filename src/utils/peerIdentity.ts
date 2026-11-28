@@ -80,12 +80,10 @@ const isWriteConflict = (error: unknown): boolean => {
     cause?: { kind?: unknown; originalCode?: unknown };
   } | null;
   return (
-    failure?.code === "P2034" ||
-    failure?.code === "P2002" ||
-    (failure?.name === "DriverAdapterError" &&
-      failure.cause?.kind === "TransactionWriteConflict" &&
-      (failure.cause.originalCode === "40001" ||
-        failure.cause.originalCode === "40P01"))
+    ["40001", "40P01", "P2034", "P2002"].includes(String(failure?.code)) ||
+    failure?.cause?.kind === "TransactionWriteConflict" ||
+    failure?.cause?.originalCode === "40001" ||
+    failure?.cause?.originalCode === "40P01"
   );
 };
 
@@ -121,6 +119,9 @@ export const createPersistVerifiedIdentity =
     if (socketGeneration.length === 0)
       throw new Error("Socket has no generation to claim with");
     const at = now();
+    const deadline =
+      ws.data.authenticationDeadline ??
+      performance.now() + admissionLimits.authenticationTimeoutMs;
     // Routing-claim release refreshes updatedAt. Even a memberless identity
     // gets a reconnect window before it can be removed for capacity.
     const offline = {
@@ -152,6 +153,7 @@ export const createPersistVerifiedIdentity =
               charged = true;
             }
             // Enforce the hard cap in the serializable creation transaction.
+            // TODO(perf-server): measure replacing the serializable identity count.
             let identities = await transaction.peer.count();
             if (identities >= maxIdentities - IDENTITY_PRUNE_BATCH) {
               // Least recently seen first: rows past the retention window go
@@ -208,11 +210,26 @@ export const createPersistVerifiedIdentity =
 
     try {
       let commit: IdentityCommit | null;
-      try {
-        commit = await attempt();
-      } catch (error) {
-        if (!isWriteConflict(error)) throw error;
-        commit = await attempt();
+      let backoffMs = 5;
+      for (;;) {
+        if (
+          !ws.data.isVerified ||
+          ws.readyState !== 1 ||
+          performance.now() >= deadline
+        )
+          throw new OverloadRefusal("Authentication timed out");
+        try {
+          commit = await attempt();
+          break;
+        } catch (error) {
+          if (!isWriteConflict(error)) throw error;
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) throw error;
+          await Bun.sleep(
+            Math.min(remaining, backoffMs * (0.5 + Math.random() / 2)),
+          );
+          backoffMs = Math.min(100, backoffMs * 2);
+        }
       }
       if (pruned > 0)
         console.warn("p2party: identities pruned for admission", {

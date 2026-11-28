@@ -159,14 +159,21 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
   }, 60_000);
 
   test("the server refuses to start after a failed migration", async () => {
-    database = await freshDatabase(migrationNames.slice(0, -1));
-    // The newest migration waits for a table lock and its session ends: an
+    // This migration reads Peer to preserve its existing owner ids. Hold an
+    // exclusive lock so its actual migration session reliably waits.
+    const interrupted = "20261128200000_worker_leases";
+    const prefix = migrationNames.slice(
+      0,
+      migrationNames.indexOf(interrupted) + 1,
+    );
+    database = await freshDatabase(prefix.slice(0, -1));
+    // The migration waits for a table lock and its session ends: an
     // interrupted deploy, recorded by Prisma as failed.
     const holder = new pg.Client({ connectionString: database.url });
     await holder.connect();
     await holder.query("BEGIN");
-    await holder.query(`LOCK TABLE "Peer" IN ROW EXCLUSIVE MODE`);
-    const migrating = prismaMigrate(database.url, migrationNames);
+    await holder.query(`LOCK TABLE "Peer" IN ACCESS EXCLUSIVE MODE`);
+    const migrating = prismaMigrate(database.url, prefix);
     let waiting: number | undefined;
     for (let attempt = 0; attempt < 600 && waiting === undefined; attempt++) {
       const { rows } = await database.client.query<{ pid: number }>(
@@ -176,6 +183,7 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
       waiting = rows[0]?.pid;
       if (waiting === undefined) await Bun.sleep(50);
     }
+    expect(waiting).toBeDefined();
     await database.client.query("SELECT pg_terminate_backend($1)", [waiting]);
     expect((await migrating).exitCode).not.toBe(0);
     await holder.query("ROLLBACK");
@@ -185,7 +193,7 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
     expect(failed.listening).toBe(false);
     expect(failed.exitCode).toBe(1);
     expect(refusalLine(failed.stderr)).toBe(
-      `p2party: refusing to start: migration ${NEWEST_MIGRATION} failed or did not finish; run \`prisma migrate resolve --rolled-back ${NEWEST_MIGRATION}\`, then \`prisma migrate deploy\` (see deploy/README.md, "A failed or interrupted migration")`,
+      `p2party: refusing to start: migration ${interrupted} failed or did not finish; run \`prisma migrate resolve --rolled-back ${interrupted}\`, then \`prisma migrate deploy\` (see deploy/README.md, "A failed or interrupted migration")`,
     );
   }, 60_000);
 

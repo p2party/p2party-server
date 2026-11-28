@@ -3,6 +3,11 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
+import {
+  startSignalingWorker,
+  login as loginSession,
+  newIdentity,
+} from "./signalingWorker";
 import { provisionalPeerId } from "../../src/utils/peerIdentity";
 import {
   describeWithThrowawayPostgres,
@@ -295,7 +300,50 @@ describeWithThrowawayPostgres("cluster room membership", () => {
     await expect(
       roomRequest(waitingSocket, waiting, locator, true),
     ).rejects.toThrow("Socket closed");
+    expect(await (winner === 0 ? oldB : oldA).closed).toEqual({
+      code: 1008,
+      reason: "Replaced by a newer session for this identity",
+    });
     expect(await members()).toEqual([{ id: provisionalPeerId(waiting.key) }]);
-    reconnected.ws.close();
+    await database.prisma.peer.update({
+      where: { id: provisionalPeerId(holder.key) },
+      data: { serverId: null, socketGeneration: null },
+    });
+    await expect(roomRequest(reconnected.ws, holder, locator)).rejects.toThrow(
+      "Socket closed",
+    );
+    expect((await reconnected.closed).code).toBe(1012);
   }, 60000);
+});
+
+describeWithThrowawayPostgres("identity commit concurrency", () => {
+  test("returning and new identities authenticate together", async () => {
+    database = await freshDatabase();
+    const worker = await startSignalingWorker(database.url);
+    try {
+      const returning = Array.from({ length: 32 }, newIdentity);
+      await database.prisma.peer.createMany({
+        data: returning.map(({ publicKey, peerId }) => ({
+          id: peerId,
+          publicKey,
+          lastPing: Date.now(),
+        })),
+      });
+      const ids = [...returning, ...Array.from({ length: 16 }, newIdentity)];
+      const clients = await Promise.all(
+        ids.map((id, i) =>
+          loginSession(worker, { id, ip: `198.${i + 1}.1.1` }),
+        ),
+      );
+      expect(clients.length).toBe(48);
+      expect(
+        await database.prisma.peer.count({
+          where: { serverId: worker.serverId },
+        }),
+      ).toBe(48);
+      for (const client of clients) client.close();
+    } finally {
+      await worker.stop();
+    }
+  }, 60_000);
 });

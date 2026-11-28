@@ -22,8 +22,12 @@ export const describeError = (error: unknown): string => {
   if (!(error instanceof Error))
     return error === null ? "null" : `non-Error ${typeof error}`;
   const name = error.constructor?.name || error.name || "Error";
-  const { code, errorCode } = error as { code?: unknown; errorCode?: unknown };
-  const databaseCode = typeof code === "string" ? code : errorCode;
+  const { code, errorCode, cause } = error as {
+    code?: unknown;
+    errorCode?: unknown;
+    cause?: { originalCode?: unknown };
+  };
+  const databaseCode = code ?? errorCode ?? cause?.originalCode;
   // Prisma codes (P2034), SQLSTATEs (40001) and system error codes
   // (ECONNREFUSED) are short upper-case words and carry no data.
   return typeof databaseCode === "string" &&

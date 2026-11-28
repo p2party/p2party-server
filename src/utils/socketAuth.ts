@@ -4,7 +4,8 @@ import {
   BUILD_MISMATCH_CLOSE_CODE,
   SIGNALING_PROTOCOL_VERSION,
 } from "./signalingProtocol";
-import { ServerRefusal } from "./logError";
+import { createIntervalReport } from "./logCounters";
+import { describeError, ServerRefusal } from "./logError";
 
 export interface SocketAuthState {
   peerId: string;
@@ -74,6 +75,8 @@ export const OVERLOADED_CLOSE_CODE = 1013;
  * OVERLOADED_CLOSE_CODE and this fixed message as the reason.
  */
 export class OverloadRefusal extends ServerRefusal {}
+
+const reportCommitFailure = createIntervalReport("identity commit failures");
 
 /** The reason sent with PERMANENT_CLOSE_CODE to a socket a newer session replaced. */
 export const REPLACED_SESSION_CLOSE_REASON =
@@ -544,6 +547,7 @@ export const activateVerifiedSocket = async <
   } catch (error) {
     committed = false;
     if (error instanceof OverloadRefusal) refusal = error;
+    else reportCommitFailure(describeError(error));
   } finally {
     pending.delete(ws);
     if (pending.size === 0 && byPeer.get(peerId) === pending)

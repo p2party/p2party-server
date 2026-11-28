@@ -10,6 +10,7 @@ import type { DepartureBudget } from "./handlePeers";
 
 import {
   withClaimedRoom,
+  LostRoomClaim,
   type MembershipDatabase,
 } from "./membershipTransaction";
 import type { P2PartyWSClient } from "../wsServer";
@@ -147,6 +148,10 @@ const handleLeaveRoomWithClient = async (
         }
     });
   } catch (error) {
+    if (error instanceof LostRoomClaim) {
+      error.close(ws);
+      return;
+    }
     console.error("p2party: room leave failed closed", describeError(error));
     ws.close();
   }

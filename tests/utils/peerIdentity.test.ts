@@ -461,6 +461,28 @@ describe("proof-gated durable identity", () => {
     expect(lease("198.51.100.4").newIdentity()).toBe(false);
   });
 
+  test("several transient adapter conflicts can resolve within the login window", async () => {
+    let attempts = 0;
+    const table = peerTable([]);
+    const persist = createPersistVerifiedIdentity(
+      {
+        $transaction: async (...args: unknown[]) => {
+          if (++attempts < 4)
+            throw Object.assign(new Error(), {
+              name: "DriverAdapterError",
+              cause: { kind: "TransactionWriteConflict" },
+            });
+          return (table.database as { $transaction: Function }).$transaction(
+            ...args,
+          );
+        },
+      } as never,
+      () => true,
+    );
+    expect(await persist(provedSocket(key))).toMatchObject({ created: true });
+    expect(attempts).toBe(4);
+  });
+
   test("identity creation is charged to the socket's source key", async () => {
     const guard = new AdmissionController(
       { ...admissionLimits, newIdentitiesPerMinute: 120 },
