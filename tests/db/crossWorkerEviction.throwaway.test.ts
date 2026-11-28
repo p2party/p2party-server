@@ -76,7 +76,11 @@ const identity = () => {
 };
 
 /** A client that authenticates on `port`; resolves once the server says so. */
-const login = (port: number, id: ReturnType<typeof identity>) =>
+const login = (
+  port: number,
+  id: ReturnType<typeof identity>,
+  phase = "authentication",
+) =>
   new Promise<{
     ws: WebSocket;
     generation: string;
@@ -89,7 +93,7 @@ const login = (port: number, id: ReturnType<typeof identity>) =>
     });
     ws.onclose = (event) => {
       markClosed({ code: event.code, reason: event.reason });
-      reject(new Error(`closed before login: ${String(event.code)}`));
+      reject(new Error(`${phase} closed before login: ${String(event.code)}`));
     };
     ws.onmessage = (event) => {
       const frame = JSON.parse(String(event.data)) as {
@@ -234,8 +238,8 @@ describeWithThrowawayPostgres("cluster room membership", () => {
     const a = identity(),
       b = identity();
     const [oldA, oldB] = await Promise.all([
-      login(first.port, a),
-      login(second.port, b),
+      login(first.port, a, "first process"),
+      login(second.port, b, "second process"),
     ]);
     const locator = "ab".repeat(64);
     const replies = await Promise.all([
@@ -259,7 +263,11 @@ describeWithThrowawayPostgres("cluster room membership", () => {
     ownerWorker.process.kill("SIGKILL");
     await ownerWorker.process.exited;
     workers.splice(workers.indexOf(ownerWorker), 1);
-    const reconnected = await login(standby.port, holder);
+    const reconnected = await login(
+      standby.port,
+      holder,
+      "post-crash replacement",
+    );
     expect(await roomRequest(reconnected.ws, holder, locator)).toMatchObject({
       type: "roomId",
       roomId,

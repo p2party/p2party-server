@@ -63,14 +63,22 @@ export interface IdentityCommit {
   replaced: RoutingClaim | null;
 }
 
-/**
- * Prisma's codes for a serializable conflict and a unique-key race. A first
- * attempt that loses either way is retried once: the second attempt sees the
- * winner's row and commits as a socket of an existing identity.
- */
+/** Query failures carry Prisma codes. A serialization failure at COMMIT can
+ * arrive directly from the PostgreSQL adapter with SQLSTATE on its cause. */
 const isWriteConflict = (error: unknown): boolean => {
-  const code = (error as { code?: unknown } | null)?.code;
-  return code === "P2034" || code === "P2002";
+  const failure = error as {
+    code?: unknown;
+    name?: unknown;
+    cause?: { kind?: unknown; originalCode?: unknown };
+  } | null;
+  return (
+    failure?.code === "P2034" ||
+    failure?.code === "P2002" ||
+    (failure?.name === "DriverAdapterError" &&
+      failure.cause?.kind === "TransactionWriteConflict" &&
+      (failure.cause.originalCode === "40001" ||
+        failure.cause.originalCode === "40P01"))
+  );
 };
 
 /**
