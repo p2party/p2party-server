@@ -16,6 +16,37 @@ const integer = (
   return Number(raw);
 };
 
+/*
+ * Limits per level at the defaults, per origin pool (README, "Admission and
+ * database security", has the same table):
+ *
+ *   resource             address  aggregate  coarse prefix  process
+ *   attempts a minute         60        600          3,000  socket table
+ *   open sockets              32   140 (5%)      422 (15%)  2,816
+ *   new identities/min         6         12             60  1,200
+ *   new memberships/min       30         60            300  6,000
+ *   departure frames/min  48,768     97,536        487,680  none
+ *   frames before proof   4 per socket, in all; no shared budget
+ *
+ * Each level's budget is shared by everyone inside it; that shared fate
+ * stops at the level. A refused request charges no level, so one address
+ * can spend at most its own column of its aggregate's and coarse prefix's
+ * budgets, and one aggregate at most its own of its coarse prefix's. To use
+ * up one coarse prefix's budget therefore takes, at least:
+ *
+ *   attempts         50 addresses in 5 aggregates (3,000 / 60, / 600)
+ *   open sockets     14 addresses in 4 aggregates (422 / 32, / 140)
+ *   new identities   10 addresses in 5 aggregates (60 / 6, / 12)
+ *   new memberships  10 addresses in 5 aggregates (300 / 30, / 60)
+ *
+ * and the sources it then refuses are that prefix's own; every other prefix
+ * keeps its budget. The overflow bucket, which counts the sources of coarse
+ * prefixes the full coarse table cannot hold, has the same column and is used
+ * up by the same numbers; it is shared only by such untracked sources of its
+ * pool. Departure frames are shared in the same way and are charged whole or
+ * skipped: a skipped announcement is recoverable, from the next roster
+ * snapshot and from the members' own edges.
+ */
 export const admissionLimits = Object.freeze({
   /**
    * The socket table: open sockets, and upgrades in progress, per process.

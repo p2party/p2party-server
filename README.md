@@ -219,12 +219,30 @@ Frames before proof are no level's budget: each socket may send 4 in all
 
 Everyone behind one shared IPv4 address (carrier-grade NAT, a campus network)
 therefore shares the address column, and everyone inside one /24, /48, /16 or
-/32 shares that level's column. A university or a carrier concentrated in one
-/16 can hold 422 sockets per pool, 15% of this deployment's table, make 50
-upgrades a second and create 60 identities a minute; taking a process-wide
-creation budget needs 20 such prefixes. That is the accepted cost of keeping a
-few sources from holding the service; operators with large shared networks
-may need higher limits for their audience.
+/32 shares that level's column. That shared fate stops at the level: since a
+refused request charges nothing, one address spends at most its own column of
+its aggregate's and coarse prefix's budgets, and one aggregate at most its own
+of its coarse prefix's. Using up one coarse prefix's budget takes at least:
+
+| Resource         | Addresses | in aggregates | Arithmetic           |
+| ---------------- | --------: | ------------: | -------------------- |
+| Upgrade attempts |        50 |             5 | 3,000 / 60 and / 600 |
+| Open sockets     |        14 |             4 | 422 / 32 and / 140   |
+| New identities   |        10 |             5 | 60 / 6 and / 12      |
+| New memberships  |        10 |             5 | 300 / 30 and / 60    |
+
+The sources then refused are that prefix's own; every other prefix keeps its
+budget. The overflow bucket (below) has the same column and is used up by the
+same numbers, and only the sources it counts, of coarse prefixes a full coarse
+table cannot hold, share it. Departure frames are shared the same way; a
+skipped announcement is recoverable (see "Departures").
+
+A university or a carrier concentrated in one /16 can hold 422 sockets per
+pool, 15% of this deployment's table, make 50 upgrades a second and create 60
+identities a minute; taking a process-wide creation budget needs 20 such
+prefixes. That is the accepted cost of keeping a few sources from holding the
+service; operators with large shared networks may need higher limits for
+their audience.
 
 ### Creation budgets
 
