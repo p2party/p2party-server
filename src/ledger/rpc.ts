@@ -57,11 +57,13 @@ export const RPC_IN_FLIGHT = 8;
 /**
  * Requests that wait for a dispatch slot, per source, aggregate, coarse
  * prefix and in total. A source then has at most 3 requests queued (2
- * dispatched, 1 waiting). Each waiting request holds its parsed body, from
- * at most 68 KiB of JSON: 32 * 68 KiB = 2.1 MiB of body text, at most twice
- * that as JavaScript strings. With the total full, a newcomer takes the
- * place of the waiter that ranks last (DispatchSlots) if it ranks ahead of
- * it, so a few prefixes filling the queue cannot keep another out.
+ * dispatched, 1 waiting). A waiting request holds only its body's bytes, at
+ * most 68 KiB, and is parsed again when it is dispatched: 32 * 68 KiB =
+ * 2.1 MiB of bytes, 4.2 MiB measured with each request's own objects. (A
+ * parsed 68 KiB body of empty objects takes about 24 times its size; 32 held
+ * parsed measured 52.9 MiB. Only the 8 dispatched requests hold one.) With a
+ * level of the queue full, a newcomer takes the place of the waiter there
+ * that ranks last (DispatchSlots) if it ranks ahead of it.
  */
 export const RPC_WAITING_PER_SOURCE = 1;
 export const RPC_WAITING_PER_AGGREGATE = 4;
@@ -71,11 +73,18 @@ export const RPC_WAITING = 32;
  * The whole dispatch of one request, a batch of 8 calls included. At the
  * deadline the request answers 503 with Retry-After and gives its slot back;
  * no further call of it starts. A call still running then is not cancelled:
- * a store query ends within its own bounds (2.5 s for a connection, then the
- * 5 s statement and 6.5 s query timeouts), a verifier child at its 3 s kill.
- * A transfer that commits afterwards is accepted, and sending it again
- * returns its id. Each slot is abandoned at most once a deadline, so at most
- * 8 * ceil(9 s / 4 s) = 24 abandoned calls run at once.
+ *
+ * - a read is one query, which waits at most 2.5 s for one of the pool's 4
+ *   connections and ends within its 6.5 s query timeout, so it outlives the
+ *   deadline by at most 9 s; each slot is abandoned at most once a
+ *   deadline, so at most 8 * ceil(9 s / 4 s) = 24 abandoned reads exist at
+ *   once, and they never run more than the pool's 4 queries;
+ * - a transfer (store.ts, submit) goes on through up to three rounds of a
+ *   read, a verifier child and a transaction, and does not see the
+ *   deadline, so the slots do not bound how many go on. What bounds their
+ *   work is the pool, at most 4 queries at once whatever is waiting, and
+ *   one verifier child at a time per transfer, killed at 3 s. One that
+ *   commits is accepted, and sending the same bytes again returns its id.
  */
 export const RPC_DISPATCH_DEADLINE_MS = 4000;
 /**
@@ -118,7 +127,12 @@ export const RPC_HEAD_REFRESH_MS = 1000;
 /** A cached head older than this (its refresh keeps failing) answers 503. */
 export const RPC_HEAD_MAX_AGE_MS = 10_000;
 const json = (v: unknown) => Response.json(v, { headers: responseHeaders });
-async function readBody(request: Request) {
+/** A body as JSON; throws for malformed UTF-8 or JSON. */
+const parseBody = (body: Buffer): unknown =>
+  JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+
+/** The body's bytes, whole, within RPC_BODY_DEADLINE_MS and maxBody. */
+async function readBody(request: Request): Promise<Buffer> {
   if (Number(request.headers.get("content-length")) > maxBody)
     throw new RangeError();
   if (!request.body) throw new SyntaxError();
@@ -142,11 +156,7 @@ async function readBody(request: Request) {
       }
       parts.push(part.value);
     }
-    return JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(
-        Buffer.concat(parts, length),
-      ),
-    );
+    return Buffer.concat(parts, length);
   } finally {
     clearTimeout(deadline);
     reader.releaseLock();
@@ -682,9 +692,11 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     bodies.take(source);
     aggregateBodies.take(aggregate);
     coarseBodies.take(coarse);
+    let body!: Buffer;
     let input: unknown;
     try {
-      input = await readBody(request);
+      body = await readBody(request);
+      input = parseBody(body);
     } catch (e) {
       if (e instanceof RangeError)
         return new Response(null, { status: 413, headers: responseHeaders });
@@ -698,11 +710,11 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     }
     if (Array.isArray(input) && (!input.length || input.length > 8))
       return json(failure(null, -32600, "Invalid request"));
-    /** The answer; with `expired` true, no further call starts. */
-    const answer = async (expired: () => boolean) => {
-      if (Array.isArray(input)) {
+    /** The answer to `parsed`; with `expired` true, no further call starts. */
+    const answer = async (parsed: unknown, expired: () => boolean) => {
+      if (Array.isArray(parsed)) {
         const results = [];
-        for (const item of input) {
+        for (const item of parsed) {
           if (expired()) break;
           const r = await reply(store, item, readOnly, accepted);
           if (r !== undefined) results.push(r);
@@ -711,7 +723,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
           ? json(results)
           : new Response(null, { status: 204, headers: responseHeaders });
       }
-      const result = await reply(store, input, readOnly, accepted);
+      const result = await reply(store, parsed, readOnly, accepted);
       return result === undefined
         ? new Response(null, { status: 204, headers: responseHeaders })
         : json(result);
@@ -721,13 +733,15 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         needsDispatch(item, readOnly),
       )
     )
-      return answer(() => false);
+      return answer(input, () => false);
+    // While it waits, the request holds only its body's bytes.
+    input = undefined;
     const levels = [source, aggregate, coarse] as const;
     if (!(await dispatchSlots.acquire(levels))) return busyResponse();
     let expired = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
-      const work = answer(() => expired);
+      const work = answer(parseBody(body), () => expired);
       const outcome = await Promise.race([
         work,
         new Promise<undefined>((done) => {

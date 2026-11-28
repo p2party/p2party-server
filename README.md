@@ -466,8 +466,9 @@ memory only: at most 1,024 keys a level (`RPC_SERVED_MARKS`, 130 bytes each
 measured, 0.4 MB in all) and for at most 10 minutes (`RPC_SERVED_MARK_MS`),
 the oldest forgotten first. A key with no mark ranks ahead of every marked
 one. At most 1 request per source, 4 per aggregate, 8 per coarse prefix and
-32 in all wait, each holding its parsed body (32 × 68 KiB of JSON, at most
-twice that as strings: about 4 MiB). With a level of the queue full, a newcomer
+32 in all wait. A waiting request holds only its body's bytes and is parsed
+again when dispatched: 32 waiting bodies of 68 KiB measured 4.2 MiB (52.9
+MiB when they were held parsed). With a level of the queue full, a newcomer
 that ranks ahead of that level's last-ranked waiter takes its place, and the
 waiter answers 429.
 
@@ -512,10 +513,17 @@ in 3 seconds.
 
 One request's whole dispatch, a batch of 8 calls included, has 4 seconds
 (`RPC_DISPATCH_DEADLINE_MS`). Past it the request answers 503 with
-`Retry-After: 1`, gives its slot back, and starts no further call. A query or
-verifier child still running ends within its own bounds (a connection within
-2.5 seconds, the query within its 6.5-second timeout, the child at 3 seconds),
-and a transfer that commits afterwards is returned by sending it again.
+`Retry-After: 1`, gives its slot back, and starts no further call. A call
+still running is not cancelled. An abandoned read is one query, which waits
+at most 2.5 seconds for one of the pool's 4 connections and ends within its
+6.5-second timeout; each slot is abandoned at most once a deadline, so at
+most 24 abandoned reads exist at once, and they never run more than the
+pool's 4 queries. An abandoned transfer goes on through up to three rounds
+of a read, a verifier child and a transaction without seeing the deadline,
+so the slots do not bound how many go on; what bounds their work is the pool,
+at most 4 queries at once, and one verifier child at a time per transfer,
+killed at 3 seconds. A transfer that commits afterwards is returned by
+sending the same bytes again.
 
 The source, aggregate and coarse prefix are the admission address key, its
 /24 or /48 and its /16 or /32 above. `GET /rpc/health` answers from the head
