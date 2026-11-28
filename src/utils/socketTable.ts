@@ -71,13 +71,24 @@ export class SocketTable {
     tier.set(entry, true);
   }
 
+  /*
+   * Invariant, kept by joined, left and remove and pinned by a model test
+   * (tests/utils/socketTableModel.test.ts): every entry's `shared` is the
+   * number of its rooms whose member map holds another identity, so it is
+   * never negative, and `rooms` maps each room to exactly the entries that
+   * list it, one per identity, with no empty map. `shared` changes only when
+   * a room's map grows from one member to two or shrinks from two to one, and
+   * then for both of them.
+   */
   joined(entry: TableEntry, roomId: string): void {
     if (entry.identity === "" || entry.rooms.has(roomId)) return;
+    // A replaced socket of the same identity is not another member: it
+    // leaves the room first, which may empty and drop the room's map, so
+    // the map is looked up only afterwards.
+    const previous = this.rooms.get(roomId)?.get(entry.identity);
+    if (previous && previous !== entry) this.left(previous, roomId);
     let members = this.rooms.get(roomId);
     if (!members) this.rooms.set(roomId, (members = new Map()));
-    // A replaced socket of the same identity is not another member.
-    const previous = members.get(entry.identity);
-    if (previous && previous !== entry) this.left(previous, roomId);
     if (members.size === 1) {
       const [other] = members.values();
       other!.shared++;
@@ -92,14 +103,17 @@ export class SocketTable {
   left(entry: TableEntry, roomId: string): void {
     if (!entry.rooms.delete(roomId)) return;
     const members = this.rooms.get(roomId);
-    if (members?.get(entry.identity) === entry) members.delete(entry.identity);
-    if (members && members.size >= 1) entry.shared--;
-    if (members?.size === 1) {
-      const [other] = members.values();
-      other!.shared--;
-      this.place(other!);
+    // Only the entry the map holds for its identity counts as a member.
+    if (members?.get(entry.identity) === entry) {
+      members.delete(entry.identity);
+      if (members.size >= 1) entry.shared--;
+      if (members.size === 1) {
+        const [other] = members.values();
+        other!.shared--;
+        this.place(other!);
+      }
+      if (members.size === 0) this.rooms.delete(roomId);
     }
-    if (members?.size === 0) this.rooms.delete(roomId);
     this.place(entry);
   }
 
