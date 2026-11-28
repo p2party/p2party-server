@@ -14,12 +14,12 @@ import handlePeerConnection from "./handlePeerConnection";
 import handlePeerAcceptsConnection from "./handlePeerAcceptsConnection";
 import {
   areBoundedLabels,
-  isBoundedCandidate,
-  isBoundedDescription,
   isProtocolV5,
   MAX_SIGNALING_MESSAGE_CHARS,
   PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION_MISMATCH_REASON,
+  relayedCandidate,
+  relayedDescription,
 } from "./signalingProtocol";
 import {
   activateVerifiedSocket,
@@ -405,14 +405,16 @@ const handleMessage = async (
       }
 
       case "candidate": {
+        // Forwarded as rebuilt from its validated fields, nothing else.
+        const candidate = relayedCandidate(msg.candidate);
         if (
           isProtocolV5(msg.protocolVersion) &&
           isUUID(msg.fromPeerId) &&
           isUUID(msg.roomId) &&
           isUUID(msg.toPeerId) &&
-          isBoundedCandidate(msg.candidate)
+          candidate
         ) {
-          await handleCandidate(ws, msg);
+          await handleCandidate(ws, { ...msg, candidate });
         } else
           throw new MalformedProtocolV5Message(
             "Malformed protocol-v5 ICE candidate",
@@ -422,14 +424,16 @@ const handleMessage = async (
       }
 
       case "description": {
+        // Forwarded as rebuilt from its validated fields, nothing else.
+        const description = relayedDescription(msg.description);
         if (
           isProtocolV5(msg.protocolVersion) &&
           isUUID(msg.fromPeerId) &&
           isUUID(msg.roomId) &&
           isUUID(msg.toPeerId) &&
-          isBoundedDescription(msg.description)
+          description
         ) {
-          await handleDescription(ws, msg);
+          await handleDescription(ws, { ...msg, description });
         } else
           throw new MalformedProtocolV5Message(
             "Malformed protocol-v5 description",

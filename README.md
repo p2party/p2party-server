@@ -748,7 +748,13 @@ signaling message, 262,144 characters in the SDP string, 4,096 characters in
 the ICE candidate string, 256 characters each in `sdpMid` and
 `usernameFragment`, and at most 64 DataChannel labels of 193 characters each.
 Peer requests additionally limit the target list to 64 UUIDs and
-require UUIDv4 when the optional `rosterRequestId` is present.
+require UUIDv4 when the optional `rosterRequestId` is present. A relayed
+`description` must be exactly `{type, sdp}` and a relayed `candidate` may hold
+only `candidate`, `sdpMid`, `sdpMLineIndex` (an integer from 0 to 65535, or
+null) and `usernameFragment`. Any other own key, `__proto__` included, closes
+the sender with 1003 like any other malformed frame. The relay forwards an
+object rebuilt from those validated fields alone, so the SDP and candidate
+bounds bound what the target receives.
 Malformed, downgraded, cross-room, or cross-identity signaling fails closed.
 
 A frame that fails validation in `handleMessage` closes the socket from that
