@@ -57,9 +57,9 @@ export const admissionLimits = Object.freeze({
    * once, but such a socket's bytes stay in the process until Bun's close
    * timeout (SOCKET_LINGER_MS), so they stay counted here and against the
    * socket's address and aggregate until then. Past this share, an eviction
-   * ends such a socket without a close frame, which frees its bytes at once.
-   * Every byte the sockets hold is then within (MAX_CONNECTIONS + this share)
-   * * MAX_SOCKET_BACKLOG_BYTES: 2872 * 1056 KiB = 2962 MiB at the defaults.
+   * ends such an (open) socket without a close frame, which frees its bytes
+   * at once. SOCKET_LINGER_MS gives the whole rule and the bound it makes:
+   * (MAX_CONNECTIONS + this share) * MAX_SOCKET_BACKLOG_BYTES, 2872 MiB.
    */
   lingeringSharePercent: integer("MAX_LINGERING_SHARE_PERCENT", 2, 100),
   connectionsPerIdentity: integer("MAX_CONNECTIONS_PER_IDENTITY", 4, 100, 2),
@@ -224,13 +224,30 @@ export const admissionLimits = Object.freeze({
 });
 
 /**
- * How long a closed socket that still held unsent bytes keeps its admission
- * lease (socketSend.ts). Bun keeps such a socket's bytes until the client reads
- * them or its close timeout ends the connection. Measured with Bun 1.4.4: 100
- * sockets holding 1 MiB each kept the memory for 16 to 20 seconds after
- * close(). Keeping the lease until then counts those bytes against the
- * socket's source and the socket table, so a source cannot close and reopen
- * sockets to hold more than its share of MAX_SOCKET_BACKLOG_BYTES.
+ * How long Bun may keep a closed socket's unsent bytes. It keeps them until
+ * the client reads them or its close timeout ends the connection: measured
+ * with Bun 1.4.4, 100 sockets holding 1 MiB each kept the memory for 16 to 20
+ * seconds after close(). terminate() on an open socket frees them at once;
+ * terminate() after close() frees nothing.
+ *
+ * The rule, enforced in AdmissionController.reserve's lease alone: bytes a
+ * socket may still hold (socketSend.ts, mayLinger) are counted until the
+ * moment they are freed. On every path that gives up a seat:
+ *
+ * - a close without such bytes releases seat and source at once;
+ * - a close with them (for the backlog or any other reason) keeps the seat
+ *   and the source's counts for SOCKET_LINGER_MS, and the socket leaves the
+ *   eviction tiers, since evicting it could free nothing;
+ * - eviction only ever takes an open socket (socketTable.ts); one with such
+ *   bytes gives its seat to the newcomer and keeps its source's counts and a
+ *   place in the lingering share (MAX_LINGERING_SHARE_PERCENT) for
+ *   SOCKET_LINGER_MS, or, with the share full, is terminate()d, which frees
+ *   the bytes at once;
+ * - stopping the server terminates every socket.
+ *
+ * So `byteHolders`, seats plus the lingering share, counts every socket that
+ * may hold bytes, and they are at most (MAX_CONNECTIONS + lingering share) *
+ * MAX_SOCKET_BACKLOG_BYTES: (2816 + 56) * 1 MiB = 2872 MiB at the defaults.
  */
 export const SOCKET_LINGER_MS = 30_000;
 
@@ -603,7 +620,15 @@ export interface AdmissionLease {
     close: (code: number, reason: string) => void,
     holdsBytes?: () => boolean,
     terminate?: () => void,
+    isOpen?: () => boolean,
   ): void;
+  /**
+   * The socket closed (its close handler runs this). With `holdsBytes`, it
+   * keeps its seat and its source's counts for SOCKET_LINGER_MS and can no
+   * longer be evicted; otherwise everything is released at once. A no-op
+   * after an eviction, whose path already accounts for the bytes.
+   */
+  closed(holdsBytes: boolean): void;
   /** Bind the proved key; false past MAX_CONNECTIONS_PER_IDENTITY. */
   authenticate(identity: string): boolean;
   /** The socket became its identity's current socket. */
@@ -698,6 +723,15 @@ export class AdmissionController {
   /** Sockets one aggregate may hold (MAX_SHARE_PERCENT_PER_AGGREGATE). */
   get connectionsPerAggregate(): number {
     return share(this.limits.connections, this.limits.aggregateSharePercent);
+  }
+
+  /**
+   * Sockets that may hold unsent bytes in this process: every seat (open,
+   * upgrading, or closed and lingering) and every evicted socket in the
+   * lingering share. At most MAX_CONNECTIONS + lingeringConnections.
+   */
+  get byteHolders(): number {
+    return this.connections + this.lingering;
   }
 
   /** Evicted sockets whose bytes may linger, at most (MAX_LINGERING_SHARE_PERCENT). */
@@ -797,26 +831,44 @@ export class AdmissionController {
         if (!current) this.unauthenticated--;
         if (!sourceHeld) releaseSource();
       },
-      attach: (close, holdsBytes = () => false, terminate) => {
+      attach: (close, holdsBytes = () => false, terminate, isOpen) => {
         if (released) return;
-        this.table.attach(entry, () => {
-          // The seat goes to the newcomer now. Bytes the socket may still
-          // hold stay counted: against its address and aggregate, and in
-          // the process's lingering share, until Bun has let them go.
-          if (holdsBytes() && this.lingering < this.lingeringConnections) {
-            sourceHeld = true;
-            this.lingering++;
-            this.afterLinger(() => {
-              this.lingering--;
-              releaseSource();
-            });
+        // Eviction takes only open sockets (SOCKET_LINGER_MS gives the rule).
+        this.table.attach(
+          entry,
+          () => {
+            // The seat goes to the newcomer now. Bytes the socket may still
+            // hold stay counted: against its address and aggregate, and in
+            // the process's lingering share, until Bun has let them go.
+            const holds = holdsBytes();
+            if (holds && this.lingering < this.lingeringConnections) {
+              sourceHeld = true;
+              this.lingering++;
+              this.afterLinger(() => {
+                this.lingering--;
+                releaseSource();
+              });
+              lease.release();
+              close(1013, EVICTED_CLOSE_REASON);
+              return;
+            }
             lease.release();
-            close(1013, EVICTED_CLOSE_REASON);
-            return;
-          }
+            // Open, so terminate() frees its bytes at once.
+            if (holds && terminate) terminate();
+            else close(1013, EVICTED_CLOSE_REASON);
+          },
+          isOpen,
+        );
+      },
+      closed: (holdsBytes) => {
+        if (released) return;
+        if (!holdsBytes) {
           lease.release();
-          if (holdsBytes() && terminate) terminate();
-          else close(1013, EVICTED_CLOSE_REASON);
+          return;
+        }
+        this.table.remove(entry);
+        this.afterLinger(() => {
+          lease.release();
         });
       },
       authenticate: (provedIdentity) => {

@@ -27,6 +27,8 @@ export interface TableEntry {
   shared: number;
   /** Close the socket and release its lease; set when it is attached. */
   evict?: () => void;
+  /** Whether the socket is still open; a closed one is never evicted. */
+  isOpen?: () => boolean;
 }
 
 export const newTableEntry = (): TableEntry => ({
@@ -50,9 +52,14 @@ export class SocketTable {
     return this.tiers[tier].size;
   }
 
-  /** The socket opened; it can be evicted from now on. */
-  attach(entry: TableEntry, evict: () => void): void {
+  /** The socket opened; it can be evicted from now on, while it is open. */
+  attach(
+    entry: TableEntry,
+    evict: () => void,
+    isOpen: () => boolean = () => true,
+  ): void {
     entry.evict = evict;
+    entry.isOpen = isOpen;
     this.place(entry);
   }
 
@@ -123,6 +130,7 @@ export class SocketTable {
     if (entry.tier) this.tiers[entry.tier].delete(entry);
     entry.tier = undefined;
     entry.evict = undefined;
+    entry.isOpen = undefined;
   }
 
   /** Evict the oldest socket that has not become current; false when none. */
@@ -140,14 +148,19 @@ export class SocketTable {
   }
 
   private evictFirst(tier: Map<TableEntry, true>): boolean {
-    const first = tier.keys().next();
-    if (first.done) return false;
-    const entry = first.value;
-    const evict = entry.evict;
-    // Removed first, so a failing close cannot leave it evictable.
-    this.remove(entry);
-    evict?.();
-    return true;
+    for (;;) {
+      const first = tier.keys().next();
+      if (first.done) return false;
+      const entry = first.value;
+      const { evict, isOpen } = entry;
+      // Removed first, so a failing close cannot leave it evictable.
+      this.remove(entry);
+      // A socket that already closed keeps its seat until its close handler
+      // settles it (admission.ts, closed): evicting it would free nothing.
+      if (isOpen && !isOpen()) continue;
+      evict?.();
+      return true;
+    }
   }
 
   private place(entry: TableEntry): void {

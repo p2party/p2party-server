@@ -6,7 +6,6 @@ import {
   admissionPool,
   admissionSources,
   isAllowedOrigin,
-  SOCKET_LINGER_MS,
   type AdmissionLease,
 } from "./utils/admission";
 import { mayLinger, noteSocketDrained } from "./utils/socketSend";
@@ -94,6 +93,7 @@ export class P2PartyWS {
             () => {
               ws.terminate();
             },
+            () => ws.readyState === 1,
           );
           ws.data.authenticationTimeout = setTimeout(() => {
             if (!isCurrentVerifiedSocket(wsClients, ws))
@@ -116,15 +116,9 @@ export class P2PartyWS {
 
         close: async (ws: P2PartyWSClient, _code: number, _message: string) => {
           closeSocketMessageQueue(ws);
-          // A socket closed with unsent bytes keeps them in this process
-          // until its client reads them or Bun's close timeout ends the
-          // connection; its lease is held until then (SOCKET_LINGER_MS).
-          const lease = ws.data.admission;
-          if (lease && mayLinger(ws))
-            setTimeout(() => {
-              lease.release();
-            }, SOCKET_LINGER_MS);
-          else lease?.release();
+          // Bytes it may still hold stay counted until Bun frees them
+          // (SOCKET_LINGER_MS in admission.ts gives the rule).
+          ws.data.admission?.closed(mayLinger(ws));
           if (ws.data.authenticationTimeout)
             clearTimeout(ws.data.authenticationTimeout);
           if (ws.data.pongTimeout) clearTimeout(ws.data.pongTimeout);

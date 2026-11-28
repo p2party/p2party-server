@@ -261,13 +261,18 @@ was admitted and not left since; the SDK rejoins every open room after it
 reconnects. Idle means no frame other than `pong`. Only when no socket is
 evictable is the upgrade refused, with HTTP 503 and `Retry-After: 30`.
 
-An eviction gives the seat to the newcomer at once. An evicted socket that may
-still hold unsent bytes keeps counting against its address and aggregate for
-30 seconds, the time Bun keeps those bytes, and in a process-wide share of
-`MAX_LINGERING_SHARE_PERCENT` of the table. Past that share, such a socket is
-ended without a close frame, which frees its bytes at once. All the bytes
-sockets hold are then within (`MAX_CONNECTIONS` + that share) ×
-`MAX_SOCKET_BACKLOG_BYTES`: 2,872 × 1,056 KiB = 2,962 MiB at the defaults.
+Bytes a socket may still hold are counted until they are freed. Bun keeps a
+closed socket's unsent bytes for up to its close timeout (16 to 20 seconds
+measured) and `terminate()` frees an open socket's at once. A socket that
+closes while it may hold unsent bytes keeps its seat and its address's and
+aggregate's counts for 30 seconds and is never evicted meanwhile: evicting it
+could free nothing. Eviction takes only open sockets and gives the seat to the
+newcomer at once; an evicted socket that may hold bytes keeps counting
+against its address and aggregate for 30 seconds, in a process-wide share of
+`MAX_LINGERING_SHARE_PERCENT` of the table, and past that share it is ended
+without a close frame, which frees its bytes at once. So at most
+(`MAX_CONNECTIONS` + that share) sockets may hold bytes: 2,872 MiB of unsent
+bytes at the defaults, 2,962 MiB with each socket's 32 KiB of idle memory.
 
 Every upgrade attempt is charged to its aggregate before its address key, and
 an address entry is created only while the aggregate has attempts left, so
@@ -327,9 +332,9 @@ The same value is Bun's `backpressureLimit`, with `closeOnBackpressureLimit`, as
 a backstop. A closed socket's unsent bytes stay in the process until the client
 reads them or Bun's close timeout ends the connection (16 to 20 seconds
 measured), so a socket closed while it held unsent bytes keeps its admission
-lease for 30 seconds: those bytes keep counting against its address and the
-socket table. Each open or closing socket can therefore hold at most
-`MAX_SOCKET_BACKLOG_BYTES`.
+lease for 30 seconds and cannot be evicted meanwhile: those bytes keep counting
+against its address and the socket table (see "Socket table"). Each open or
+closing socket can therefore hold at most `MAX_SOCKET_BACKLOG_BYTES`.
 
 A membership snapshot lists every member of a room (about 24 KB for 128
 members) in answer to a request of about 170 bytes. Snapshots are a
