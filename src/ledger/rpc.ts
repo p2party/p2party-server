@@ -20,14 +20,18 @@ const maxBody = 68 * 1024;
 export const RPC_BODY_DEADLINE_MS = 2000;
 /**
  * Bodies being read at once, per source (address key), per aggregate (its
- * IPv4 /24 or IPv6 /48) and in total. A body holds what has arrived of it,
- * at most 68 KiB, and gives its slot up at RPC_BODY_DEADLINE_MS, so the
- * total is sized by memory, not by a small count: 2048 * 68 KiB = 136 MiB
- * when every body is nearly whole and stalled. Holding every slot takes 128
- * aggregates at their full 16, renewing each slot every two seconds.
+ * IPv4 /24 or IPv6 /48), per coarse prefix (its IPv4 /16 or IPv6 /32) and in
+ * total. A body holds what has arrived of it, at most 68 KiB, and gives its
+ * slot up at RPC_BODY_DEADLINE_MS, so the total is sized by memory, not by a
+ * small count: 2048 * 68 KiB = 136 MiB when every body is nearly whole and
+ * stalled. Holding every slot takes 32 coarse prefixes at their full 64,
+ * each spread over 4 aggregates, renewing each slot every two seconds. Every
+ * request is charged at all four; the maps hold only keys with a body in
+ * flight, so no request goes uncharged.
  */
 export const RPC_BODIES_PER_SOURCE = 4;
 export const RPC_BODIES_PER_AGGREGATE = 16;
+export const RPC_BODIES_PER_COARSE_PREFIX = 64;
 export const RPC_BODIES = 2048;
 /**
  * Requests dispatched at once (database reads, the native verifier), per
@@ -208,6 +212,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
   const bodies = new Slots(RPC_BODIES_PER_SOURCE, RPC_BODIES);
   // The total is the one above; this counts per aggregate only.
   const aggregateBodies = new Slots(RPC_BODIES_PER_AGGREGATE, Infinity);
+  const coarseBodies = new Slots(RPC_BODIES_PER_COARSE_PREFIX, Infinity);
   const inFlight = new Slots(RPC_IN_FLIGHT_PER_SOURCE, RPC_IN_FLIGHT);
   const busyResponse = () =>
     Response.json(failure(null, busy().code, "Validator busy; retry"), {
@@ -240,6 +245,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     request: Request,
     source: string,
     aggregate: string,
+    coarse: string,
   ): Promise<Response> => {
     if (new URL(request.url).pathname === "/rpc/health") {
       if (request.method !== "GET")
@@ -298,10 +304,15 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       return new Response(null, { status: 415, headers: responseHeaders });
     // The body is read whole, within RPC_BODY_DEADLINE_MS, before the
     // request may take a dispatch slot.
-    if (!bodies.free(source) || !aggregateBodies.free(aggregate))
+    if (
+      !bodies.free(source) ||
+      !aggregateBodies.free(aggregate) ||
+      !coarseBodies.free(coarse)
+    )
       return busyResponse();
     bodies.take(source);
     aggregateBodies.take(aggregate);
+    coarseBodies.take(coarse);
     let input: unknown;
     try {
       input = await readBody(request);
@@ -314,6 +325,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     } finally {
       bodies.give(source);
       aggregateBodies.give(aggregate);
+      coarseBodies.give(coarse);
     }
     if (!inFlight.free(source)) return busyResponse();
     inFlight.take(source);
@@ -339,13 +351,15 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     }
   };
   /**
-   * `source` is the requester's admission key and `aggregate` its /24 or /48
-   * (wsServer.ts); without one, a source counts as its own aggregate.
+   * `source` is the requester's admission key, `aggregate` its /24 or /48 and
+   * `coarse` its /16 or /32 (wsServer.ts); a level not given is the source's
+   * own.
    */
   return async (
     request: Request,
     source = "",
     aggregate = source,
+    coarse = aggregate,
   ): Promise<Response> => {
     const origin = request.headers.get("origin");
     const wildcard = store.config.corsOrigins.includes("*");
@@ -359,7 +373,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         status: 403,
         headers: { ...responseHeaders, Vary: "Origin" },
       });
-    const response = await dispatch(request, source, aggregate);
+    const response = await dispatch(request, source, aggregate, coarse);
     if (wildcard) response.headers.set("access-control-allow-origin", "*");
     else {
       response.headers.append("vary", "Origin");

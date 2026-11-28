@@ -74,6 +74,7 @@ export class P2PartyWS {
       request: Request,
       source: string,
       aggregate: string,
+      coarse: string,
     ) => Promise<Response>,
   ) {
     this.server = Bun.serve({
@@ -163,8 +164,17 @@ export class P2PartyWS {
           );
           const sources = address
             ? admissionSources(address)
-            : { key: "unparseable", aggregate: "unparseable" };
-          return ledgerHandler(req, sources.key, sources.aggregate);
+            : {
+                key: "unparseable",
+                aggregate: "unparseable",
+                coarse: "unparseable",
+              };
+          return ledgerHandler(
+            req,
+            sources.key,
+            sources.aggregate,
+            sources.coarse,
+          );
         }
         if (req.headers.get("upgrade") !== "websocket") {
           // Everything else here needs an authenticated socket, which means a

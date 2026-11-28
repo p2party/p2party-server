@@ -9,6 +9,7 @@ import {
   ledgerRpc,
   RPC_BODIES,
   RPC_BODIES_PER_AGGREGATE,
+  RPC_BODIES_PER_COARSE_PREFIX,
   RPC_BODIES_PER_SOURCE,
   RPC_BODY_DEADLINE_MS,
   RPC_IN_FLIGHT,
@@ -187,6 +188,53 @@ test("body slots are limited per aggregate as well as per source, and the total 
     expect(RPC_BODIES_PER_AGGREGATE).toBe(4 * RPC_BODIES_PER_SOURCE);
     // Every body is at most 68 KiB: the total bounds them to 136 MiB.
     expect(RPC_BODIES * 68 * 1024).toBe(136 * 1024 * 1024);
+  } finally {
+    for (const c of controllers) c.close();
+    await Promise.all(reads);
+  }
+});
+
+test("one coarse prefix's aggregates together hold at most its share of body slots", async () => {
+  const handle = rpc();
+  const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const unfinished = () =>
+    request(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          controllers.push(c);
+        },
+      }),
+    );
+  const reads: Promise<Response>[] = [];
+  try {
+    // 16 aggregates of one /32, each at its own limit: 256 bodies tried.
+    for (let aggregate = 0; aggregate < 16; aggregate++)
+      for (let body = 0; body < RPC_BODIES_PER_AGGREGATE; body++)
+        reads.push(
+          handle(
+            unfinished(),
+            `s${aggregate}.${body % 4}`,
+            `a${aggregate}`,
+            "coarse",
+          ),
+        );
+    const refused = (
+      await Promise.all(
+        reads.map((read) =>
+          Promise.race([read, Bun.sleep(50).then(() => undefined)]),
+        ),
+      )
+    ).filter((response) => response?.status === 429).length;
+    expect(refused).toBe(
+      16 * RPC_BODIES_PER_AGGREGATE - RPC_BODIES_PER_COARSE_PREFIX,
+    );
+    const other = await handle(
+      request(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId" })),
+      "other",
+      "elsewhere",
+      "another",
+    );
+    expect(other.status).toBe(200);
   } finally {
     for (const c of controllers) c.close();
     await Promise.all(reads);
