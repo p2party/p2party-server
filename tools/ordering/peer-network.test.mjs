@@ -59,7 +59,9 @@ test(
     const conflictId = transferIds(conflict, chainId).id;
     const { genesis, network, epoch, ops, owners, bonds, manifest, ports } =
       await createLocalNetwork(dir, bin, chainId, [unit], {
-        epoch: 1, activeThroughRound: 10, exitDelayRounds: 6,
+        epoch: 1,
+        activeThroughRound: 10,
+        exitDelayRounds: 6,
       });
     const children = new Map(),
       logs = [];
@@ -76,18 +78,22 @@ test(
           { mode: 0o600, flag: "wx" },
         );
       const path = join(dir, i + ".json");
-      writeFileSync(path, JSON.stringify({
-        manifest,
-        registryId: epoch.registryId,
-        chainId: chainId,
-        genesis,
-        nativeBin: bin,
-        journal: join(dir, i + ".sqlite"),
-        ports,
-        roundLimit,
-        keyFile,
-        create,
-      }), {mode: 0o600});
+      writeFileSync(
+        path,
+        JSON.stringify({
+          manifest,
+          registryId: epoch.registryId,
+          chainId: chainId,
+          genesis,
+          nativeBin: bin,
+          journal: join(dir, i + ".sqlite"),
+          ports,
+          roundLimit,
+          keyFile,
+          create,
+        }),
+        { mode: 0o600 },
+      );
       const child = spawn(process.execPath, [peer, path], {
         stdio: ["ignore", "ignore", "pipe"],
       });
@@ -198,8 +204,19 @@ test(
       readFreshTip(epoch.committee, read),
       /quorum|timed out/,
     );
-    const began = performance.now();
+    // Isolated validators can independently admit different spends of a unit.
+    // Peer 2 already signed an empty round-one proposal. The round-two leader
+    // (peer 0) will order the first payment before peer 2's conflicting wire.
+    await Promise.all([stop(0), stop(1)]);
     start(2, true);
+    await until(async () => (await get(2, "/status")).ready);
+    assert.deepEqual(await rpc(2, "demos_submitTransfer", conflict), {
+      moveId: conflictId,
+      status: "queued",
+    });
+    const began = performance.now();
+    start(0, false);
+    start(1, false);
     await until(async () =>
       (await Promise.all([0, 1, 2].map((i) => get(i, "/status")))).every(
         (s) => s.anchors.length >= 2,
@@ -213,6 +230,11 @@ test(
     for (const [k, val] of Object.entries(expected))
       assert.equal(live.pin.checkpoint[k], val);
     assert.equal(live.certificate.votes.length, 3);
+    assert.equal(await rpc(2, "demos_getCertifiedTransfer", conflictId), null);
+    assert.deepEqual(await rpc(2, "demos_getTransferStatus", conflictId), {
+      moveId: conflictId,
+      status: "unknown",
+    });
     const firstProof = await rpc(0, "demos_getCertifiedTransfer", firstId);
     const received = verifyCertifiedTransfer(
       epoch.committee,
@@ -435,7 +457,7 @@ test(
     );
     await assert.rejects(get(0, "/fresh-tip", { nonce: newChallenge() }));
     t.diagnostic(
-      "Loopback only, four processes, two committed anchors from third process launch " +
+      "Loopback only, four processes, two committed anchors after quorum restart " +
         Math.round(reached - began) +
         " ms, cold retrieval incl. restart setup " +
         Math.round(caught - reached) +

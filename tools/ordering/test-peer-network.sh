@@ -5,4 +5,6 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 bun build tools/ordering/peer.mjs --target=node --format=esm --outfile="$dir/peer.mjs"
 bun build tools/ordering/peer-network.test.mjs --target=node --format=esm --outfile="$dir/test.mjs"
-P2PARTY_PEER_BUNDLE="$dir/peer.mjs" node --test "$dir/test.mjs"
+bun build tools/ordering/transfer-pool.test.mjs --target=node --format=esm --outfile="$dir/pool.mjs"
+bun build tools/ordering/transfer-rpc.test.mjs --target=node --format=esm --outfile="$dir/rpc.mjs"
+P2PARTY_PEER_BUNDLE="$dir/peer.mjs" node --test "$dir/test.mjs" "$dir/pool.mjs" "$dir/rpc.mjs"
