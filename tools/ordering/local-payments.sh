@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 init DIRECTORY [round-ms] | start DIRECTORY | {sign|submit|receipt|verify} DIRECTORY {1|2}" >&2
+  echo "Usage: $0 init DIRECTORY [round-ms] | {start|prepare|handoff} DIRECTORY | {bond|endorse} DIRECTORY {0|1|2|3} | {sign|submit|receipt|verify} DIRECTORY {1|2}" >&2
   exit 2
 fi
 case "$1" in
-  init|receipt|verify) : "${P2PARTY_NATIVE_BIN:?Set P2PARTY_NATIVE_BIN to the built libdemos ledger tools}" ;;
+  init|receipt|verify|prepare|bond|endorse|handoff) : "${P2PARTY_NATIVE_BIN:?Set P2PARTY_NATIVE_BIN to the built libdemos ledger tools}" ;;
   start|sign|submit) ;;
   *) echo "Unknown local payment command" >&2; exit 2 ;;
 esac

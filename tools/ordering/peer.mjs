@@ -10,6 +10,7 @@ import { ledgerConfig } from "../../src/ledger/config.ts";
 import { checkSignature, hasQuorum, memberIndex } from "./committee.mjs";
 import { certifyVertex, Validator, vertexId } from "./dag.mjs";
 import { buildStakeEpoch } from "./stake-epoch.ts";
+import { verifyStakeHandoff } from "./successor-epoch.ts";
 import { MAX_PENDING_TRANSFERS, TransferPool } from "./transfer-pool.mjs";
 import { signTip } from "./fresh-tip.mjs";
 import { createCertifiedTransferReader } from "./certified-transfer.ts";
@@ -25,12 +26,19 @@ const genesis = ledgerConfig({
 });
 if (!/^0x[0-9a-f]{128}$/.test(config.registryId))
   throw Error("Expected pinned stake registry");
-const ledger = await buildStakeEpoch(
-  genesis,
-  bin,
-  config.manifest,
-  config.registryId,
-);
+const ledger = config.handoff
+  ? await verifyStakeHandoff(
+      genesis,
+      bin,
+      config.registryId,
+      JSON.parse(readFileSync(config.handoff, "utf8")),
+    )
+  : await buildStakeEpoch(genesis, bin, config.manifest, config.registryId);
+if (
+  Boolean(config.handoff) !== (config.activeRegistryId !== undefined) ||
+  ledger.registryId !== (config.activeRegistryId ?? config.registryId)
+)
+  throw Error("Successor differs from the configured active registry");
 const committee = ledger.committee;
 const key = createPrivateKey(readFileSync(config.keyFile));
 const index = memberIndex(committee, key);
@@ -222,11 +230,18 @@ async function route(req) {
       ready,
       epochClosed: v.epochClosed,
       closingAnchor: firstClosingAnchor() ?? null,
+      registryId: ledger.registryId,
     };
   const [, action, id, extra] = req.url.split("/");
   if (extra !== undefined || !idPattern.test(id)) throw Error("Unknown path");
   if (action === "mempool") return pendingTransfer(id);
   if (action === "certificate") return v.certificate(id);
+  if (
+    action === "closing-history" &&
+    v.epochClosed &&
+    id === firstClosingAnchor()
+  )
+    return v.orderedWires(id);
   if (action === "execution" && v.anchorIds.includes(id)) return execution(id);
   throw Error("Unknown anchor or request");
 }
