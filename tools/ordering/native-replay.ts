@@ -216,6 +216,13 @@ export function createOrderedLedger(
       allowsPending(wire) && Boolean(await check(wire, false));
     return {
       roots,
+      acceptedWires: () => receipts.map((receipt) => receipt.wire),
+      unspent(id: string) {
+        const unit = units.get(id);
+        return unit && unit.spent === null
+          ? { suite: unit.suite, weight: unit.weight }
+          : null;
+      },
       prove,
       receipt,
       hasReceipt: (id: string) => moves.has(id),

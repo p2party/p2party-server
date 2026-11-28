@@ -18,7 +18,8 @@ import { operatorId } from "../checkpoint-crypto.mjs";
 import { buildStakeEpoch, signStakeBond } from "./stake-epoch.ts";
 import { hasQuorum, hasAnchorSupport } from "./committee.mjs";
 import { certifyVertex, vertexId, anchorAuthor, Validator } from "./dag.mjs";
-import { collectExecution } from "./execution.mjs";
+import { collectExecution, executionSubject } from "./execution.mjs";
+import { verifyStakeHandoff } from "./successor-epoch.ts";
 import { localValidators } from "./test-support.mjs";
 import { createOrderedLedger } from "./native-replay.ts";
 import { verifyWalletUnit, verifyClaim } from "./wallet-proof.ts";
@@ -399,6 +400,234 @@ test("whole-unit bonds select voting power, freeze spending, then allow certifie
       Buffer.from(w.wire.slice(2), "hex").readBigUInt64BE(98),
       BigInt(unit.weight),
     );
+  await t.test(
+    "a certified handoff rotates operators, carries receipts and executes a new payment",
+    async () => {
+      const nextKeys = Array.from({ length: 2 }, () =>
+        generateKeyPairSync("ml-dsa-65"),
+      );
+      const nextTerms = { ...terms, epoch: terms.epoch + 1 };
+      const close = executionSubject(committee, cert.checkpoint);
+      async function nextManifest(
+        context: string = close,
+        rules = nextTerms,
+        funders = [2, 3],
+      ) {
+        const nextBonds = await Promise.all(
+          funders.map((i, k) => {
+            const depositor = owners[i]!;
+            return signStakeBond(
+              network,
+              rules,
+              nextKeys[k]!.publicKey.export({ type: "spki", format: "pem" }),
+              {
+                ...depositor.unit,
+                ...receiveOwner(depositor.key, depositor.reclaim),
+                id: transferIds(bonds[i]!.wire, chainId).outputId,
+              },
+              depositor.key,
+              depositor.reclaim,
+              randomBytes(32),
+              context,
+            );
+          }),
+        );
+        return { ...rules, bonds: nextBonds };
+      }
+      const successorManifest = await nextManifest();
+      const step = {
+        header,
+        ordered,
+        certificate: cert,
+        manifest: successorManifest,
+      };
+      const votes = await Promise.all(
+        high.map((i) =>
+          validators[i].endorseSuccessor(cert, successorManifest),
+        ),
+      );
+      await assert.rejects(
+        validators[2].endorseSuccessor(cert, successorManifest),
+        /durably closed/,
+      );
+      const spentBond = await signStakeBond(
+        network,
+        nextTerms,
+        publicKeys[0]!,
+        liquid.unit,
+        liquid.key,
+        liquid.nonce,
+        randomBytes(32),
+        close,
+      );
+      await assert.rejects(
+        epoch.prepareSuccessor({
+          ...step,
+          manifest: {
+            ...successorManifest,
+            bonds: [spentBond, successorManifest.bonds[1]!],
+          },
+        }),
+        /funding unit/,
+      );
+      const handoff = {
+        version: 1 as const,
+        bootstrapManifest: manifest,
+        steps: [{ ...step, votes }],
+      };
+      const verify = (record: typeof handoff) =>
+        verifyStakeHandoff(config, bin, epoch.registryId, record);
+      const next = await verify(JSON.parse(JSON.stringify(handoff)));
+      assert.equal(next.committee.epoch, nextTerms.epoch);
+      assert.deepEqual(next.committee.weights, [1n, 1n]);
+      assert.notEqual(next.committee.committeeId, committee.committeeId);
+      const initial = await next.snapshot([]);
+      assert.equal(initial.roots.height, "0x8");
+      assert.equal(initial.hasReceipt(transferIds(transfer, chainId).id), true);
+      assert.equal(initial.hasReceipt(transferIds(exit, chainId).id), false);
+      assert.equal(await initial.canAccept(transfer), false);
+      assert.equal(await initial.canAccept(exit), true);
+      assert.equal(next.committee.bondedOutputs.includes(unit.id), false);
+      assert.equal(next.committee.bondedOutputs.length, 2);
+      await assert.rejects(
+        verify({ ...handoff, steps: [{ ...step, votes: votes.slice(0, 1) }] }),
+        /quorum/,
+      );
+      // The prior locked spend never executed, so removing it gives exactly the
+      // same state roots. The old quorum still binds the full ordered history.
+      await assert.rejects(
+        verify({
+          ...handoff,
+          steps: [{ ...step, ordered: [transfer], votes }],
+        }),
+        /signature/,
+      );
+      await assert.rejects(
+        verify({
+          ...handoff,
+          steps: [{ ...step, certificate: earlyCert, votes }],
+        }),
+        /executed/,
+      );
+      await assert.rejects(
+        epoch.prepareSuccessor({
+          ...step,
+          manifest: await nextManifest(hex(randomBytes(64))),
+        }),
+        /authorization/,
+      );
+      await assert.rejects(
+        epoch.prepareSuccessor({
+          ...step,
+          manifest: { ...successorManifest, epoch: nextTerms.epoch + 1 },
+        }),
+        /next stake epoch/,
+      );
+      await assert.rejects(
+        verifyStakeHandoff(config, bin, hex(randomBytes(64)), handoff),
+        /pin/,
+      );
+      const other = await nextManifest();
+      const restarted = new Validator(
+        committee,
+        keys[0]!.privateKey,
+        fixture.paths[0],
+      );
+      try {
+        assert.deepEqual(
+          await restarted.endorseSuccessor(cert, successorManifest),
+          votes[0],
+        );
+        await assert.rejects(
+          restarted.endorseSuccessor(cert, other),
+          /conflicting vote/,
+        );
+      } finally {
+        restarted.close();
+      }
+      await assert.rejects(
+        verify({ ...handoff, steps: [{ ...step, manifest: other, votes }] }),
+        /signature/,
+      );
+      const nextNodes = localValidators(
+        next.committee,
+        nextKeys.map((k) => k.privateKey),
+      );
+      try {
+        const payment = await signTransfer(
+          {
+            chainId,
+            input: unit,
+            recipient: receiveOwner(holder.key, randomBytes(32)),
+            expiryHeight: 0n,
+          },
+          holder.key,
+          holder.reclaim,
+        );
+        const active = { authors: [0, 1], voters: [0, 1] };
+        nextNodes.round(1, {
+          ...active,
+          wires: (i: number) => (i === 0 ? [payment] : []),
+        });
+        for (let round = 2; round <= 4; round++) nextNodes.round(round, active);
+        const anchor = nextNodes.validators[0]!.anchorIds[0]!;
+        const settled = collectExecution(
+          next.committee,
+          await Promise.all(
+            nextNodes.validators.map((v) =>
+              v.attestExecution(anchor, next.replay),
+            ),
+          ),
+        );
+        const final = await next.snapshot(
+          nextNodes.validators[1]!.orderedWires(anchor),
+        );
+        assert.equal(settled.checkpoint.height, "0x9");
+        assert.equal(settled.checkpoint.logRoot, final.roots.logRoot);
+        assert.ok(final.receipt(transferIds(payment, chainId).id));
+        assert.equal(await final.canAccept(exit), false);
+        // A cold peer can reconstruct consecutive handoffs from one independent
+        // bootstrap pin, even after all of the original validator keys rotated.
+        for (let round = 5; round <= 8; round++) nextNodes.round(round, active);
+        const closing = nextNodes.validators[0]!.anchorIds.at(-1)!;
+        const certificate = collectExecution(
+          next.committee,
+          await Promise.all(
+            nextNodes.validators.map((v) =>
+              v.attestExecution(closing, next.replay),
+            ),
+          ),
+        );
+        const thirdManifest = await nextManifest(
+          executionSubject(next.committee, certificate.checkpoint),
+          { ...nextTerms, epoch: nextTerms.epoch + 1 },
+          [1, 4],
+        );
+        const thirdStep = {
+          header: nextNodes.validators[0]!.certificate(closing).proposal.header,
+          ordered: nextNodes.validators[0]!.orderedWires(closing),
+          certificate,
+          manifest: thirdManifest,
+          votes: await Promise.all(
+            nextNodes.validators.map((v) =>
+              v.endorseSuccessor(certificate, thirdManifest),
+            ),
+          ),
+        };
+        const third = await verifyStakeHandoff(config, bin, epoch.registryId, {
+          ...handoff,
+          steps: [...handoff.steps, thirdStep],
+        });
+        const recovered = await third.snapshot([]);
+        assert.equal(third.committee.epoch, 2);
+        assert.equal(recovered.roots.height, "0xb");
+        assert.ok(recovered.receipt(transferIds(payment, chainId).id));
+        assert.equal(await recovered.canAccept(exit), false);
+      } finally {
+        nextNodes.close();
+      }
+    },
+  );
   // The leader in round six has one unit. Two low-weight parents cannot
   // commit it, while a single four-unit supporter supplies > 1/3 of stake.
   for (const supporters of [[2, 3], [1]]) {
