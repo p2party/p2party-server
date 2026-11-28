@@ -107,8 +107,6 @@ const handleRoomWithClient = async (
             throw new RoomRequestRefused("Room member capacity reached");
           if (!wasMember && !membershipBudget.newMembership())
             throw new RoomRequestRefused("Room membership capacity reached");
-          if (!wasMember)
-            await ws.data.fleet?.consumeCreation(tx, "membership");
           await tx.room.update({
             where: { id: room.id },
             data: {
@@ -120,8 +118,8 @@ const handleRoomWithClient = async (
             },
           });
 
-          // Throwing inside this transaction rolls back the membership and any
-          // durable admission charge. A successor waits on the peer row.
+          // Throwing inside this transaction rolls back the membership. A
+          // successor waits on the peer row.
           if (!isCurrent())
             throw new RoomRequestRefused(
               "Room request socket was replaced during membership",
