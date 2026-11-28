@@ -33,10 +33,11 @@ export const admissionLimits = Object.freeze({
   connectionsPerIp: integer("MAX_CONNECTIONS_PER_IP", 32, 10000),
   /**
    * The share of the socket table one aggregate (an IPv4 /24 or an IPv6 /48)
-   * may hold, in percent: 140 sockets at the default table. Any n aggregates
-   * hold at most n times this share, so fewer than 20 can never fill the
-   * table and fewer than 10 hold less than half. One /24 of a carrier's NAT
-   * pool shares it.
+   * may hold in each budget pool (AdmissionPool), in percent: 140 sockets at
+   * the default table, 280 across both pools. Any n aggregates hold at most
+   * 2n times this share, so fewer than 10 can never fill the table and fewer
+   * than 5 hold less than half; within one pool, fewer than 20 and 10. One
+   * /24 of a carrier's NAT pool shares it.
    */
   aggregateSharePercent: integer("MAX_SHARE_PERCENT_PER_AGGREGATE", 5, 100),
   /**
@@ -336,6 +337,78 @@ export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE =
  */
 export const MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE =
   2 * MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE;
+
+/**
+ * A comma-separated list of exact web origins (`https://host[:port]`, or
+ * `http://` for a local one), each as the browser sends it in `Origin`.
+ * Unset or empty is undefined.
+ */
+export const parseOrigins = (
+  name: string,
+  raw: string | undefined,
+): readonly string[] | undefined => {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const origins = raw.split(",").map((entry) => entry.trim());
+  for (const origin of origins) {
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      parsed = undefined;
+    }
+    if (
+      !parsed ||
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.origin !== origin
+    )
+      throw new Error(
+        `${name} must list exact origins such as https://p2party.com, separated by commas`,
+      );
+  }
+  return Object.freeze([...new Set(origins)]);
+};
+
+/**
+ * Which upgrades share a pool of per-source budgets. Browsers send `Origin`
+ * and a web page cannot change it, so a page on another site can never spend
+ * the budgets an upgrade from a SIGNALING_TRUSTED_ORIGINS page draws on. A
+ * native or server-side client sends none, and anyone outside a browser can
+ * send any, so the untrusted pool holds both. Each pool has the configured
+ * per-source limits.
+ */
+export type AdmissionPool = "trusted" | "untrusted";
+
+export const originPolicy = Object.freeze({
+  /** SIGNALING_TRUSTED_ORIGINS: their upgrades draw on the trusted pool. */
+  trusted:
+    parseOrigins(
+      "SIGNALING_TRUSTED_ORIGINS",
+      process.env.SIGNALING_TRUSTED_ORIGINS,
+    ) ?? [],
+  /**
+   * SIGNALING_ALLOWED_ORIGINS: when set, an upgrade whose `Origin` is not
+   * listed is refused with 403. Unset admits every origin, as the hosted
+   * service does so that third-party sites using the SDK keep working.
+   * Upgrades without `Origin` are always admitted.
+   */
+  allowed: parseOrigins(
+    "SIGNALING_ALLOWED_ORIGINS",
+    process.env.SIGNALING_ALLOWED_ORIGINS,
+  ),
+});
+
+/** Whether an upgrade with this `Origin` header (null: none) may be admitted. */
+export const isAllowedOrigin = (
+  origin: string | null,
+  allowed: readonly string[] | undefined = originPolicy.allowed,
+): boolean => origin === null || !allowed || allowed.includes(origin);
+
+/** The budget pool of an upgrade with this `Origin` header. */
+export const admissionPool = (
+  origin: string | null,
+  trusted: readonly string[] = originPolicy.trusted,
+): AdmissionPool =>
+  origin !== null && trusted.includes(origin) ? "trusted" : "untrusted";
 
 /** At least one unit, so a small configured budget stays usable. */
 const share = (budget: number, percent: number): number =>
@@ -646,7 +719,8 @@ export class AdmissionController {
   }
 
   /**
-   * A lease for one upgrade from `ip`, or undefined (see lastRefusal).
+   * A lease for one upgrade from `ip` in `pool`, or undefined (see
+   * lastRefusal).
    *
    * The source's own budgets are checked first: attempts a minute and sockets
    * per address and per aggregate. Only then, when the socket table is full or
@@ -654,9 +728,18 @@ export class AdmissionController {
    * (socketTable.ts); the upgrade is refused for capacity only when none is
    * evictable.
    */
-  reserve(ip: string): AdmissionLease | undefined {
+  reserve(
+    ip: string,
+    pool: AdmissionPool = "untrusted",
+  ): AdmissionLease | undefined {
     const now = this.now();
-    const sources = admissionSources(ip);
+    // Each pool keeps its own source and aggregate entries, so its budgets
+    // are separate; the socket table and the backstops are shared.
+    const unpooled = admissionSources(ip);
+    const sources: AdmissionSources = {
+      key: `${pool}|${unpooled.key}`,
+      aggregate: `${pool}|${unpooled.aggregate}`,
+    };
     // The aggregate pays for every attempt first, refused or not, and an
     // address entry is made only while it has attempts left. An aggregate's
     // entries in the address table were each used by one of its attempts in

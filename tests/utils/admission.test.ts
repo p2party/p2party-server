@@ -194,12 +194,12 @@ describe("bounded signaling admission", () => {
     // 198.51.100.2 is the least recently used idle key and a minute old.
     expect(guard.reserve("192.0.3.4")).toBeDefined();
     expect(table.size).toBe(3);
-    expect(table.has("198.51.100.2")).toBe(false);
-    expect(table.has("192.0.2.1")).toBe(true);
-    expect(table.has("203.0.113.3")).toBe(true);
+    expect(table.has("untrusted|198.51.100.2")).toBe(false);
+    expect(table.has("untrusted|192.0.2.1")).toBe(true);
+    expect(table.has("untrusted|203.0.113.3")).toBe(true);
     // 203.0.113.3 next; then 192.0.2.1 is not a minute old yet.
     expect(guard.reserve("198.51.100.5")).toBeDefined();
-    expect(table.has("203.0.113.3")).toBe(false);
+    expect(table.has("untrusted|203.0.113.3")).toBe(false);
     expect(guard.reserve("203.0.113.6")).toBeUndefined();
 
     // Entries with open sockets are never evicted. With every entry open
@@ -207,9 +207,9 @@ describe("bounded signaling admission", () => {
     // entries with open sockets, which MAX_CONNECTIONS bounds.
     now += 3600000;
     expect(guard.reserve("192.0.4.7")).toBeDefined();
-    expect(table.has("192.0.2.1")).toBe(false);
+    expect(table.has("untrusted|192.0.2.1")).toBe(false);
     for (const address of ["192.0.3.4", "198.51.100.5", "192.0.4.7"])
-      expect(table.has(address)).toBe(true);
+      expect(table.has(`untrusted|${address}`)).toBe(true);
     expect(guard.reserve("203.0.114.8")).toBeDefined();
     expect(table.size).toBe(4);
   });

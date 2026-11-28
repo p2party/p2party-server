@@ -3,7 +3,9 @@ import {
   admission,
   admissionAddress,
   admissionLimits,
+  admissionPool,
   admissionSources,
+  isAllowedOrigin,
   SOCKET_LINGER_MS,
   type AdmissionLease,
 } from "./utils/admission";
@@ -194,7 +196,15 @@ export class P2PartyWS {
           req.headers.get("x-real-ip"),
           process.env.TRUST_LOCAL_PROXY === "true",
         );
-        const lease = address ? admission.reserve(address) : undefined;
+        // Browsers send Origin and a page cannot change it: a disallowed
+        // origin is refused, and only a trusted one draws on the trusted
+        // pool of per-source budgets (admission.ts).
+        const origin = req.headers.get("origin");
+        if (!isAllowedOrigin(origin))
+          return new Response("Origin not allowed", { status: 403 });
+        const lease = address
+          ? admission.reserve(address, admissionPool(origin))
+          : undefined;
         if (!lease)
           // A source past its own budgets is told to slow down; a table
           // with nothing left to evict is overloaded.

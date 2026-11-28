@@ -114,6 +114,26 @@ pg_ctl -D "$PWD/.pg-test" stop
 
 There is no built-in TURN secret and no development authentication bypass.
 
+### Origins
+
+| Variable                    | Default | Meaning                                                                                                                                                 |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SIGNALING_TRUSTED_ORIGINS` | empty   | Comma-separated exact origins (`https://host[:port]`) whose WebSocket upgrades draw on the trusted pool of per-source budgets                           |
+| `SIGNALING_ALLOWED_ORIGINS` | any     | Comma-separated exact origins; when set, an upgrade whose `Origin` is not listed is refused with HTTP 403. An upgrade without `Origin` is always served |
+
+Browsers send `Origin` on every WebSocket upgrade and a page cannot change it,
+so a hostile page can open sockets from its visitors' browsers, but only as
+its own origin. Per-source connection, attempt and creation budgets are
+therefore kept in two pools with the same configured limits: one for upgrades
+whose `Origin` is in `SIGNALING_TRUSTED_ORIGINS`, one for everything else,
+other origins and upgrades without `Origin` alike. Traffic from an untrusted
+origin can never spend the pool a trusted origin's client draws from. Native
+and server-side clients send no `Origin`, and anything outside a browser can
+send any, so the pools stop only browser-borne traffic; the socket table's
+fairness rules stop the rest. Set `SIGNALING_TRUSTED_ORIGINS` to the origin of
+your own web app. The hosted service leaves `SIGNALING_ALLOWED_ORIGINS` unset,
+open to any origin, so third-party sites that use the SDK keep working.
+
 ## Admission and database security
 
 This build speaks signaling protocol 5.
@@ -217,8 +237,10 @@ the worker's resident set, about 30 KiB each (18.6 KiB each at 4,096). With
 sockets is 2,904 MiB, inside 3 GiB of a 4 GB worker.
 
 No small set of sources can hold the table. One aggregate holds at most
-`MAX_SHARE_PERCENT_PER_AGGREGATE` of it, so any n aggregates hold at most 5n%:
-fewer than 20 can never fill it and fewer than 10 hold less than half.
+`MAX_SHARE_PERCENT_PER_AGGREGATE` of it in each of the two origin pools below,
+10% across both, so any n aggregates hold at most 10n%: fewer than 10 can
+never fill it and fewer than 5 hold less than half (within one pool, fewer
+than 20 and fewer than 10).
 Sockets that have not become current (proved their key and committed their
 claim) hold at most `MAX_UNAUTHENTICATED_SHARE_PERCENT`; a newcomer past that
 share evicts the oldest of them.

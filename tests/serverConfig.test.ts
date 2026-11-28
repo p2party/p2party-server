@@ -42,6 +42,8 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     ],
     ["PORT", "3001oops"],
     ["MAX_CONNECTIONS", "unknown"],
+    ["SIGNALING_TRUSTED_ORIGINS", "p2party.com"],
+    ["SIGNALING_ALLOWED_ORIGINS", "https://p2party.com/app"],
   ] as const) {
     const result = check({ ...valid, [name]: value });
     expect(result.exitCode, name).toBe(1);
