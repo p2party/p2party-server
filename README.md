@@ -278,12 +278,29 @@ Every upgrade attempt is charged to its aggregate before its address key, and
 an address entry is created only while the aggregate has attempts left, so
 one aggregate's entries used within the last minute are at most two windows
 of its attempt budget (1,200), however many /64s it holds. The source and
-aggregate accounting tables hold `MAX_TRACKED_ADDRESSES` entries each. When one is full and its least recently used entry without an
-open socket was used within the last minute, a new key is refused instead of
-evicting that entry, so churning through fresh addresses cannot reset another
-address's counts; filling a table takes that many distinct keys inside one
-minute. The identity table evicts its least recently used entry without an
-open socket.
+aggregate accounting tables hold `MAX_TRACKED_ADDRESSES` entries each. An
+entry without an open socket is evicted to make room only once it is a minute
+old, so churning through fresh addresses cannot reset another address's
+counts. A full table is never by itself a reason to refuse a source:
+
+- When the address table cannot take an address, the upgrade is counted on
+  its aggregate alone, under the aggregate's limits, its socket share
+  included, so an untracked address can hold no more than its /24 or /48 may.
+  Keeping the address table full takes at least 84 IPv6 /48s (100,000 /
+  1,200) or 391 IPv4 /24s (100,000 / 256) cycling at their full attempt rate;
+  what it gains them is that new addresses inside an aggregate share its
+  limits instead of having 32 sockets and 60 attempts each.
+- When the aggregate table cannot take an aggregate, the upgrade gets no entry
+  at all and is counted against the process-wide limits alone: the socket
+  table with its eviction order and unauthenticated share, the creation
+  backstops, and every per-identity limit. Getting there takes 100,000
+  distinct /24s or /48s inside one minute, two IPv6 /32s' worth; what it gains
+  is that no per-source socket, attempt or creation budget binds new
+  aggregates, theirs or anyone's, while it lasts.
+
+A new source is therefore served in both states. Tracked sources keep their
+entries and every count in them. The identity table evicts its least recently
+used entry without an open socket.
 
 A source past its own limits gets HTTP 429 with `Retry-After: 60`, as does an
 upgrade whose client address cannot be parsed (for example an IPv6 zone id).

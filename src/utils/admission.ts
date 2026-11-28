@@ -92,8 +92,9 @@ export const admissionLimits = Object.freeze({
    * Entries in each accounting table (source keys, aggregates, identities),
    * about 300 bytes each: 30 MB per table at the default. A full source or
    * aggregate table whose least recently used idle entry was used within
-   * the last minute refuses new keys, so filling it takes this many distinct
-   * keys inside one minute.
+   * the last minute takes no new key, and nothing is evicted; a source it
+   * cannot take is counted on its aggregate, an aggregate on the process
+   * limits, and still served (AdmissionController.reserve).
    */
   trackedAddresses: integer("MAX_TRACKED_ADDRESSES", 100000, 10000000),
   /**
@@ -524,9 +525,11 @@ interface Bucket {
  * A newcomer to a full table takes the place of the least recently used idle
  * bucket (no open socket). With `keepActive`, a bucket used within the last
  * minute still holds counts that matter, so it is kept and the newcomer's key
- * is refused instead (`use` returns undefined): churning through fresh keys
- * then cannot reset another key's budget. Without it, as for identities, the
- * idle bucket is evicted whatever it holds. Each operation is O(1) amortized.
+ * gets no bucket (`use` returns undefined): churning through fresh keys then
+ * cannot reset another key's budget. The caller counts that key at the next
+ * level up instead of refusing it (AdmissionController.reserve). Without
+ * `keepActive`, as for identities, the idle bucket is evicted whatever it
+ * holds. Each operation is O(1) amortized.
  */
 class BucketTable {
   private buckets = new Map<string, Bucket>();
@@ -779,18 +782,26 @@ export class AdmissionController {
     // entries in the address table were each used by one of its attempts in
     // the last minute, so they are at most two windows of its attempt
     // budget, however many address keys it has.
+    //
+    // A full table is never by itself a reason to refuse (nothing is evicted
+    // to make room, so no budget resets). An address the address table
+    // cannot take is counted on its aggregate alone, within the aggregate's
+    // limits, sockets included. An aggregate the aggregate table cannot take
+    // gets no address entry either and is counted against the process-wide
+    // limits alone: the socket table with its eviction order and
+    // unauthenticated share, and the creation backstops.
     const aggregate = this.aggregates.use(sources.aggregate, now);
     if (
-      !aggregate ||
+      aggregate &&
       ++aggregate.count > this.limits.attemptsPerAggregatePerMinute
     )
       return this.refuse("source");
-    const address = this.ips.use(sources.key, now);
+    const address = aggregate && this.ips.use(sources.key, now);
     if (
-      !address ||
-      ++address.count > this.limits.attemptsPerIpPerMinute ||
-      address.active >= this.limits.connectionsPerIp ||
-      aggregate.active >= this.connectionsPerAggregate
+      (address &&
+        (++address.count > this.limits.attemptsPerIpPerMinute ||
+          address.active >= this.limits.connectionsPerIp)) ||
+      (aggregate && aggregate.active >= this.connectionsPerAggregate)
     )
       return this.refuse("source");
     if (
@@ -807,8 +818,8 @@ export class AdmissionController {
     let identityCharge: Charge[] | undefined;
     let current = false;
     const entry = newTableEntry();
-    this.ips.open(sources.key, address);
-    this.aggregates.open(sources.aggregate, aggregate);
+    if (address) this.ips.open(sources.key, address);
+    if (aggregate) this.aggregates.open(sources.aggregate, aggregate);
     this.connections++;
     this.unauthenticated++;
     let released = false;
@@ -818,8 +829,8 @@ export class AdmissionController {
     const releaseSource = () => {
       if (sourceReleased) return;
       sourceReleased = true;
-      this.ips.close(sources.key, address);
-      this.aggregates.close(sources.aggregate, aggregate);
+      if (address) this.ips.close(sources.key, address);
+      if (aggregate) this.aggregates.close(sources.aggregate, aggregate);
     };
     const lease: AdmissionLease = {
       release: () => {
@@ -899,11 +910,13 @@ export class AdmissionController {
       },
       message: () => {
         if (released) return false;
+        // Before proof, the address's bucket, or its aggregate's when the
+        // address is not tracked; neither tracked, the ingress queue bounds it.
         const bucket = key
           ? this.identities.use(identity, this.now())
-          : this.ips.use(sources.key, this.now());
+          : (address ?? aggregate);
         return (
-          !!bucket &&
+          !bucket ||
           ++bucket.messages <= this.limits.messagesPerIdentityPerMinute
         );
       },
@@ -919,21 +932,22 @@ export class AdmissionController {
       departureFrames: (frames) => {
         const now = this.now();
         // Looked up again rather than captured: a bucket evicted while idle
-        // is replaced by a new one under the same key. A full table that
-        // keeps every bucket refuses the announcement.
-        const source = this.ips.use(sources.key, now);
-        const prefix = source && this.aggregates.use(sources.aggregate, now);
+        // is replaced by a new one under the same key. A level the tables
+        // cannot hold is not charged; the per-identity announcement limit
+        // still bounds what one identity causes.
+        const prefix = this.aggregates.use(sources.aggregate, now);
+        const source = prefix && this.ips.use(sources.key, now);
         if (
-          !source ||
-          !prefix ||
-          source.departures + frames >
-            MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE ||
-          prefix.departures + frames >
-            MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE
+          (source &&
+            source.departures + frames >
+              MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE) ||
+          (prefix &&
+            prefix.departures + frames >
+              MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE)
         )
           return false;
-        source.departures += frames;
-        prefix.departures += frames;
+        if (source) source.departures += frames;
+        if (prefix) prefix.departures += frames;
         return true;
       },
       rosterSnapshot: () => {
@@ -988,8 +1002,8 @@ export class AdmissionController {
       newIdentity: () => {
         if (released || !key) return false;
         const now = this.now();
-        const charges = this.charges("identity", now, sources);
-        if (!charges || !takeAll(charges, now)) return false;
+        const charges = this.charges("identity", now, { address, aggregate });
+        if (!takeAll(charges, now)) return false;
         identityCharge = charges;
         return true;
       },
@@ -1000,20 +1014,24 @@ export class AdmissionController {
       canAddMembership: (createdAt) => {
         if (released || !key) return false;
         const now = this.now();
-        const charges = this.charges("membership", now, sources, {
-          identity,
-          createdAt,
-        });
-        return !!charges && holdsAll(charges, now);
+        const charges = this.charges(
+          "membership",
+          now,
+          { address, aggregate },
+          { identity, createdAt },
+        );
+        return holdsAll(charges, now);
       },
       newMembership: (createdAt) => {
         if (released || !key) return false;
         const now = this.now();
-        const charges = this.charges("membership", now, sources, {
-          identity,
-          createdAt,
-        });
-        return !!charges && takeAll(charges, now);
+        const charges = this.charges(
+          "membership",
+          now,
+          { address, aggregate },
+          { identity, createdAt },
+        );
+        return takeAll(charges, now);
       },
     };
     return lease;
@@ -1030,16 +1048,15 @@ export class AdmissionController {
 
   /**
    * The buckets one creation is charged to: the identity's age allowance (a
-   * membership only), the source key, its aggregate, then the process. Only
-   * the backstop without `sources`. Undefined when a full source table
-   * refuses the source's key.
+   * membership only), the source key and its aggregate where the tables
+   * track them, then the process. Only the backstop without `levels`.
    */
   private charges(
     kind: Creation,
     now: number,
-    sources?: AdmissionSources,
+    levels?: { address?: Bucket; aggregate?: Bucket },
     member?: { identity: string; createdAt?: Date },
-  ): Charge[] | undefined {
+  ): Charge[] {
     const charges: Charge[] = [];
     if (member) {
       const ageHours = member.createdAt
@@ -1058,10 +1075,10 @@ export class AdmissionController {
         60_000,
       ]);
     }
-    if (sources) {
-      const source = this.ips.use(sources.key, now);
-      const aggregate = source && this.aggregates.use(sources.aggregate, now);
-      if (!source || !aggregate) return undefined;
+    // The levels the socket's lease holds; one the tables could not take is
+    // not charged (reserve), so the next level up and the backstop bind.
+    if (levels) {
+      const { address: source, aggregate } = levels;
       const [perSource, perAggregate] =
         kind === "identity"
           ? [
@@ -1073,13 +1090,17 @@ export class AdmissionController {
               this.limits.newMembershipsPerAggregatePerMinute,
             ];
       const field = kind === "identity" ? "identities" : "memberships";
-      charges.push(
-        perMinute((source[field] ??= fullBucket(perSource, now)), perSource),
-        perMinute(
-          (aggregate[field] ??= fullBucket(perAggregate, now)),
-          perAggregate,
-        ),
-      );
+      if (source)
+        charges.push(
+          perMinute((source[field] ??= fullBucket(perSource, now)), perSource),
+        );
+      if (aggregate)
+        charges.push(
+          perMinute(
+            (aggregate[field] ??= fullBucket(perAggregate, now)),
+            perAggregate,
+          ),
+        );
     }
     charges.push(this.backstop(kind, now));
     return charges;

@@ -1,0 +1,91 @@
+/**
+ * A full accounting table never locks new sources out. A real worker on a
+ * throwaway database with its tables scaled down by configuration; clients
+ * stand in for sources through X-Real-IP (signalingWorker.ts).
+ */
+import { afterAll, beforeAll, expect, test } from "bun:test";
+
+import { admissionLimits } from "../../src/utils/admission";
+import {
+  describeWithThrowawayPostgres,
+  freshDatabase,
+  type ThrowawayDatabase,
+} from "./throwawayPostgres";
+import {
+  joinRoom,
+  login,
+  roomLocator,
+  startSignalingWorker,
+  upgradeStatus,
+  type SignalingWorker,
+} from "./signalingWorker";
+
+const TRACKED = 200;
+
+let database: ThrowawayDatabase | undefined;
+let worker: SignalingWorker | undefined;
+beforeAll(async () => {
+  database = await freshDatabase();
+  worker = await startSignalingWorker(database.url, {
+    MAX_TRACKED_ADDRESSES: String(TRACKED),
+  });
+});
+afterAll(async () => {
+  await worker?.stop();
+  await database?.drop();
+});
+
+/** Upgrade attempts from `ips`, fifty at a time; their statuses. */
+const flood = async (ips: readonly string[]): Promise<number[]> => {
+  const statuses: number[] = [];
+  for (let i = 0; i < ips.length; i += 50)
+    statuses.push(
+      ...(await Promise.all(
+        ips.slice(i, i + 50).map((ip) => upgradeStatus(worker!, ip)),
+      )),
+    );
+  return statuses;
+};
+
+describeWithThrowawayPostgres("full accounting tables", () => {
+  test("with the address and aggregate tables full, a never-seen source logs in and joins a room, and tracked sources keep their limits", async () => {
+    // A tracked source spends its attempts before the flood.
+    const spent = await flood(
+      Array.from(
+        { length: admissionLimits.attemptsPerIpPerMinute },
+        () => "192.0.2.7",
+      ),
+    );
+    // Each one counted, admitted or refused past its 32 open sockets.
+    expect(spent).toHaveLength(admissionLimits.attemptsPerIpPerMinute);
+    expect(await upgradeStatus(worker!, "192.0.2.7")).toBe(429);
+
+    // Fill the address table: 8 IPv6 /48s, 60 fresh /64s each, every one
+    // within its aggregate's attempt budget.
+    const addresses = await flood(
+      Array.from(
+        { length: 8 * 60 },
+        (_, i) =>
+          `2001:db8:${(i % 8).toString(16)}:${Math.floor(i / 8).toString(16)}::1`,
+      ),
+    );
+    expect(addresses.filter((status) => status === 101).length).toBe(480);
+    // Fill the aggregate table: one attempt from each of 300 /48s.
+    const aggregates = await flood(
+      Array.from({ length: 300 }, (_, i) => `2001:db9:${i.toString(16)}::1`),
+    );
+    expect(aggregates.every((status) => status === 101)).toBe(true);
+
+    // Never seen: its /24 and its address have no entry, and fit none.
+    const fresh = await login(worker!, { ip: "203.0.113.77" });
+    expect((await joinRoom(fresh, roomLocator())).type).toBe("roomId");
+    fresh.close();
+    // Never seen, in a tracked /24: counted on that /24 alone.
+    const neighbour = await login(worker!, { ip: "192.0.2.99" });
+    expect((await joinRoom(neighbour, roomLocator())).type).toBe("roomId");
+    neighbour.close();
+
+    // No entry was evicted, so no budget was reset.
+    expect(await upgradeStatus(worker!, "192.0.2.7")).toBe(429);
+  }, 120_000);
+});
