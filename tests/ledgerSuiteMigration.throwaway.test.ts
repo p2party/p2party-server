@@ -166,7 +166,10 @@ test.skipIf(process.env.P2PARTY_TEST_EXTENDED_LEDGER !== "1")(
       peer = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
-        fetch: ledgerRpc(writer!),
+        fetch: (
+          (handle) => (request: Request) =>
+            handle(request)
+        )(ledgerRpc(writer!)),
       });
       const endpoint = new URL("/rpc", peer.url).href;
       const checkpoint = await verifyPeer(replica!, endpoint);

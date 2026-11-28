@@ -5,7 +5,12 @@ import {
   bytes,
   quantity,
 } from "../src/ledger/config";
-import { ledgerRpc } from "../src/ledger/rpc";
+import {
+  ledgerRpc,
+  RPC_BODIES_PER_SOURCE,
+  RPC_BODY_DEADLINE_MS,
+  RPC_IN_FLIGHT,
+} from "../src/ledger/rpc";
 import type { LedgerStore } from "../src/ledger/store";
 
 const rpc = () =>
@@ -119,25 +124,123 @@ test("RPC bounds transport, batch size and malformed values", async () => {
     ).error.code,
   ).toBe(-32602);
 });
-test("unfinished bodies share the same admission cap as signature verification", async () => {
+test("unfinished bodies hold no dispatch slot, and only their own source's body slots", async () => {
   const handle = rpc();
   const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const reads = Array.from({ length: 8 }, () =>
-    handle(
-      request(
-        new ReadableStream<Uint8Array>({
-          start(c) {
-            controllers.push(c);
-          },
-        }),
-      ),
-    ),
+  const unfinished = () =>
+    request(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          controllers.push(c);
+        },
+      }),
+    );
+  const reads = Array.from({ length: RPC_BODIES_PER_SOURCE }, () =>
+    handle(unfinished(), "slow"),
   );
   try {
-    expect((await handle(request("{}"))).status).toBe(429);
+    // The slow source's next body is refused; everyone else is served.
+    expect((await handle(unfinished(), "slow")).status).toBe(429);
+    const other = await handle(
+      request(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId" })),
+      "other",
+    );
+    expect(other.status).toBe(200);
+    expect((await other.json()).result).toBe("0x4d");
   } finally {
     for (const c of controllers) c.close();
     await Promise.all(reads);
   }
-  expect((await handle(request("{}"))).status).toBe(200);
+  expect((await handle(request("{}"), "slow")).status).toBe(200);
+});
+
+test("a body that does not arrive within the deadline is answered 408 and frees its slot", async () => {
+  const handle = rpc();
+  const started = Date.now();
+  const stalled = await handle(
+    request(new ReadableStream<Uint8Array>({ start() {} })),
+    "slow",
+  );
+  expect(stalled.status).toBe(408);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(
+    RPC_BODY_DEADLINE_MS - 50,
+  );
+  expect(Date.now() - started).toBeLessThan(RPC_BODY_DEADLINE_MS + 1000);
+});
+
+test("dispatch slots are limited per source as well as in total", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  // A store whose reads wait: each request holds its dispatch slot.
+  const handle = ledgerRpc({
+    config: { rpcChainId: 77, corsOrigins: [], chainId: "0x01" },
+    head: async () => {
+      await gate;
+      return { chainId: "0x01", height: "0x3" };
+    },
+  } as unknown as LedgerStore);
+  const head = () =>
+    request(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "demos_getHead" }));
+  // A request admitted to a slot waits at the gate instead of answering.
+  const status = (response: Promise<Response>) =>
+    Promise.race([
+      response.then(({ status }) => status),
+      Bun.sleep(200).then(() => "admitted and waiting"),
+    ]);
+  const held = [handle(head(), "a"), handle(head(), "a")];
+  await Bun.sleep(10);
+  expect(await status(handle(head(), "a"))).toBe(429);
+  for (let i = 0; i < RPC_IN_FLIGHT - 2; i++)
+    held.push(handle(head(), `s${i}`));
+  await Bun.sleep(10);
+  expect(await status(handle(head(), "late"))).toBe(429);
+  release();
+  for (const response of await Promise.all(held))
+    expect(response.status).toBe(200);
+});
+
+test("/rpc/health answers from a cached head without taking a slot", async () => {
+  let reads = 0;
+  let height = 3;
+  const handle = ledgerRpc({
+    config: { rpcChainId: 77, corsOrigins: [], chainId: "0x01" },
+    head: async () => {
+      reads++;
+      return { chainId: "0x01", height: `0x${height.toString(16)}` };
+    },
+    submit: async () => {
+      height++;
+      return "0x" + "ab".repeat(32);
+    },
+  } as unknown as LedgerStore);
+  const health = () =>
+    handle(new Request("http://localhost/rpc/health"), "anyone");
+  const answers = await Promise.all(Array.from({ length: 50 }, health));
+  for (const answer of answers) expect(answer.status).toBe(200);
+  expect(await answers[0]!.json()).toEqual({
+    status: "ok",
+    rpcChainId: "0x4d",
+    chainId: "0x01",
+    height: "0x3",
+  });
+  // Fifty answers, at most two reads (the start and one timer tick).
+  expect(reads).toBeLessThanOrEqual(2);
+  // An accepted transfer refreshes it.
+  // A wire of suite 1's length: 244 + key + signature bytes.
+  const raw = "0x" + "00".repeat(244 + 1952 + 3309);
+  await handle(
+    request(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "demos_sendRawTransfer",
+        params: [raw],
+      }),
+    ),
+    "wallet",
+  );
+  await Bun.sleep(10);
+  expect((await (await health()).json()).height).toBe("0x4");
 });

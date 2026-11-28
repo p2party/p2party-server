@@ -311,6 +311,19 @@ their acceptances reach the requester as `peers` deltas. The SDK applies a
 snapshot only when one arrives for its current request, so its known
 membership stays as it was until a later request.
 
+### Ledger RPC limits
+
+When the ledger is enabled, `POST /rpc` reads each request body whole, at most
+68 KiB within 2 seconds (`RPC_BODY_DEADLINE_MS`, 68 KiB at 272 kbit/s),
+before the request may take a dispatch slot; a body that does not arrive in
+time is answered 408. At most 4 bodies per source and 64 in all are read at
+once, and at most 2 requests per source and 8 in all are dispatched at once;
+past either, HTTP 429 with `Retry-After: 1`. The source is the admission
+address key above. `GET /rpc/health` answers from the head read every second
+and after each accepted transfer, never takes a slot, and answers 503 once its
+last good read is more than 10 seconds old. The constants are in
+[`src/ledger/rpc.ts`](src/ledger/rpc.ts).
+
 `TRUST_LOCAL_PROXY=true` accepts Caddy's overwritten `X-Real-IP` only when the
 TCP peer is loopback. It is enabled by the reference deployment and disabled
 by default. Do not enable it behind an untrusted local proxy. With a different

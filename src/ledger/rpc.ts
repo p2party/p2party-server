@@ -11,19 +11,42 @@ import { ethRead } from "./ethReads";
 
 const responseHeaders = { "cache-control": "no-store" };
 const maxBody = 68 * 1024;
+/**
+ * A request body must arrive whole within this: 68 KiB at 34 KiB/s, about
+ * 272 kbit/s, slower than any link a wallet would use. The body is read
+ * before the request takes a dispatch slot, so a slow body holds only a body
+ * slot, and only this long.
+ */
+export const RPC_BODY_DEADLINE_MS = 2000;
+/**
+ * Bodies being read at once, per source and in total. A body is at most 68
+ * KiB, so reads hold at most 272 KiB per source and 4.25 MiB in all.
+ */
+export const RPC_BODIES_PER_SOURCE = 4;
+export const RPC_BODIES = 64;
+/**
+ * Requests dispatched at once (database reads, the native verifier), per
+ * source and in total: one source can never hold more than a quarter of them.
+ */
+export const RPC_IN_FLIGHT_PER_SOURCE = 2;
+export const RPC_IN_FLIGHT = 8;
+/** `/rpc/health` answers from a head read this often and after every accepted transfer. */
+export const RPC_HEAD_REFRESH_MS = 1000;
+/** A cached head older than this (its refresh keeps failing) answers 503. */
+export const RPC_HEAD_MAX_AGE_MS = 10_000;
 const json = (v: unknown) => Response.json(v, { headers: responseHeaders });
 async function readBody(request: Request) {
   if (Number(request.headers.get("content-length")) > maxBody)
     throw new RangeError();
   if (!request.body) throw new SyntaxError();
   const reader = request.body.getReader();
-  const buffer = Buffer.allocUnsafe(maxBody);
+  const parts: Uint8Array[] = [];
   let length = 0,
     expired = false;
   const deadline = setTimeout(() => {
     expired = true;
     void reader.cancel().catch(() => {});
-  }, 5000);
+  }, RPC_BODY_DEADLINE_MS);
   try {
     while (true) {
       const part = await reader.read();
@@ -34,16 +57,40 @@ async function readBody(request: Request) {
         void reader.cancel().catch(() => {});
         throw new RangeError();
       }
-      buffer.set(part.value, length - part.value.length);
+      parts.push(part.value);
     }
     return JSON.parse(
       new TextDecoder("utf-8", { fatal: true }).decode(
-        buffer.subarray(0, length),
+        Buffer.concat(parts, length),
       ),
     );
   } finally {
     clearTimeout(deadline);
     reader.releaseLock();
+  }
+}
+
+/** Counts held per source and in total; at most one entry per holder. */
+class Slots {
+  private total = 0;
+  private bySource = new Map<string, number>();
+  constructor(
+    private readonly perSource: number,
+    private readonly limit: number,
+  ) {}
+  /** Take one for `source`; false, taking nothing, when either limit is reached. */
+  take(source: string): boolean {
+    const held = this.bySource.get(source) ?? 0;
+    if (this.total >= this.limit || held >= this.perSource) return false;
+    this.total++;
+    this.bySource.set(source, held + 1);
+    return true;
+  }
+  give(source: string): void {
+    this.total--;
+    const held = (this.bySource.get(source) ?? 1) - 1;
+    if (held > 0) this.bySource.set(source, held);
+    else this.bySource.delete(source);
   }
 }
 
@@ -53,7 +100,12 @@ function argumentsOf(params: unknown, min: number, max = min): unknown[] {
     throw invalidParams();
   return p;
 }
-async function call(store: LedgerStore, method: string, params: unknown) {
+async function call(
+  store: LedgerStore,
+  method: string,
+  params: unknown,
+  accepted: () => void,
+) {
   switch (method) {
     case "demos_getGenesisHash":
       argumentsOf(params, 0);
@@ -97,7 +149,9 @@ async function call(store: LedgerStore, method: string, params: unknown) {
       const [raw] = argumentsOf(params, 1);
       if (typeof raw !== "string" || !hasTransferHexLength(raw.length))
         throw invalidParams();
-      return store.submit(bytes(raw, (raw.length - 2) / 2));
+      const id = await store.submit(bytes(raw, (raw.length - 2) / 2));
+      accepted();
+      return id;
     }
     default:
       throw new RpcError(-32601, "Method not found");
@@ -108,7 +162,12 @@ const failure = (id: unknown, code: number, message: string) => ({
   id,
   error: { code, message },
 });
-async function reply(store: LedgerStore, req: unknown, readOnly: boolean) {
+async function reply(
+  store: LedgerStore,
+  req: unknown,
+  readOnly: boolean,
+  accepted: () => void,
+) {
   if (req === null || typeof req !== "object" || Array.isArray(req))
     return failure(null, -32600, "Invalid request");
   const { jsonrpc, id, method, params } = req as Record<string, unknown>;
@@ -125,7 +184,7 @@ async function reply(store: LedgerStore, req: unknown, readOnly: boolean) {
   try {
     if (readOnly && method === "demos_sendRawTransfer")
       throw new RpcError(-32601, "Read-only replica");
-    const result = await call(store, method, params);
+    const result = await call(store, method, params, accepted);
     return id === undefined ? undefined : { jsonrpc: "2.0", id, result };
   } catch (e) {
     if (id === undefined) return;
@@ -134,32 +193,63 @@ async function reply(store: LedgerStore, req: unknown, readOnly: boolean) {
       : failure(id, -32603, "Internal error");
   }
 }
+/**
+ * The RPC handler. `source` is the requester's admission key (its IPv4
+ * address or IPv6 /64, wsServer.ts), so one source's slow or busy requests
+ * cannot take the slots every other source needs.
+ */
 export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
-  let inFlight = 0;
-  const dispatch = async (request: Request): Promise<Response> => {
+  const bodies = new Slots(RPC_BODIES_PER_SOURCE, RPC_BODIES);
+  const inFlight = new Slots(RPC_IN_FLIGHT_PER_SOURCE, RPC_IN_FLIGHT);
+  const busyResponse = () =>
+    Response.json(failure(null, busy().code, "Validator busy; retry"), {
+      status: 429,
+      headers: { ...responseHeaders, "retry-after": "1" },
+    });
+
+  // The head /rpc/health reports, read on a timer and after each accepted
+  // transfer: health never waits for a slot and never queries per request.
+  let head: { value: Awaited<ReturnType<LedgerStore["head"]>>; at: number } = {
+    value: undefined as never,
+    at: -Infinity,
+  };
+  let refreshing: Promise<void> | undefined;
+  const refreshHead = (): Promise<void> =>
+    (refreshing ??= (async () => {
+      try {
+        head = { value: await store.head(), at: Date.now() };
+      } catch {
+        // The cached head ages out instead (RPC_HEAD_MAX_AGE_MS).
+      } finally {
+        refreshing = undefined;
+      }
+    })());
+  void refreshHead();
+  setInterval(() => void refreshHead(), RPC_HEAD_REFRESH_MS).unref();
+  const accepted = () => void refreshHead();
+
+  const dispatch = async (
+    request: Request,
+    source: string,
+  ): Promise<Response> => {
     if (new URL(request.url).pathname === "/rpc/health") {
       if (request.method !== "GET")
         return new Response(null, {
           status: 405,
           headers: { ...responseHeaders, Allow: "GET" },
         });
-      if (inFlight >= 8)
-        return new Response(null, { status: 429, headers: responseHeaders });
-      inFlight++;
-      try {
-        return json({
-          status: "ok",
-          rpcChainId: hexQuantity(store.config.rpcChainId),
-          ...(await store.head()),
-        });
-      } catch {
+      // Before the first read completes, wait for that one read.
+      if (head.at === -Infinity) await refreshHead();
+      if (Date.now() - head.at > RPC_HEAD_MAX_AGE_MS)
         return Response.json(
           { status: "unavailable" },
           { status: 503, headers: responseHeaders },
         );
-      } finally {
-        inFlight--;
-      }
+      return json({
+        status: "ok",
+        rpcChainId: hexQuantity(store.config.rpcChainId),
+        ...head.value,
+      });
     }
     if (request.method === "OPTIONS") {
       const method = request.headers.get("access-control-request-method");
@@ -197,44 +287,44 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         .toLowerCase() !== "application/json"
     )
       return new Response(null, { status: 415, headers: responseHeaders });
-    if (inFlight >= 8)
-      return Response.json(
-        failure(null, busy().code, "Validator busy; retry"),
-        { status: 429, headers: { ...responseHeaders, "retry-after": "1" } },
-      );
-    inFlight++;
+    // The body is read whole, within RPC_BODY_DEADLINE_MS, before the
+    // request may take a dispatch slot.
+    if (!bodies.take(source)) return busyResponse();
+    let input: unknown;
     try {
-      let input: unknown;
-      try {
-        input = await readBody(request);
-      } catch (e) {
-        if (e instanceof RangeError)
-          return new Response(null, { status: 413, headers: responseHeaders });
-        if (e instanceof RpcError)
-          return new Response(null, { status: 408, headers: responseHeaders });
-        return json(failure(null, -32700, "Parse error"));
-      }
+      input = await readBody(request);
+    } catch (e) {
+      if (e instanceof RangeError)
+        return new Response(null, { status: 413, headers: responseHeaders });
+      if (e instanceof RpcError)
+        return new Response(null, { status: 408, headers: responseHeaders });
+      return json(failure(null, -32700, "Parse error"));
+    } finally {
+      bodies.give(source);
+    }
+    if (!inFlight.take(source)) return busyResponse();
+    try {
       if (Array.isArray(input)) {
         if (!input.length || input.length > 8)
           return json(failure(null, -32600, "Invalid request"));
         const results = [];
         for (const item of input) {
-          const r = await reply(store, item, readOnly);
+          const r = await reply(store, item, readOnly, accepted);
           if (r !== undefined) results.push(r);
         }
         return results.length
           ? json(results)
           : new Response(null, { status: 204, headers: responseHeaders });
       }
-      const result = await reply(store, input, readOnly);
+      const result = await reply(store, input, readOnly, accepted);
       return result === undefined
         ? new Response(null, { status: 204, headers: responseHeaders })
         : json(result);
     } finally {
-      inFlight--;
+      inFlight.give(source);
     }
   };
-  return async (request: Request): Promise<Response> => {
+  return async (request: Request, source = ""): Promise<Response> => {
     const origin = request.headers.get("origin");
     const wildcard = store.config.corsOrigins.includes("*");
     if (
@@ -247,7 +337,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         status: 403,
         headers: { ...responseHeaders, Vary: "Origin" },
       });
-    const response = await dispatch(request);
+    const response = await dispatch(request, source);
     if (wildcard) response.headers.set("access-control-allow-origin", "*");
     else {
       response.headers.append("vary", "Origin");

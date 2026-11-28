@@ -76,7 +76,10 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
         const listener = Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
-          fetch: ledgerRpc(store),
+          fetch: (
+            (handle) => (request: Request) =>
+              handle(request)
+          )(ledgerRpc(store)),
         });
         listeners.push(listener);
         return { store, rpc: new URL("/rpc", listener.url).href };

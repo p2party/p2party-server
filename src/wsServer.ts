@@ -3,6 +3,7 @@ import {
   admission,
   admissionAddress,
   admissionLimits,
+  admissionSources,
   SOCKET_LINGER_MS,
   type AdmissionLease,
 } from "./utils/admission";
@@ -66,7 +67,7 @@ export class P2PartyWS {
     port: number,
     events: P2PartyWSEvents,
     signalingHost = requireSignalingHost(process.env.SIGNALING_HOST),
-    ledgerHandler?: (request: Request) => Promise<Response>,
+    ledgerHandler?: (request: Request, source: string) => Promise<Response>,
   ) {
     this.server = Bun.serve({
       ...(ledgerHandler && { maxRequestBodySize: 68 * 1024 }),
@@ -150,9 +151,18 @@ export class P2PartyWS {
         const url = new URL(req.url);
 
         if (url.pathname === "/rpc" || url.pathname === "/rpc/health") {
-          return ledgerHandler
-            ? ledgerHandler(req)
-            : new Response(null, { status: 404 });
+          if (!ledgerHandler) return new Response(null, { status: 404 });
+          // The RPC's per-source slots use the admission key: the IPv4
+          // address or IPv6 /64 the trusted local proxy reports.
+          const address = admissionAddress(
+            server.requestIP(req)?.address,
+            req.headers.get("x-real-ip"),
+            process.env.TRUST_LOCAL_PROXY === "true",
+          );
+          return ledgerHandler(
+            req,
+            address ? admissionSources(address).key : "unparseable",
+          );
         }
         if (req.headers.get("upgrade") !== "websocket") {
           // Everything else here needs an authenticated socket, which means a
@@ -229,5 +239,10 @@ export class P2PartyWS {
     ) {
       return handleMessage(ws, message, events, signalingHost);
     }
+  }
+
+  /** Stop listening and close every connection. */
+  stop(): void {
+    void this.server.stop(true);
   }
 }
