@@ -202,9 +202,10 @@ can join across workers.
 The address key is the IPv4 address, or the /64 prefix of an IPv6 address; an
 IPv4-mapped IPv6 address counts as its IPv4 address. Its aggregate is the IPv4
 /24 or the IPv6 /48 that holds it, and its coarse prefix the IPv4 /16 or the
-IPv6 /32, one organisation's allocation. Every request is charged at all three
-levels, coarsest first, in its origin pool. The limits per level, at the
-defaults (sockets are per pool):
+IPv6 /32, one organisation's allocation. Every request is checked at all
+three levels in its origin pool and charged at all of them or at none: a
+refused request charges nothing. The limits per level, at the defaults
+(sockets are per pool):
 
 | Resource                     | Address key | Aggregate | Coarse prefix | Process                                                                               |
 | ---------------------------- | ----------: | --------: | ------------: | ------------------------------------------------------------------------------------- |
@@ -299,12 +300,16 @@ without a close frame, which frees its bytes at once. So at most
 (`MAX_CONNECTIONS` + that share) sockets may hold bytes: 2,872 MiB of unsent
 bytes at the defaults, 2,962 MiB with each socket's 32 KiB of idle memory.
 
-Every upgrade attempt is charged to its coarse prefix, then its aggregate,
-then its address key, and an entry is created at a level only while the
-coarser level has attempts left. One coarse prefix's aggregate entries used
-within the last minute are therefore at most two windows of its attempt
-budget (6,000), and one aggregate's address entries at most 1,200, however
-many /48s or /64s they hold. The address and aggregate tables hold
+An upgrade attempt is checked against the limits of every level that has an
+entry, finest first (a level without one has used nothing), then the socket
+table; only when all of them admit it are the missing entries created and the
+attempt counted at every level. A refused attempt changes no count and
+creates no entry. Entries are therefore created only by admitted attempts: in
+one window an aggregate gains at most 600 address entries and a coarse prefix
+at most 3,000 aggregate entries, so the entries one coarse prefix keeps fresh
+(used within the last minute, two windows) are at most 6,000 aggregates, and
+one aggregate's at most 1,200 addresses, however many /48s or /64s they hold.
+The address and aggregate tables hold
 `MAX_TRACKED_ADDRESSES` entries each, the coarse table
 `MAX_TRACKED_COARSE_PREFIXES` (more than the 131,072 IPv4 /16 keys of both
 pools, so IPv4 alone can never fill it; about 300 bytes an entry, 45 MB at the

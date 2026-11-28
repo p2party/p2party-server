@@ -589,6 +589,10 @@ const roll = (bucket: Bucket, now: number): Bucket => {
   return bucket;
 };
 
+/** Attempts counted in a bucket's current window, read without changing it. */
+const attemptsIn = (bucket: Bucket | undefined, now: number): number =>
+  bucket && now - bucket.start < 60000 ? bucket.count : 0;
+
 interface Bucket {
   start: number;
   /** Last use, for eviction from a full table. */
@@ -644,6 +648,28 @@ class BucketTable {
 
   has(key: string): boolean {
     return this.buckets.has(key);
+  }
+
+  /** The key's bucket, or undefined; reads only: creates, rolls and marks nothing. */
+  peek(key: string): Bucket | undefined {
+    return this.buckets.get(key);
+  }
+
+  /**
+   * Whether `use` of a key the table does not hold would make it a bucket
+   * now; reads only. It walks the idle buckets as `use` would evict them, so
+   * the two always agree.
+   */
+  canTake(now: number): boolean {
+    let evictions = this.buckets.size - this.capacity + 1;
+    if (evictions <= 0 || !this.keepActive) return true;
+    for (const bucket of this.idle.values()) {
+      if (now - bucket.used < BUCKET_REST_MS) return false;
+      if (--evictions === 0) return true;
+    }
+    // The rest have open sockets: the table grows past its capacity by those
+    // alone, which MAX_CONNECTIONS bounds.
+    return true;
   }
 
   /**
@@ -876,37 +902,64 @@ export class AdmissionController {
       aggregate: `${pool}|${unpooled.aggregate}`,
       coarse: `${pool}|${unpooled.coarse}`,
     };
-    // Every decision charges a bucket that has a limit: coarse prefix first,
-    // then aggregate, then address, each paying for every attempt, refused or
-    // not. An entry is made at a level only while the coarser level has
-    // attempts left, so one coarse prefix's aggregate entries, and one
-    // aggregate's address entries, used within the last minute are at most
-    // two windows of the coarser level's attempt budget.
+    // The decision, all or none. Every decision charges a bucket that has a
+    // limit, and an attempt charges every level or none:
     //
-    // A full table is never by itself a reason to refuse, and nothing is
-    // evicted to make room (no budget resets). A level the tables cannot hold
-    // is replaced by the next coarser one, never by nothing: an untracked
-    // address is counted on its aggregate, an untracked aggregate on its
-    // coarse prefix, and an untracked coarse prefix on the pool's overflow
-    // bucket, which has a coarse prefix's limits.
-    const coarseEntry = this.coarse.use(sources.coarse, now);
-    const coarse = coarseEntry ?? roll(this.overflow[pool], now);
-    if (++coarse.count > this.limits.attemptsPerCoarsePrefixPerMinute)
-      return this.refuse("source");
-    const aggregate =
-      coarseEntry && this.aggregates.use(sources.aggregate, now);
+    // 1. Find each level: the address key, the aggregate, the coarse prefix.
+    //    A level the tables do not hold and cannot take is replaced by the
+    //    next coarser one, the coarse prefix by the pool's overflow bucket
+    //    (a coarse prefix's limits); a full table is never by itself a reason
+    //    to refuse, and nothing is evicted from it to make room.
+    // 2. Check every level's attempt and socket limits, finest first; a level
+    //    with no entry yet counts as nothing used. A refusal charges nothing
+    //    and creates no entry, so a source past its own limit spends no
+    //    coarser level's budget.
+    // 3. Make room in the socket table, evicting as before; a refusal for
+    //    capacity charges the source nothing either.
+    // 4. Only then create the missing entries and count the attempt at every
+    //    level.
+    //
+    // Entries are created only for admitted attempts, and an admitted attempt
+    // is counted at every coarser level, so in one window an aggregate gains
+    // at most its admitted attempts (600) in fresh address entries, and a
+    // coarse prefix or the overflow bucket at most theirs (3000) in fresh
+    // aggregate entries. An entry is kept from eviction for a minute after
+    // its last use, so the entries one coarse prefix keeps fresh span at most
+    // two windows: 6000 aggregates, or 6000 addresses (1200 an aggregate).
+    const coarseHeld = this.coarse.peek(sources.coarse);
+    const coarseNew = !coarseHeld && this.coarse.canTake(now);
+    const overflow = coarseHeld || coarseNew ? undefined : this.overflow[pool];
+    const aggregateHeld = this.aggregates.peek(sources.aggregate);
+    const aggregateNew = !aggregateHeld && this.aggregates.canTake(now);
+    const addressHeld = this.ips.peek(sources.key);
+    const addressNew = !addressHeld && this.ips.canTake(now);
+    const refusedAt = (
+      tracked: boolean,
+      bucket: Bucket | undefined,
+      attempts: number,
+      sockets: number,
+    ) =>
+      tracked &&
+      (attemptsIn(bucket, now) >= attempts || (bucket?.active ?? 0) >= sockets);
     if (
-      aggregate &&
-      ++aggregate.count > this.limits.attemptsPerAggregatePerMinute
-    )
-      return this.refuse("source");
-    const address = aggregate && this.ips.use(sources.key, now);
-    if (
-      (address &&
-        (++address.count > this.limits.attemptsPerIpPerMinute ||
-          address.active >= this.limits.connectionsPerIp)) ||
-      (aggregate && aggregate.active >= this.connectionsPerAggregate) ||
-      coarse.active >= this.connectionsPerCoarsePrefix
+      refusedAt(
+        !!addressHeld || addressNew,
+        addressHeld,
+        this.limits.attemptsPerIpPerMinute,
+        this.limits.connectionsPerIp,
+      ) ||
+      refusedAt(
+        !!aggregateHeld || aggregateNew,
+        aggregateHeld,
+        this.limits.attemptsPerAggregatePerMinute,
+        this.connectionsPerAggregate,
+      ) ||
+      refusedAt(
+        true,
+        coarseHeld ?? overflow,
+        this.limits.attemptsPerCoarsePrefixPerMinute,
+        this.connectionsPerCoarsePrefix,
+      )
     )
       return this.refuse("source");
     if (
@@ -916,6 +969,24 @@ export class AdmissionController {
       return this.refuse("capacity");
     while (this.connections >= this.limits.connections)
       if (!this.table.evictLeastValuable()) return this.refuse("capacity");
+    // `canTake` walks the table as `use` does, so each level found above gets
+    // its bucket here. Should an eviction just now have changed that, the
+    // level is left out and the attempt is still counted at the coarser
+    // ones, last on the overflow bucket.
+    const coarseEntry =
+      coarseHeld || coarseNew
+        ? this.coarse.use(sources.coarse, now)
+        : undefined;
+    const coarse = coarseEntry ?? roll(overflow ?? this.overflow[pool], now);
+    const aggregate =
+      aggregateHeld || aggregateNew
+        ? this.aggregates.use(sources.aggregate, now)
+        : undefined;
+    const address =
+      addressHeld || addressNew ? this.ips.use(sources.key, now) : undefined;
+    coarse.count++;
+    if (aggregate) aggregate.count++;
+    if (address) address.count++;
     // A public key is public: unproved sockets must never reserve its identity
     // quota, otherwise anyone could lock a known user's key out of the service.
     let identity = "";

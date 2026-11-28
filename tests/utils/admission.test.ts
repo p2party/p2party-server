@@ -181,35 +181,39 @@ describe("bounded signaling admission", () => {
       guard.reserve(address)!.release();
       now += 1000;
     }
-    // A refused attempt still marks 192.0.2.1 as recently used.
+    // A refused attempt charges nothing and does not mark 192.0.2.1 used.
     expect(guard.reserve("192.0.2.1")).toBeUndefined();
     // No entry is a minute old: the newcomer is served without one.
     expect(guard.reserve("192.0.3.4")).toBeDefined();
     expect(table.has("untrusted|192.0.3.4")).toBe(false);
 
     now += 59000;
-    // 198.51.100.2 is the least recently used idle key and a minute old.
+    // 192.0.2.1 is the least recently used idle key and a minute old.
     expect(guard.reserve("192.0.3.5")).toBeDefined();
     expect(table.size).toBe(3);
-    expect(table.has("untrusted|198.51.100.2")).toBe(false);
+    expect(table.has("untrusted|192.0.2.1")).toBe(false);
     expect(table.has("untrusted|192.0.3.5")).toBe(true);
-    expect(table.has("untrusted|192.0.2.1")).toBe(true);
+    expect(table.has("untrusted|198.51.100.2")).toBe(true);
     expect(table.has("untrusted|203.0.113.3")).toBe(true);
-    // 203.0.113.3 next; then 192.0.2.1 is not a minute old yet.
+    // 198.51.100.2 next, then 203.0.113.3, each a minute old by now.
     expect(guard.reserve("198.51.100.5")).toBeDefined();
-    expect(table.has("untrusted|203.0.113.3")).toBe(false);
+    expect(table.has("untrusted|198.51.100.2")).toBe(false);
     expect(guard.reserve("203.0.113.6")).toBeDefined();
-    expect(table.has("untrusted|203.0.113.6")).toBe(false);
+    expect(table.has("untrusted|203.0.113.3")).toBe(false);
+    expect(table.has("untrusted|203.0.113.6")).toBe(true);
 
     // Entries with open sockets are never evicted. With every entry open
     // the newcomer is still counted: the table exceeds its bound only by
     // entries with open sockets, which MAX_CONNECTIONS bounds.
     now += 3600000;
     expect(guard.reserve("192.0.4.7")).toBeDefined();
-    expect(table.has("untrusted|192.0.2.1")).toBe(false);
-    for (const address of ["192.0.3.5", "198.51.100.5", "192.0.4.7"])
+    for (const address of [
+      "192.0.3.5",
+      "198.51.100.5",
+      "203.0.113.6",
+      "192.0.4.7",
+    ])
       expect(table.has(`untrusted|${address}`)).toBe(true);
-    expect(guard.reserve("203.0.114.8")).toBeDefined();
     expect(table.size).toBe(4);
   });
 

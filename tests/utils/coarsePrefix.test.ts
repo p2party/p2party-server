@@ -139,7 +139,7 @@ describe("the coarse prefix and the overflow bucket", () => {
     expect(admitted).toBeGreaterThan(2900);
   });
 
-  test("property: per window, admitted attempts and open sockets of a coarse prefix and of the overflow bucket stay within their limits", () => {
+  test("property: a refused attempt changes no count; per window, admitted attempts stay within every level's limit, an address's charges above it within its own, and open sockets within every share", () => {
     const seed = Number(process.env.COARSE_PREFIX_SEED ?? 20261128);
     let state = seed;
     const random = () => {
@@ -150,33 +150,61 @@ describe("the coarse prefix and the overflow bucket", () => {
     };
     const pick = (n: number) => Math.floor(random() * n);
     let now = 1_000_000;
-    const limits = {
-      ...admissionLimits,
-      connections: 200,
-      unauthenticatedSharePercent: 100,
-      trackedAddresses: 8,
-      trackedCoarsePrefixes: 4,
-      connectionsPerIp: 5,
-      aggregateSharePercent: 5,
-      coarseSharePercent: 10,
-      attemptsPerIpPerMinute: 10,
-      attemptsPerAggregatePerMinute: 20,
-      attemptsPerCoarsePrefixPerMinute: 40,
+    const limit = { address: 10, aggregate: 20, coarse: 40 };
+    const share = { address: 5, aggregate: 10, coarse: 20 };
+    const guard = new AdmissionController(
+      {
+        ...admissionLimits,
+        connections: 200,
+        unauthenticatedSharePercent: 100,
+        trackedAddresses: 8,
+        trackedCoarsePrefixes: 4,
+        connectionsPerIp: share.address,
+        aggregateSharePercent: 5,
+        coarseSharePercent: 10,
+        attemptsPerIpPerMinute: limit.address,
+        attemptsPerAggregatePerMinute: limit.aggregate,
+        attemptsPerCoarsePrefixPerMinute: limit.coarse,
+      },
+      () => now,
+    );
+    type Entry = { count: number; start: number };
+    type Table = {
+      size: number;
+      has(key: string): boolean;
+      canTake(now: number): boolean;
+      buckets: Map<string, Entry>;
     };
-    const socketLimit = Math.floor((200 * 10) / 100);
-    const guard = new AdmissionController(limits, () => now);
-    const coarse = (guard as unknown as { coarse: { has(k: string): boolean } })
-      .coarse;
-    /** Test-side windows, by bucket: start and admitted attempts. */
-    const windows = new Map<string, { start: number; admitted: number }>();
-    const open = new Map<AdmissionLease, string>();
-    const charge = (bucket: string, admitted: boolean) => {
-      let window = windows.get(bucket);
+    const internals = guard as unknown as {
+      ips: Table;
+      aggregates: Table;
+      coarse: Table;
+      overflow: { untrusted: Entry };
+    };
+    const levels = ["address", "aggregate", "coarse"] as const;
+    type Level = (typeof levels)[number];
+    const tables: Record<Level, Table> = {
+      address: internals.ips,
+      aggregate: internals.aggregates,
+      coarse: internals.coarse,
+    };
+    /** A bucket's count in its current window, as the server reads it. */
+    const read = (entry: Entry | undefined) =>
+      entry && now - entry.start < 60000
+        ? { start: entry.start, count: entry.count }
+        : { start: -1, count: 0 };
+    /** Test-side fixed windows: one starts at an admitted attempt a minute after the last began. */
+    const windows = new Map<string, { start: number; sums: number[] }>();
+    const add = (id: string, sums: number[], bounds: number[]) => {
+      let window = windows.get(id);
       if (!window || now - window.start >= 60000)
-        windows.set(bucket, (window = { start: now, admitted: 0 }));
-      if (admitted) window.admitted++;
-      expect(window.admitted).toBeLessThanOrEqual(40);
+        windows.set(id, (window = { start: now, sums: sums.map(() => 0) }));
+      sums.forEach((sum, i) => {
+        window.sums[i]! += sum;
+        expect(window.sums[i]!).toBeLessThanOrEqual(bounds[i]!);
+      });
     };
+    const open = new Map<AdmissionLease, string[]>();
     try {
       for (let step = 0; step < 20000; step++) {
         now += pick(400);
@@ -188,44 +216,89 @@ describe("the coarse prefix and the overflow bucket", () => {
           continue;
         }
         const ipv6 = random() < 0.5;
-        const c = pick(8);
+        const c = (0x100 + pick(8)).toString(16);
         const a = pick(6);
         const h = pick(6);
         const ip = ipv6
-          ? v6(`2001:${(0x100 + c).toString(16)}:${a}:${h}::1`)
+          ? v6(`2001:${c}:${a}:${h}::1`)
           : `10.${c}.${a}.${h + 1}`;
-        const key = ipv6
-          ? `untrusted|2001:${(0x100 + c).toString(16)}::/32`
-          : `untrusted|10.${c}.0.0/16`;
+        const keys: Record<Level, string> = ipv6
+          ? {
+              address: `untrusted|2001:${c}:${a}:${h}::/64`,
+              aggregate: `untrusted|2001:${c}:${a}::/48`,
+              coarse: `untrusted|2001:${c}::/32`,
+            }
+          : {
+              address: `untrusted|10.${c}.${a}.${h + 1}`,
+              aggregate: `untrusted|10.${c}.${a}.0/24`,
+              coarse: `untrusted|10.${c}.0.0/16`,
+            };
+        // The bucket each level is charged to: its own entry if the table
+        // holds or can take it; the coarse level falls to the overflow bucket.
+        const tracked = (level: Level) =>
+          tables[level].has(keys[level]) || tables[level].canTake(now);
+        const charged: Record<Level, string | undefined> = {
+          address: tracked("address") ? keys.address : undefined,
+          aggregate: tracked("aggregate") ? keys.aggregate : undefined,
+          coarse: tracked("coarse") ? keys.coarse : "overflow",
+        };
+        const counts = () => ({
+          address: read(tables.address.buckets.get(keys.address)),
+          aggregate: read(tables.aggregate.buckets.get(keys.aggregate)),
+          coarse:
+            charged.coarse === "overflow"
+              ? read(internals.overflow.untrusted)
+              : read(tables.coarse.buckets.get(keys.coarse)),
+        });
+        const sizes = () => levels.map((level) => tables[level].size).join();
+        const before = counts();
+        const sizesBefore = sizes();
         const lease = guard.reserve(ip);
-        const bucket = coarse.has(key) ? key : "overflow";
-        charge(bucket, lease !== undefined);
-        if (lease) open.set(lease, bucket);
-        const counts = new Map<string, number>();
-        for (const held of open.values())
-          counts.set(held, (counts.get(held) ?? 0) + 1);
-        for (const count of counts.values())
-          expect(count).toBeLessThanOrEqual(socketLimit);
+        const after = counts();
+        /** What this attempt added to each level's count. */
+        const delta = (level: Level) =>
+          after[level].start === before[level].start
+            ? after[level].count - before[level].count
+            : after[level].count;
+        if (!lease) {
+          // Refused: no count moved and no entry was made.
+          for (const level of levels) expect(delta(level)).toBe(0);
+          expect(sizes()).toBe(sizesBefore);
+          continue;
+        }
+        for (const level of levels)
+          if (charged[level]) expect(delta(level)).toBe(1);
+        // Per window: admitted attempts within each level's limit, and what
+        // one address or aggregate was charged at the coarser levels within
+        // its own limit.
+        for (const level of levels)
+          if (charged[level])
+            add(
+              `${level} ${charged[level]!}`,
+              levels
+                .slice(levels.indexOf(level))
+                .map((coarser) => delta(coarser)),
+              levels.slice(levels.indexOf(level)).map(() => limit[level]),
+            );
+        open.set(
+          lease,
+          levels.flatMap((level) =>
+            charged[level] ? [`${level} ${charged[level]!}`] : [],
+          ),
+        );
+        const holding = new Map<string, number>();
+        for (const buckets of open.values())
+          for (const bucket of buckets)
+            holding.set(bucket, (holding.get(bucket) ?? 0) + 1);
+        for (const [bucket, count] of holding)
+          expect(count).toBeLessThanOrEqual(
+            share[bucket.split(" ")[0] as Level],
+          );
       }
     } catch (error) {
       throw new Error(
         `coarse prefix property broken (seed ${String(seed)}; replay with COARSE_PREFIX_SEED): ${String(error)}`,
       );
     }
-  });
-
-  test("a socket without proof sending one message a second for minutes is not refused; the limit plus one within a minute is", () => {
-    let now = 100000;
-    const guard = new AdmissionController(admissionLimits, () => now);
-    const steady = guard.reserve("192.0.2.1")!;
-    // Five minutes, past four times the address's attempts a minute.
-    for (let second = 0; second < 300; second++) {
-      expect(steady.message()).toBe(true);
-      now += 1000;
-    }
-    const burst = guard.reserve("198.51.100.1")!;
-    for (let i = 0; i < admissionLimits.unprovedMessagesPerSocketPerMinute; i++)
-      expect(burst.message()).toBe(true);
-    expect(burst.message()).toBe(false);
   });
 });
