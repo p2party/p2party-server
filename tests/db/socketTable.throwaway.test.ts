@@ -27,6 +27,7 @@ const SETUP_LIMITS = {
   NEW_IDENTITIES_PER_MINUTE: "10000",
   NEW_IDENTITIES_PER_SOURCE_PER_MINUTE: "10000",
   NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE: "10000",
+  NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE: "10000",
 };
 const SOURCES = 64;
 const PER_SOURCE = 32;
@@ -114,10 +115,10 @@ describeWithThrowawayPostgres("socket table", () => {
       sessions.push(alice, bob);
       expect((await joinRoom(alice, room)).type).toBe("roomId");
       expect((await joinRoom(bob, room)).type).toBe("roomId");
-      // One /24 per source, so no aggregate share stops them.
+      // One /16 per source, so no aggregate or coarse share stops them.
       const refused = await holdSockets(
         worker,
-        addresses((source) => `198.18.${source}.1`),
+        addresses((source) => `10.${source}.0.1`),
         sessions,
       );
       const attackers = sessions.slice(2);

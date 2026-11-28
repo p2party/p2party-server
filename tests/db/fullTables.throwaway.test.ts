@@ -70,9 +70,13 @@ describeWithThrowawayPostgres("full accounting tables", () => {
       ),
     );
     expect(addresses.filter((status) => status === 101).length).toBe(480);
-    // Fill the aggregate table: one attempt from each of 300 /48s.
+    // Fill the aggregate table from the same /32: one attempt from each of
+    // 300 more of its /48s.
     const aggregates = await flood(
-      Array.from({ length: 300 }, (_, i) => `2001:db9:${i.toString(16)}::1`),
+      Array.from(
+        { length: 300 },
+        (_, i) => `2001:db8:${(0x100 + i).toString(16)}::1`,
+      ),
     );
     expect(aggregates.every((status) => status === 101)).toBe(true);
 

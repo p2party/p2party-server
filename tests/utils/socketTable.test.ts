@@ -15,6 +15,7 @@ const controller = () =>
       connections: 20,
       unauthenticatedSharePercent: 10,
       aggregateSharePercent: 100,
+      coarseSharePercent: 100,
     },
     () => 100000,
   );
@@ -30,7 +31,8 @@ const open = (
   name: string,
   index: number,
 ): Socket => {
-  const lease = guard.reserve(`198.51.${index}.1`)!;
+  // A /16 of its own, so only the table, not a coarse share, is full.
+  const lease = guard.reserve(`10.${index}.0.1`)!;
   expect(lease).toBeDefined();
   const socket: Socket = { name, lease, closes: [] };
   lease.attach((code, reason) => socket.closes.push({ code, reason }));
@@ -176,6 +178,7 @@ describe("eviction from a full socket table", () => {
       {
         ...admissionLimits,
         connections: 4,
+        coarseSharePercent: 100,
         connectionsPerIp: 1,
         unauthenticatedSharePercent: 100,
       },

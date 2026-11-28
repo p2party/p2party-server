@@ -41,6 +41,15 @@ export const admissionLimits = Object.freeze({
    */
   aggregateSharePercent: integer("MAX_SHARE_PERCENT_PER_AGGREGATE", 5, 100),
   /**
+   * The share of the socket table one coarse prefix (an IPv4 /16 or an IPv6
+   * /32, one organisation's allocation) may hold in each pool, in percent:
+   * 422 sockets at the default table, 844 across both pools, room for a
+   * university or a carrier at this deployment's size. Any n coarse prefixes
+   * hold at most 30n%, so fewer than 4 can never fill the table. The overflow
+   * bucket of sources no table tracks has the same share.
+   */
+  coarseSharePercent: integer("MAX_SHARE_PERCENT_PER_COARSE_PREFIX", 15, 100),
+  /**
    * The share of the socket table, in percent, that sockets which have not
    * become current may hold. A newcomer past it evicts the oldest of them.
    * An honest login is current within a few round trips; this bounds what a
@@ -78,6 +87,35 @@ export const admissionLimits = Object.freeze({
     600,
     1000000,
   ),
+  /**
+   * Upgrade attempts per coarse prefix (IPv4 /16, IPv6 /32) per minute: five
+   * aggregates' worth, 50 a second. One organisation's allocation then has a
+   * ceiling: a /32's 65,536 /48s, or a /16's 256 /24s, share it.
+   */
+  attemptsPerCoarsePrefixPerMinute: integer(
+    "CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE",
+    3000,
+    10000000,
+  ),
+  /**
+   * Frames one socket may send before it proves an identity, per minute. An
+   * honest client sends one (its challenge answer) and is current within the
+   * authentication deadline. Counted on the socket itself, so it holds
+   * whatever the accounting tables hold.
+   */
+  unprovedMessagesPerSocketPerMinute: integer(
+    "UNPROVED_MESSAGES_PER_SOCKET_PER_MINUTE",
+    60,
+    100000,
+  ),
+  /**
+   * Frames before proof per minute that every level a socket was admitted
+   * under (address, aggregate, coarse prefix or the overflow bucket) may
+   * carry, per upgrade attempt that level may make: 4 * 60 = 240 per
+   * address, 2,400 per aggregate, 12,000 per coarse prefix. Bounds the work
+   * all of a source's unproved sockets cause together.
+   */
+  unprovedMessagesPerAttempt: integer("UNPROVED_MESSAGES_PER_ATTEMPT", 4, 1000),
   messagesPerIdentityPerMinute: integer(
     "MESSAGES_PER_IDENTITY_PER_MINUTE",
     2400,
@@ -98,6 +136,18 @@ export const admissionLimits = Object.freeze({
    */
   trackedAddresses: integer("MAX_TRACKED_ADDRESSES", 100000, 10000000),
   /**
+   * Entries in the coarse-prefix table, per pool keys included: larger than
+   * the 131,072 IPv4 /16 keys of both pools, so IPv4 alone can never fill it;
+   * filling the rest within a minute takes 18,928 distinct IPv6 /32s, more
+   * than an attacker holds. About 300 bytes each: 45 MB at the default. A
+   * source it cannot take is counted on the overflow bucket.
+   */
+  trackedCoarsePrefixes: integer(
+    "MAX_TRACKED_COARSE_PREFIXES",
+    150000,
+    10000000,
+  ),
+  /**
    * New identities and new memberships are charged to continuously refilling
    * buckets, each holding one minute's worth: per source key, per aggregate
    * (IPv4 /24, IPv6 /48) and, as a backstop only, per process. No set of
@@ -117,6 +167,12 @@ export const admissionLimits = Object.freeze({
     12,
     100000,
   ),
+  /** Five aggregates' worth; 20 coarse prefixes reach the backstop. */
+  newIdentitiesPerCoarsePrefixPerMinute: integer(
+    "NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE",
+    60,
+    100000,
+  ),
   newIdentitiesPerMinute: integer("NEW_IDENTITIES_PER_MINUTE", 1200, 1000000),
   newMembershipsPerSourcePerMinute: integer(
     "NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE",
@@ -127,6 +183,12 @@ export const admissionLimits = Object.freeze({
     "NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE",
     60,
     100000,
+  ),
+  /** Five aggregates' worth; 20 coarse prefixes reach the backstop. */
+  newMembershipsPerCoarsePrefixPerMinute: integer(
+    "NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE",
+    300,
+    1000000,
   ),
   newMembershipsPerMinute: integer(
     "NEW_MEMBERSHIPS_PER_MINUTE",
@@ -355,6 +417,12 @@ export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE =
  */
 export const MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE =
   2 * MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE;
+/**
+ * The same for a coarse prefix (IPv4 /16, IPv6 /32) and for the overflow
+ * bucket: five aggregates' worth, 487,680 frames.
+ */
+export const MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE =
+  5 * MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE;
 
 /**
  * A comma-separated list of exact web origins (`https://host[:port]`, or
@@ -437,6 +505,8 @@ export interface AdmissionSources {
   key: string;
   /** The IPv4 /24 or the IPv6 /48 that holds `key`. */
   aggregate: string;
+  /** The IPv4 /16 or the IPv6 /32 that holds `aggregate`. */
+  coarse: string;
 }
 
 /**
@@ -454,6 +524,7 @@ export const admissionSources = (address: string): AdmissionSources => {
   const ipv4 = (octets: readonly (number | string)[]): AdmissionSources => ({
     key: octets.join("."),
     aggregate: `${octets.slice(0, 3).join(".")}.0/24`,
+    coarse: `${octets.slice(0, 2).join(".")}.0.0/16`,
   });
   if (isIP(bare) !== 6) return ipv4(bare.split("."));
   // URL canonicalization: lower-case hex groups, at most one "::", and any
@@ -482,6 +553,7 @@ export const admissionSources = (address: string): AdmissionSources => {
   return {
     key: `${groups.slice(0, 4).join(":")}::/64`,
     aggregate: `${groups.slice(0, 3).join(":")}::/48`,
+    coarse: `${groups.slice(0, 2).join(":")}::/32`,
   };
 };
 
@@ -490,6 +562,32 @@ export const admissionSources = (address: string): AdmissionSources => {
  * is per minute, and every refilling bucket in it refills within a minute.
  */
 const BUCKET_REST_MS = 60_000;
+
+/** A bucket with nothing counted yet. */
+const emptyBucket = (now: number): Bucket => ({
+  start: now,
+  used: now,
+  count: 0,
+  active: 0,
+  messages: 0,
+  rooms: 0,
+  offline: 0,
+  departures: 0,
+});
+
+/** Start a bucket's next window once a minute has passed since this one began. */
+const roll = (bucket: Bucket, now: number): Bucket => {
+  if (now - bucket.start >= 60000) {
+    bucket.start = now;
+    bucket.count = 0;
+    bucket.messages = 0;
+    bucket.rooms = 0;
+    bucket.offline = 0;
+    bucket.departures = 0;
+  }
+  bucket.used = now;
+  return bucket;
+};
 
 interface Bucket {
   start: number;
@@ -564,26 +662,9 @@ class BucketTable {
         this.idle.delete(idleKey);
         this.buckets.delete(idleKey);
       }
-      bucket = {
-        start: now,
-        used: now,
-        count: 0,
-        active: 0,
-        messages: 0,
-        rooms: 0,
-        offline: 0,
-        departures: 0,
-      };
+      bucket = emptyBucket(now);
       this.buckets.set(key, bucket);
-    } else if (now - bucket.start >= 60000) {
-      bucket.start = now;
-      bucket.count = 0;
-      bucket.messages = 0;
-      bucket.rooms = 0;
-      bucket.offline = 0;
-      bucket.departures = 0;
-    }
-    bucket.used = now;
+    } else roll(bucket, now);
     if (bucket.active === 0) {
       // Re-inserting moves the key to the most recently used end.
       this.idle.delete(key);
@@ -698,6 +779,13 @@ export class AdmissionController {
   private ips: BucketTable;
   /** IPv4 /24 and IPv6 /48 prefixes. */
   private aggregates: BucketTable;
+  /** IPv4 /16 and IPv6 /32 prefixes. */
+  private coarse: BucketTable;
+  /**
+   * One bucket per pool for every source no table tracks at any level, with
+   * a coarse prefix's limits: no path is ever left uncharged.
+   */
+  private overflow: Record<AdmissionPool, Bucket>;
   private identities: BucketTable;
   private table = new SocketTable();
   /** Leases held, open or still upgrading. */
@@ -720,12 +808,22 @@ export class AdmissionController {
   ) {
     this.ips = new BucketTable(limits.trackedAddresses, true);
     this.aggregates = new BucketTable(limits.trackedAddresses, true);
+    this.coarse = new BucketTable(limits.trackedCoarsePrefixes, true);
+    this.overflow = {
+      trusted: emptyBucket(now()),
+      untrusted: emptyBucket(now()),
+    };
     this.identities = new BucketTable(limits.trackedAddresses);
   }
 
   /** Sockets one aggregate may hold (MAX_SHARE_PERCENT_PER_AGGREGATE). */
   get connectionsPerAggregate(): number {
     return share(this.limits.connections, this.limits.aggregateSharePercent);
+  }
+
+  /** Sockets one coarse prefix, or the overflow bucket, may hold per pool. */
+  get connectionsPerCoarsePrefix(): number {
+    return share(this.limits.connections, this.limits.coarseSharePercent);
   }
 
   /**
@@ -776,21 +874,27 @@ export class AdmissionController {
     const sources: AdmissionSources = {
       key: `${pool}|${unpooled.key}`,
       aggregate: `${pool}|${unpooled.aggregate}`,
+      coarse: `${pool}|${unpooled.coarse}`,
     };
-    // The aggregate pays for every attempt first, refused or not, and an
-    // address entry is made only while it has attempts left. An aggregate's
-    // entries in the address table were each used by one of its attempts in
-    // the last minute, so they are at most two windows of its attempt
-    // budget, however many address keys it has.
+    // Every decision charges a bucket that has a limit: coarse prefix first,
+    // then aggregate, then address, each paying for every attempt, refused or
+    // not. An entry is made at a level only while the coarser level has
+    // attempts left, so one coarse prefix's aggregate entries, and one
+    // aggregate's address entries, used within the last minute are at most
+    // two windows of the coarser level's attempt budget.
     //
-    // A full table is never by itself a reason to refuse (nothing is evicted
-    // to make room, so no budget resets). An address the address table
-    // cannot take is counted on its aggregate alone, within the aggregate's
-    // limits, sockets included. An aggregate the aggregate table cannot take
-    // gets no address entry either and is counted against the process-wide
-    // limits alone: the socket table with its eviction order and
-    // unauthenticated share, and the creation backstops.
-    const aggregate = this.aggregates.use(sources.aggregate, now);
+    // A full table is never by itself a reason to refuse, and nothing is
+    // evicted to make room (no budget resets). A level the tables cannot hold
+    // is replaced by the next coarser one, never by nothing: an untracked
+    // address is counted on its aggregate, an untracked aggregate on its
+    // coarse prefix, and an untracked coarse prefix on the pool's overflow
+    // bucket, which has a coarse prefix's limits.
+    const coarseEntry = this.coarse.use(sources.coarse, now);
+    const coarse = coarseEntry ?? roll(this.overflow[pool], now);
+    if (++coarse.count > this.limits.attemptsPerCoarsePrefixPerMinute)
+      return this.refuse("source");
+    const aggregate =
+      coarseEntry && this.aggregates.use(sources.aggregate, now);
     if (
       aggregate &&
       ++aggregate.count > this.limits.attemptsPerAggregatePerMinute
@@ -801,7 +905,8 @@ export class AdmissionController {
       (address &&
         (++address.count > this.limits.attemptsPerIpPerMinute ||
           address.active >= this.limits.connectionsPerIp)) ||
-      (aggregate && aggregate.active >= this.connectionsPerAggregate)
+      (aggregate && aggregate.active >= this.connectionsPerAggregate) ||
+      coarse.active >= this.connectionsPerCoarsePrefix
     )
       return this.refuse("source");
     if (
@@ -816,10 +921,14 @@ export class AdmissionController {
     let identity = "";
     let key: Bucket | undefined;
     let identityCharge: Charge[] | undefined;
+    /** Frames this socket sent before proof, in its own minute window. */
+    const unproved = { start: now, count: 0 };
     let current = false;
     const entry = newTableEntry();
     if (address) this.ips.open(sources.key, address);
     if (aggregate) this.aggregates.open(sources.aggregate, aggregate);
+    if (coarseEntry) this.coarse.open(sources.coarse, coarseEntry);
+    else coarse.active++;
     this.connections++;
     this.unauthenticated++;
     let released = false;
@@ -831,6 +940,8 @@ export class AdmissionController {
       sourceReleased = true;
       if (address) this.ips.close(sources.key, address);
       if (aggregate) this.aggregates.close(sources.aggregate, aggregate);
+      if (coarseEntry) this.coarse.close(sources.coarse, coarseEntry);
+      else coarse.active--;
     };
     const lease: AdmissionLease = {
       release: () => {
@@ -910,15 +1021,29 @@ export class AdmissionController {
       },
       message: () => {
         if (released) return false;
-        // Before proof, the address's bucket, or its aggregate's when the
-        // address is not tracked; neither tracked, the ingress queue bounds it.
-        const bucket = key
-          ? this.identities.use(identity, this.now())
-          : (address ?? aggregate);
-        return (
-          !bucket ||
-          ++bucket.messages <= this.limits.messagesPerIdentityPerMinute
-        );
+        const now = this.now();
+        if (key)
+          return (
+            ++this.identities.use(identity, now)!.messages <=
+            this.limits.messagesPerIdentityPerMinute
+          );
+        // Before proof: the socket's own count, whatever the tables hold,
+        // then every level it was admitted under, each in its current window.
+        if (now - unproved.start >= 60000) {
+          unproved.start = now;
+          unproved.count = 0;
+        }
+        if (++unproved.count > this.limits.unprovedMessagesPerSocketPerMinute)
+          return false;
+        const perAttempt = this.limits.unprovedMessagesPerAttempt;
+        for (const [level, attempts] of [
+          [address, this.limits.attemptsPerIpPerMinute],
+          [aggregate, this.limits.attemptsPerAggregatePerMinute],
+          [coarse, this.limits.attemptsPerCoarsePrefixPerMinute],
+        ] as const)
+          if (level && ++roll(level, now).messages > perAttempt * attempts)
+            return false;
+        return true;
       },
       roomMutation: () =>
         !released &&
@@ -933,9 +1058,11 @@ export class AdmissionController {
         const now = this.now();
         // Looked up again rather than captured: a bucket evicted while idle
         // is replaced by a new one under the same key. A level the tables
-        // cannot hold is not charged; the per-identity announcement limit
-        // still bounds what one identity causes.
-        const prefix = this.aggregates.use(sources.aggregate, now);
+        // cannot hold is replaced by the next coarser one, the overflow
+        // bucket last, as in reserve.
+        const wide = this.coarse.use(sources.coarse, now);
+        const top = wide ?? roll(this.overflow[pool], now);
+        const prefix = wide && this.aggregates.use(sources.aggregate, now);
         const source = prefix && this.ips.use(sources.key, now);
         if (
           (source &&
@@ -943,11 +1070,14 @@ export class AdmissionController {
               MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE) ||
           (prefix &&
             prefix.departures + frames >
-              MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE)
+              MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE) ||
+          top.departures + frames >
+            MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE
         )
           return false;
         if (source) source.departures += frames;
         if (prefix) prefix.departures += frames;
+        top.departures += frames;
         return true;
       },
       rosterSnapshot: () => {
@@ -1002,7 +1132,11 @@ export class AdmissionController {
       newIdentity: () => {
         if (released || !key) return false;
         const now = this.now();
-        const charges = this.charges("identity", now, { address, aggregate });
+        const charges = this.charges("identity", now, {
+          address,
+          aggregate,
+          coarse,
+        });
         if (!takeAll(charges, now)) return false;
         identityCharge = charges;
         return true;
@@ -1017,7 +1151,7 @@ export class AdmissionController {
         const charges = this.charges(
           "membership",
           now,
-          { address, aggregate },
+          { address, aggregate, coarse },
           { identity, createdAt },
         );
         return holdsAll(charges, now);
@@ -1028,7 +1162,7 @@ export class AdmissionController {
         const charges = this.charges(
           "membership",
           now,
-          { address, aggregate },
+          { address, aggregate, coarse },
           { identity, createdAt },
         );
         return takeAll(charges, now);
@@ -1049,12 +1183,13 @@ export class AdmissionController {
   /**
    * The buckets one creation is charged to: the identity's age allowance (a
    * membership only), the source key and its aggregate where the tables
-   * track them, then the process. Only the backstop without `levels`.
+   * track them, its coarse prefix or the overflow bucket, then the process.
+   * Only the backstop without `levels` (callers that hold no lease).
    */
   private charges(
     kind: Creation,
     now: number,
-    levels?: { address?: Bucket; aggregate?: Bucket },
+    levels?: { address?: Bucket; aggregate?: Bucket; coarse: Bucket },
     member?: { identity: string; createdAt?: Date },
   ): Charge[] {
     const charges: Charge[] = [];
@@ -1075,19 +1210,21 @@ export class AdmissionController {
         60_000,
       ]);
     }
-    // The levels the socket's lease holds; one the tables could not take is
-    // not charged (reserve), so the next level up and the backstop bind.
+    // The levels the socket's lease holds: an address or aggregate the tables
+    // could not take is replaced by the next coarser level (reserve).
     if (levels) {
-      const { address: source, aggregate } = levels;
-      const [perSource, perAggregate] =
+      const { address: source, aggregate, coarse } = levels;
+      const [perSource, perAggregate, perCoarse] =
         kind === "identity"
           ? [
               this.limits.newIdentitiesPerSourcePerMinute,
               this.limits.newIdentitiesPerAggregatePerMinute,
+              this.limits.newIdentitiesPerCoarsePrefixPerMinute,
             ]
           : [
               this.limits.newMembershipsPerSourcePerMinute,
               this.limits.newMembershipsPerAggregatePerMinute,
+              this.limits.newMembershipsPerCoarsePrefixPerMinute,
             ];
       const field = kind === "identity" ? "identities" : "memberships";
       if (source)
@@ -1101,6 +1238,11 @@ export class AdmissionController {
             perAggregate,
           ),
         );
+      // The coarse prefix, or the overflow bucket for a source no table
+      // tracks: never the backstop alone.
+      charges.push(
+        perMinute((coarse[field] ??= fullBucket(perCoarse, now)), perCoarse),
+      );
     }
     charges.push(this.backstop(kind, now));
     return charges;

@@ -63,7 +63,7 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
     expect(guard.reserve("192.0.2.7")).toBeDefined();
   });
 
-  test("with the aggregate table full too, a new source is admitted under the process limits alone", () => {
+  test("with the aggregate table full too, a new source is admitted and counted on its coarse prefix", () => {
     const now = 100000;
     const guard = new AdmissionController(
       {
@@ -82,7 +82,7 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
     const fresh = guard.reserve("203.0.113.9");
     expect(fresh).toBeDefined();
     expect(fresh!.authenticate("fresh")).toBe(true);
-    // The process backstop still binds what no per-source budget does.
+    // Its coarse prefix's budgets and the process backstop still bind.
     let identities = 0;
     for (let i = 0; i < 10; i++) {
       const lease = guard.reserve(`203.0.${114 + i}.9`)!;
@@ -90,8 +90,8 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
       if (lease.newIdentity()) identities++;
     }
     expect(identities).toBe(3);
-    // And the socket table: untracked sockets fill it, then are evicted
-    // oldest first rather than refused.
+    // Untracked aggregates of one /16 share its socket share (15% of 1000):
+    // the /16 is refused past it, and nobody is evicted for it.
     let admitted = 0;
     let evicted = 0;
     for (let i = 0; i < 1500; i++) {
@@ -100,7 +100,8 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
       admitted++;
       lease.attach(() => evicted++);
     }
-    expect(admitted).toBe(1500);
-    expect(evicted).toBeGreaterThanOrEqual(500);
+    expect(admitted).toBe(150);
+    expect(evicted).toBe(0);
+    expect(guard.lastRefusal).toBe("source");
   });
 });

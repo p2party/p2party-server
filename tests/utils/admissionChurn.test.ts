@@ -53,6 +53,7 @@ describe("churn cannot take accounting state it has not paid for", () => {
       {
         ...admissionLimits,
         connections: 2,
+        coarseSharePercent: 100,
         connectionsPerIp: 1,
         unauthenticatedSharePercent: 100,
       },
@@ -101,6 +102,7 @@ describe("churn cannot take accounting state it has not paid for", () => {
       {
         ...admissionLimits,
         connections: 50,
+        coarseSharePercent: 100,
         lingeringSharePercent: 2,
         unauthenticatedSharePercent: 100,
       },

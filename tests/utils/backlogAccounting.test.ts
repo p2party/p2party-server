@@ -56,6 +56,7 @@ const fixture = (limits: Partial<typeof admissionLimits> = {}) => {
       connections: 4,
       connectionsPerIp: 1,
       aggregateSharePercent: 100,
+      coarseSharePercent: 100,
       unauthenticatedSharePercent: 100,
       lingeringSharePercent: 25,
       ...limits,
@@ -206,7 +207,7 @@ describe("bytes a socket may hold stay counted until they are freed", () => {
     f.lingerEnds();
     // One seat, held by the newcomer: a second newcomer still evicts it,
     // and the counts never went negative or double-freed s's source.
-    expect(f.open("203.0.114.1", "second")).toBeDefined();
+    expect(f.open("198.18.0.1", "second")).toBeDefined();
     expect(f.open("198.51.0.1", "s-again")).toBeDefined();
   });
 });
