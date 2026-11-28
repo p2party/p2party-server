@@ -553,7 +553,8 @@ describe("departure signalling: cost", () => {
     };
     const full = limits.MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT;
     const perSource = limits.MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE / full;
-    const perBlock = limits.MAX_DEPARTURE_FRAMES_PER_IPV6_48_PER_MINUTE / full;
+    const perBlock =
+      limits.MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE / full;
     expect([full, perSource, perBlock]).toEqual([64 * 127, 6, 12]);
 
     // One IPv4 address, a new identity each time.

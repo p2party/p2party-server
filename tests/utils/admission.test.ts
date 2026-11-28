@@ -97,7 +97,7 @@ describe("bounded signaling admission", () => {
     expect(next.rosterSnapshot()).toBe(false);
   });
 
-  test("the tracking map and global creation budget are bounded", () => {
+  test("a full source table refuses new keys while its entries hold this minute's counts", () => {
     let now = 100000;
     const guard = new AdmissionController(
       { ...admissionLimits, trackedAddresses: 1, newIdentitiesPerMinute: 1 },
@@ -105,51 +105,73 @@ describe("bounded signaling admission", () => {
     );
     const table = (guard as unknown as { ips: { size: number } }).ips;
     guard.reserve("192.0.2.1")!.release();
-    // A full table evicts the idle entry instead of refusing the newcomer.
-    expect(guard.reserve("192.0.2.2")).toBeDefined();
+    // Evicting 192.0.2.1's idle entry would reset its attempt count.
+    expect(guard.reserve("198.51.100.1")).toBeUndefined();
+    expect(guard.lastRefusal).toBe("source");
+    expect(table.size).toBe(1);
+    now += 59999;
+    expect(guard.reserve("198.51.100.1")).toBeUndefined();
+    // A minute after its last use the entry holds nothing and makes room.
+    now += 60001;
+    expect(guard.reserve("198.51.100.1")).toBeDefined();
     expect(table.size).toBe(1);
     expect(guard.newIdentity()).toBe(true);
     expect(guard.newIdentity()).toBe(false);
     now += 60001;
     expect(guard.newIdentity()).toBe(true);
+
+    // The same for the address table alone: one /24, so no new aggregate.
+    const addresses = new AdmissionController(
+      { ...admissionLimits, trackedAddresses: 1 },
+      () => now,
+    );
+    addresses.reserve("192.0.2.1")!.release();
+    expect(addresses.reserve("192.0.2.2")).toBeUndefined();
+    now += 60000;
+    expect(addresses.reserve("192.0.2.2")).toBeDefined();
   });
 
-  test("a full address table evicts the least recently used idle key", () => {
+  test("a full address table evicts only idle keys a minute old, least recently used first", () => {
+    let now = 100000;
     const guard = new AdmissionController(
       { ...admissionLimits, trackedAddresses: 3, attemptsPerIpPerMinute: 1 },
-      () => 100000,
+      () => now,
     );
     const table = (
       guard as unknown as {
         ips: { size: number; has(key: string): boolean };
       }
     ).ips;
-    for (const address of ["192.0.2.1", "192.0.2.2", "192.0.2.3"])
+    for (const address of ["192.0.2.1", "198.51.100.2", "203.0.113.3"]) {
       guard.reserve(address)!.release();
+      now += 1000;
+    }
     // A refused attempt still marks 192.0.2.1 as recently used.
     expect(guard.reserve("192.0.2.1")).toBeUndefined();
+    expect(guard.reserve("192.0.3.4")).toBeUndefined();
 
-    expect(guard.reserve("192.0.2.4")).toBeDefined();
+    now += 59000;
+    // 198.51.100.2 is the least recently used idle key and a minute old.
+    expect(guard.reserve("192.0.3.4")).toBeDefined();
     expect(table.size).toBe(3);
-    expect(table.has("192.0.2.2")).toBe(false);
+    expect(table.has("198.51.100.2")).toBe(false);
     expect(table.has("192.0.2.1")).toBe(true);
-    expect(table.has("192.0.2.3")).toBe(true);
+    expect(table.has("203.0.113.3")).toBe(true);
+    // 203.0.113.3 next; then 192.0.2.1 is not a minute old yet.
+    expect(guard.reserve("198.51.100.5")).toBeDefined();
+    expect(table.has("203.0.113.3")).toBe(false);
+    expect(guard.reserve("203.0.113.6")).toBeUndefined();
 
-    // The evicted key starts a fresh window; 192.0.2.3 is now the least
-    // recently used idle key.
-    expect(guard.reserve("192.0.2.2")).toBeDefined();
-    expect(table.has("192.0.2.3")).toBe(false);
-    expect(guard.reserve("192.0.2.5")).toBeDefined();
+    // Entries with open sockets are never evicted. With every entry open
+    // the newcomer is still counted: the table exceeds its bound only by
+    // entries with open sockets, which MAX_CONNECTIONS bounds.
+    now += 3600000;
+    expect(guard.reserve("192.0.4.7")).toBeDefined();
     expect(table.has("192.0.2.1")).toBe(false);
-
-    // Every entry now holds an open socket. Those are never evicted, and the
-    // newcomer is still admitted and counted: the table exceeds its bound
-    // only by entries with open sockets, which MAX_CONNECTIONS bounds.
-    expect(guard.reserve("192.0.2.6")).toBeDefined();
-    expect(table.size).toBe(4);
-    for (const address of ["192.0.2.2", "192.0.2.4", "192.0.2.5", "192.0.2.6"])
+    for (const address of ["192.0.3.4", "198.51.100.5", "192.0.4.7"])
       expect(table.has(address)).toBe(true);
-    expect(guard.reserve("192.0.2.6")).toBeUndefined();
+    expect(guard.reserve("203.0.114.8")).toBeDefined();
+    expect(table.size).toBe(4);
   });
 
   test("one /64 shares one bucket", () => {
@@ -222,10 +244,50 @@ describe("bounded signaling admission", () => {
           )
         )
           held++;
-    // 10% of 2048.
-    expect(held).toBe(204);
+    // MAX_SHARE_PERCENT_PER_AGGREGATE (5%) of 2048.
+    expect(held).toBe(102);
     expect(guard.reserve("198.51.100.7")).toBeDefined();
     expect(guard.reserve("2001:db8:aaab:1::1")).toBeDefined();
+  });
+
+  test("one IPv4 /24 cannot hold the global socket pool, and its attempts are budgeted together", () => {
+    let now = 100000;
+    const guard = new AdmissionController(
+      {
+        ...admissionLimits,
+        connections: 2048,
+        connectionsPerIp: 32,
+        attemptsPerIpPerMinute: 100000,
+        attemptsPerAggregatePerMinute: 100000,
+      },
+      () => now,
+    );
+    let held = 0;
+    // The audit's 64 addresses, all inside 203.0.113.0/24.
+    for (let address = 1; address <= 64; address++)
+      for (let socket = 0; socket < 32; socket++)
+        if (guard.reserve(`203.0.113.${address}`)) held++;
+    expect(held).toBe(102);
+    expect(guard.lastRefusal).toBe("source");
+    expect(guard.reserve("203.0.114.1")).toBeDefined();
+
+    const attempts = new AdmissionController(
+      { ...admissionLimits, attemptsPerAggregatePerMinute: 600 },
+      () => now,
+    );
+    let admitted = 0;
+    // 256 addresses, each well under its own 60 a minute.
+    for (let round = 0; round < 3; round++)
+      for (let address = 0; address < 256; address++) {
+        const lease = attempts.reserve(`198.51.100.${address}`);
+        if (!lease) continue;
+        admitted++;
+        lease.release();
+      }
+    expect(admitted).toBe(600);
+    expect(attempts.reserve("198.51.101.1")).toBeDefined();
+    now += 60000;
+    expect(attempts.reserve("198.51.100.1")).toBeDefined();
   });
 
   test("one-shot upgrades from one /64 cannot fill the address table", () => {

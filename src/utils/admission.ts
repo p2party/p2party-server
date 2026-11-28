@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 
 import { MAX_SIGNALING_MESSAGE_CHARS } from "./signalingProtocol";
+import { newTableEntry, SocketTable } from "./socketTable";
 
 const integer = (
   name: string,
@@ -16,13 +17,54 @@ const integer = (
 };
 
 export const admissionLimits = Object.freeze({
-  connections: integer("MAX_CONNECTIONS", 2048, 100000),
+  /**
+   * The socket table: open sockets, and upgrades in progress, per process.
+   * Sized so a full table of idle authenticated sockets, each also holding
+   * MAX_SOCKET_BACKLOG_BYTES, fits 3 GiB of a 4 GB worker. Measured with Bun
+   * 1.4.4: 2048 idle authenticated sockets added 61 MiB to the worker's
+   * resident set, about 30 KiB each (18.6 KiB each at 4096), so 32 KiB plus
+   * the 1 MiB backlog is 1056 KiB per socket, and 2816 * 1056 KiB = 2904 MiB.
+   */
+  connections: integer("MAX_CONNECTIONS", 2816, 1000000),
+  /**
+   * Sockets per source key (an IPv4 address or IPv6 /64). Carrier-grade NAT
+   * puts many honest users behind one IPv4 address, so it is not lower.
+   */
   connectionsPerIp: integer("MAX_CONNECTIONS_PER_IP", 32, 10000),
+  /**
+   * The share of the socket table one aggregate (an IPv4 /24 or an IPv6 /48)
+   * may hold, in percent: 140 sockets at the default table. Any n aggregates
+   * hold at most n times this share, so fewer than 20 can never fill the
+   * table and fewer than 10 hold less than half. One /24 of a carrier's NAT
+   * pool shares it.
+   */
+  aggregateSharePercent: integer("MAX_SHARE_PERCENT_PER_AGGREGATE", 5, 100),
+  /**
+   * The share of the socket table, in percent, that sockets which have not
+   * become current may hold. A newcomer past it evicts the oldest of them.
+   * An honest login is current within a few round trips; this bounds what a
+   * flood of upgrades that never authenticate can hold to a tenth.
+   */
+  unauthenticatedSharePercent: integer(
+    "MAX_UNAUTHENTICATED_SHARE_PERCENT",
+    10,
+    100,
+  ),
   connectionsPerIdentity: integer("MAX_CONNECTIONS_PER_IDENTITY", 4, 100, 2),
   attemptsPerIpPerMinute: integer(
     "CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE",
     60,
     10000,
+  ),
+  /**
+   * Upgrade attempts per aggregate (IPv4 /24, IPv6 /48) per minute: ten
+   * addresses' worth. Without it a /48's 65,536 /64s, or a /24's 256
+   * addresses, would each have their own 60.
+   */
+  attemptsPerAggregatePerMinute: integer(
+    "CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE",
+    600,
+    1000000,
   ),
   messagesPerIdentityPerMinute: integer(
     "MESSAGES_PER_IDENTITY_PER_MINUTE",
@@ -34,7 +76,14 @@ export const admissionLimits = Object.freeze({
     60,
     10000,
   ),
-  trackedAddresses: integer("MAX_TRACKED_ADDRESSES", 10000, 100000),
+  /**
+   * Entries in each accounting table (source keys, aggregates, identities),
+   * about 300 bytes each: 30 MB per table at the default. A full source or
+   * aggregate table whose least recently used idle entry was used within
+   * the last minute refuses new keys, so filling it takes this many distinct
+   * keys inside one minute.
+   */
+  trackedAddresses: integer("MAX_TRACKED_ADDRESSES", 100000, 10000000),
   newIdentitiesPerMinute: integer("NEW_IDENTITIES_PER_MINUTE", 120, 10000),
   newMembershipsPerMinute: integer("NEW_MEMBERSHIPS_PER_MINUTE", 600, 100000),
   persistentIdentities: integer("MAX_PERSISTENT_IDENTITIES", 100000, 10000000),
@@ -165,13 +214,11 @@ export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE =
   MAX_OFFLINE_ANNOUNCEMENTS_PER_IDENTITY_PER_MINUTE *
   MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT;
 /**
- * The same budget for a whole IPv6 /48, whose 65,536 /64s each have their own:
- * twice a source key's, the ratio of the creation shares
- * (MAX_SHARE_PERCENT_PER_IPV6_48 to MAX_CREATION_SHARE_PERCENT_PER_SOURCE).
+ * The same budget for a whole aggregate (an IPv4 /24 or an IPv6 /48, whose
+ * addresses or /64s each have their own): twice a source key's.
  */
-export const MAX_DEPARTURE_FRAMES_PER_IPV6_48_PER_MINUTE =
-  (MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE * MAX_SHARE_PERCENT_PER_IPV6_48) /
-  MAX_CREATION_SHARE_PERCENT_PER_SOURCE;
+export const MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE =
+  2 * MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE;
 
 /** At least one unit, so a small configured budget stays usable. */
 const share = (budget: number, percent: number): number =>
@@ -180,14 +227,15 @@ const share = (budget: number, percent: number): number =>
 export interface AdmissionSources {
   /** The IPv4 address, or the /64 prefix of an IPv6 address. */
   key: string;
-  /** The /48 prefix of an IPv6 address; IPv4, mapped or not, has none. */
-  block?: string;
+  /** The IPv4 /24 or the IPv6 /48 that holds `key`. */
+  aggregate: string;
 }
 
 /**
  * Accounting keys for a client address. An IPv4-mapped IPv6 address counts as
  * its IPv4 address. One subscriber or host usually holds a whole /64, so
- * keying on the full IPv6 address would give it 2^64 separate budgets.
+ * keying on the full IPv6 address would give it 2^64 separate budgets; one
+ * operator usually holds a whole IPv4 /24 or IPv6 /48.
  */
 export const admissionSources = (address: string): AdmissionSources => {
   const bare = (
@@ -195,7 +243,11 @@ export const admissionSources = (address: string): AdmissionSources => {
       ? address.slice(1, -1)
       : address
   ).split("%")[0]!;
-  if (isIP(bare) !== 6) return { key: bare };
+  const ipv4 = (octets: readonly (number | string)[]): AdmissionSources => ({
+    key: octets.join("."),
+    aggregate: `${octets.slice(0, 3).join(".")}.0/24`,
+  });
+  if (isIP(bare) !== 6) return ipv4(bare.split("."));
   // URL canonicalization: lower-case hex groups, at most one "::", and any
   // dotted IPv4 tail rewritten as two hex groups.
   const canonical = new URL(`http://[${bare}]`).hostname.slice(1, -1);
@@ -212,47 +264,60 @@ export const admissionSources = (address: string): AdmissionSources => {
         ]
   ).map((group) => parseInt(group, 16));
   if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff)
-    return {
-      key: [
-        words[6]! >> 8,
-        words[6]! & 0xff,
-        words[7]! >> 8,
-        words[7]! & 0xff,
-      ].join("."),
-    };
+    return ipv4([
+      words[6]! >> 8,
+      words[6]! & 0xff,
+      words[7]! >> 8,
+      words[7]! & 0xff,
+    ]);
   const groups = words.map((word) => word.toString(16));
   return {
     key: `${groups.slice(0, 4).join(":")}::/64`,
-    block: `${groups.slice(0, 3).join(":")}::/48`,
+    aggregate: `${groups.slice(0, 3).join(":")}::/48`,
   };
 };
 
+/**
+ * A source bucket untouched for this long holds no state: every counter in it
+ * is per minute, and every refilling bucket in it refills within a minute.
+ */
+const BUCKET_REST_MS = 60_000;
+
 interface Bucket {
   start: number;
+  /** Last use, for eviction from a full table. */
+  used: number;
   count: number;
   active: number;
   messages: number;
   rooms: number;
   /** Offline announcements of this identity in the window. */
   offline: number;
-  /** Departure frames this source key or /48 caused in the window. */
+  /** Departure frames this source key or aggregate caused in the window. */
   departures: number;
   /** Roster snapshots of this identity (ROSTER_SNAPSHOT_INTERVAL_MS). */
   snapshots?: TokenBucket;
 }
 
 /**
- * Rate and socket buckets. A newcomer to a full table evicts the least
- * recently used idle bucket (no open socket), so a full table neither refuses
- * newcomers nor stops counting them. Buckets with open sockets are never
- * evicted; the table exceeds its capacity only by those, which
- * MAX_CONNECTIONS bounds. Each operation is O(1) amortized.
+ * Rate and socket buckets, bounded at `capacity` entries apart from buckets
+ * with open sockets, which are never evicted and which MAX_CONNECTIONS bounds.
+ *
+ * A newcomer to a full table takes the place of the least recently used idle
+ * bucket (no open socket). With `keepActive`, a bucket used within the last
+ * minute still holds counts that matter, so it is kept and the newcomer's key
+ * is refused instead (`use` returns undefined): churning through fresh keys
+ * then cannot reset another key's budget. Without it, as for identities, the
+ * idle bucket is evicted whatever it holds. Each operation is O(1) amortized.
  */
 class BucketTable {
   private buckets = new Map<string, Bucket>();
   /** Idle buckets, least recently used first. */
   private idle = new Map<string, Bucket>();
-  constructor(private readonly capacity: number) {}
+  constructor(
+    private readonly capacity: number,
+    private readonly keepActive = false,
+  ) {}
 
   get size(): number {
     return this.buckets.size;
@@ -262,18 +327,25 @@ class BucketTable {
     return this.buckets.has(key);
   }
 
-  /** The key's bucket, created if needed, with its window rolled at `now`. */
-  use(key: string, now: number): Bucket {
+  /**
+   * The key's bucket, created if needed, with its window rolled at `now`;
+   * undefined when the table is full and keeps every bucket it holds.
+   */
+  use(key: string, now: number): Bucket | undefined {
     let bucket = this.buckets.get(key);
     if (!bucket) {
       while (this.buckets.size >= this.capacity) {
-        const leastRecent = this.idle.keys().next();
+        const leastRecent = this.idle.entries().next();
         if (leastRecent.done) break;
-        this.idle.delete(leastRecent.value);
-        this.buckets.delete(leastRecent.value);
+        const [idleKey, idleBucket] = leastRecent.value;
+        if (this.keepActive && now - idleBucket.used < BUCKET_REST_MS)
+          return undefined;
+        this.idle.delete(idleKey);
+        this.buckets.delete(idleKey);
       }
       bucket = {
         start: now,
+        used: now,
         count: 0,
         active: 0,
         messages: 0,
@@ -290,6 +362,7 @@ class BucketTable {
       bucket.offline = 0;
       bucket.departures = 0;
     }
+    bucket.used = now;
     if (bucket.active === 0) {
       // Re-inserting moves the key to the most recently used end.
       this.idle.delete(key);
@@ -311,14 +384,35 @@ type Creation = "identity" | "membership";
 interface CreationWindow {
   start: number;
   count: number;
-  /** Creations per source key and per /48 in this window; at most 2 * `count` entries. */
+  /** Creations per source key and per aggregate in this window; at most 2 * `count` entries. */
   bySource: Map<string, number>;
   /** Creations in this window charged without a lease (process budget only). */
   leaseless: number;
 }
+
+/** Why the last refused reservation was refused. */
+export type AdmissionRefusal = "source" | "capacity";
+
+/** The close reason sent to a socket evicted to admit a newcomer. */
+export const EVICTED_CLOSE_REASON = "Signaling server is at capacity";
+
 export interface AdmissionLease {
   release(): void;
+  /**
+   * The upgraded socket opened: from now on it can be evicted, with
+   * `close(1013, EVICTED_CLOSE_REASON)`, to admit a newcomer to a full table.
+   */
+  attach(close: (code: number, reason: string) => void): void;
+  /** Bind the proved key; false past MAX_CONNECTIONS_PER_IDENTITY. */
   authenticate(identity: string): boolean;
+  /** The socket became its identity's current socket. */
+  current(): void;
+  /** The socket was admitted to the room `roomId`. */
+  joinedRoom(roomId: string): void;
+  /** The socket left the room `roomId`. */
+  leftRoom(roomId: string): void;
+  /** A frame other than a heartbeat arrived: the socket is not idle. */
+  activity(): void;
   message(): boolean;
   roomMutation(): boolean;
   /**
@@ -330,11 +424,11 @@ export interface AdmissionLease {
    */
   offlineAnnouncement(): boolean;
   /**
-   * Charge `frames` departure frames to this socket's source key and /48, all
-   * or nothing: false, with nothing charged, when either budget
+   * Charge `frames` departure frames to this socket's source key and
+   * aggregate, all or nothing: false, with nothing charged, when either budget
    * (MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE,
-   * MAX_DEPARTURE_FRAMES_PER_IPV6_48_PER_MINUTE) cannot hold them. Valid after
-   * release(), like offlineAnnouncement().
+   * MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE) cannot hold them. Valid
+   * after release(), like offlineAnnouncement().
    */
   departureFrames(frames: number): boolean;
   /**
@@ -360,10 +454,16 @@ export interface AdmissionLease {
 export class AdmissionController {
   /** Keyed by `AdmissionSources.key`, not by the raw address. */
   private ips: BucketTable;
-  /** IPv6 /48 prefixes. */
-  private blocks: BucketTable;
+  /** IPv4 /24 and IPv6 /48 prefixes. */
+  private aggregates: BucketTable;
   private identities: BucketTable;
+  private table = new SocketTable();
+  /** Leases held, open or still upgrading. */
   private connections = 0;
+  /** Leases whose socket has not become current. */
+  private unauthenticated = 0;
+  /** Why the last reservation that returned undefined was refused. */
+  lastRefusal: AdmissionRefusal | undefined;
   private created: Record<Creation, CreationWindow> = {
     identity: { start: 0, count: 0, bySource: new Map(), leaseless: 0 },
     membership: { start: 0, count: 0, bySource: new Map(), leaseless: 0 },
@@ -372,97 +472,160 @@ export class AdmissionController {
     private readonly limits = admissionLimits,
     private readonly now = Date.now,
   ) {
-    this.ips = new BucketTable(limits.trackedAddresses);
-    this.blocks = new BucketTable(limits.trackedAddresses);
+    this.ips = new BucketTable(limits.trackedAddresses, true);
+    this.aggregates = new BucketTable(limits.trackedAddresses, true);
     this.identities = new BucketTable(limits.trackedAddresses);
   }
 
+  /** Sockets one aggregate may hold (MAX_SHARE_PERCENT_PER_AGGREGATE). */
+  get connectionsPerAggregate(): number {
+    return share(this.limits.connections, this.limits.aggregateSharePercent);
+  }
+
+  /** Sockets that have not become current, at most (MAX_UNAUTHENTICATED_SHARE_PERCENT). */
+  get unauthenticatedConnections(): number {
+    return share(
+      this.limits.connections,
+      this.limits.unauthenticatedSharePercent,
+    );
+  }
+
+  private refuse(refusal: AdmissionRefusal): undefined {
+    this.lastRefusal = refusal;
+    return undefined;
+  }
+
+  /**
+   * A lease for one upgrade from `ip`, or undefined (see lastRefusal).
+   *
+   * The source's own budgets are checked first: attempts a minute and sockets
+   * per address and per aggregate. Only then, when the socket table is full or
+   * the unauthenticated share is taken, is a socket evicted to make room
+   * (socketTable.ts); the upgrade is refused for capacity only when none is
+   * evictable.
+   */
   reserve(ip: string): AdmissionLease | undefined {
-    if (this.connections >= this.limits.connections) return undefined;
     const now = this.now();
     const sources = admissionSources(ip);
     const address = this.ips.use(sources.key, now);
-    const block =
-      sources.block === undefined
-        ? undefined
-        : this.blocks.use(sources.block, now);
+    const aggregate = address && this.aggregates.use(sources.aggregate, now);
+    if (!address || !aggregate) return this.refuse("source");
+    // Both counted before either is checked: a refused attempt still counts.
+    address.count++;
+    aggregate.count++;
     if (
-      ++address.count > this.limits.attemptsPerIpPerMinute ||
+      address.count > this.limits.attemptsPerIpPerMinute ||
+      aggregate.count > this.limits.attemptsPerAggregatePerMinute ||
       address.active >= this.limits.connectionsPerIp ||
-      (block &&
-        block.active >=
-          share(this.limits.connections, MAX_SHARE_PERCENT_PER_IPV6_48))
+      aggregate.active >= this.connectionsPerAggregate
     )
-      return undefined;
+      return this.refuse("source");
+    if (
+      this.unauthenticated >= this.unauthenticatedConnections &&
+      !this.table.evictPending()
+    )
+      return this.refuse("capacity");
+    while (this.connections >= this.limits.connections)
+      if (!this.table.evictLeastValuable()) return this.refuse("capacity");
     // A public key is public: unproved sockets must never reserve its identity
     // quota, otherwise anyone could lock a known user's key out of the service.
     let identity = "";
     let key: Bucket | undefined;
     let identityCharge: CreationWindow | undefined;
+    let current = false;
+    const entry = newTableEntry();
     this.ips.open(sources.key, address);
-    if (block) this.blocks.open(sources.block!, block);
+    this.aggregates.open(sources.aggregate, aggregate);
     this.connections++;
+    this.unauthenticated++;
     let released = false;
-    return {
+    const lease: AdmissionLease = {
       release: () => {
         if (released) return;
         released = true;
+        this.table.remove(entry);
         this.ips.close(sources.key, address);
-        if (block) this.blocks.close(sources.block!, block);
+        this.aggregates.close(sources.aggregate, aggregate);
         if (key) this.identities.close(identity, key);
         this.connections--;
+        if (!current) this.unauthenticated--;
+      },
+      attach: (close) => {
+        if (released) return;
+        this.table.attach(entry, () => {
+          lease.release();
+          close(1013, EVICTED_CLOSE_REASON);
+        });
       },
       authenticate: (provedIdentity) => {
         if (released) return false;
         if (key) return identity === provedIdentity;
         identity = provedIdentity;
-        const candidate = this.identities.use(identity, this.now());
+        const candidate = this.identities.use(identity, this.now())!;
         if (candidate.active >= this.limits.connectionsPerIdentity)
           return false;
         key = candidate;
         this.identities.open(identity, key);
         return true;
       },
-      message: () =>
-        !released &&
-        ++(key
+      current: () => {
+        if (released || !key || current) return;
+        current = true;
+        this.unauthenticated--;
+        this.table.authenticated(entry, identity);
+      },
+      joinedRoom: (roomId) => {
+        if (!released && current) this.table.joined(entry, roomId);
+      },
+      leftRoom: (roomId) => {
+        if (!released) this.table.left(entry, roomId);
+      },
+      activity: () => {
+        if (!released) this.table.touch(entry);
+      },
+      message: () => {
+        if (released) return false;
+        const bucket = key
           ? this.identities.use(identity, this.now())
-          : this.ips.use(sources.key, this.now())
-        ).messages <= this.limits.messagesPerIdentityPerMinute,
+          : this.ips.use(sources.key, this.now());
+        return (
+          !!bucket &&
+          ++bucket.messages <= this.limits.messagesPerIdentityPerMinute
+        );
+      },
       roomMutation: () =>
         !released &&
         !!key &&
-        ++this.identities.use(identity, this.now()).rooms <=
+        ++this.identities.use(identity, this.now())!.rooms <=
           this.limits.roomMutationsPerIdentityPerMinute,
       offlineAnnouncement: () =>
         !!key &&
-        ++this.identities.use(identity, this.now()).offline <=
+        ++this.identities.use(identity, this.now())!.offline <=
           MAX_OFFLINE_ANNOUNCEMENTS_PER_IDENTITY_PER_MINUTE,
       departureFrames: (frames) => {
         const now = this.now();
         // Looked up again rather than captured: a bucket evicted while idle
-        // is replaced by a new one under the same key.
+        // is replaced by a new one under the same key. A full table that
+        // keeps every bucket refuses the announcement.
         const source = this.ips.use(sources.key, now);
-        const prefix =
-          sources.block === undefined
-            ? undefined
-            : this.blocks.use(sources.block, now);
+        const prefix = source && this.aggregates.use(sources.aggregate, now);
         if (
+          !source ||
+          !prefix ||
           source.departures + frames >
             MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE ||
-          (prefix &&
-            prefix.departures + frames >
-              MAX_DEPARTURE_FRAMES_PER_IPV6_48_PER_MINUTE)
+          prefix.departures + frames >
+            MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE
         )
           return false;
         source.departures += frames;
-        if (prefix) prefix.departures += frames;
+        prefix.departures += frames;
         return true;
       },
       rosterSnapshot: () => {
         if (released || !key) return false;
         const now = this.now();
-        const bucket = this.identities.use(identity, now);
+        const bucket = this.identities.use(identity, now)!;
         bucket.snapshots ??= fullBucket(this.limits.rosterSnapshotBurst, now);
         return take(
           bucket.snapshots,
@@ -486,6 +649,7 @@ export class AdmissionController {
       newMembership: () =>
         !released && !!key && this.create("membership", sources),
     };
+    return lease;
   }
 
   /** With `charge` false, only reports whether the creation would be admitted. */
@@ -574,9 +738,10 @@ export class AdmissionController {
         sources.key,
         share(budget, MAX_CREATION_SHARE_PERCENT_PER_SOURCE),
       ]);
-      if (sources.block !== undefined)
+      // Creation budgets charge an IPv6 /48; an IPv4 /24 is not charged.
+      if (sources.key.endsWith("/64"))
         charges.push([
-          sources.block,
+          sources.aggregate,
           share(budget, MAX_SHARE_PERCENT_PER_IPV6_48),
         ]);
     }

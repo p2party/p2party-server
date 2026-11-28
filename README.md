@@ -140,49 +140,89 @@ identity ceiling, which is checked in a serializable database transaction.
 The database also enforces the room size and the number of rooms each identity
 can join across workers.
 
-| Variable                                 | Default | Bound                                                                                                        |
-| ---------------------------------------- | ------: | ------------------------------------------------------------------------------------------------------------ |
-| `MAX_CONNECTIONS`                        |    2048 | Concurrent WebSockets; one IPv6 /48 holds at most 10%                                                        |
-| `MAX_CONNECTIONS_PER_IP`                 |      32 | Concurrent sockets per address key                                                                           |
-| `CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE`  |      60 | Upgrade attempts per address key                                                                             |
-| `MAX_CONNECTIONS_PER_IDENTITY`           |       4 | Concurrent sockets that proved the same key (minimum 2 for replacement overlap)                              |
-| `MESSAGES_PER_IDENTITY_PER_MINUTE`       |    2400 | Frames per proved identity; before proof, per address key                                                    |
-| `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE` |      60 | Join/leave requests per proved identity                                                                      |
-| `NEW_IDENTITIES_PER_MINUTE`              |     120 | New proved identities admitted; one address key gets at most 5% (6 at the default), one IPv6 /48 at most 10% |
-| `NEW_MEMBERSHIPS_PER_MINUTE`             |     600 | New room memberships admitted; one address key gets at most 5% (30 at the default), one IPv6 /48 at most 10% |
-| `MAX_PERSISTENT_IDENTITIES`              |  100000 | Hard cap on durable peer rows of any age; existing identities can reconnect at capacity                      |
-| `MAX_ROOMS_PER_IDENTITY`                 |      64 | Room memberships per identity                                                                                |
-| `MAX_PEERS_PER_ROOM`                     |     128 | Members including offline peers; also the room requests that can wait for one room's membership lock         |
-| `MAX_TRACKED_ADDRESSES`                  |   10000 | Entries in each address-key, IPv6 /48 and identity accounting table                                          |
-| `AUTHENTICATION_TIMEOUT_MS`              |   15000 | Deadline for proof and routing activation                                                                    |
-| `MAX_SOCKET_BACKLOG_BYTES`               | 1048576 | Server-originated bytes one socket may have queued and unread; at least 524288                               |
-| `ROSTER_SNAPSHOT_INTERVAL_MS`            |    2000 | One membership snapshot per identity per interval, after a burst                                             |
-| `ROSTER_SNAPSHOT_BURST`                  |      16 | Membership snapshots one identity may receive at once                                                        |
+| Variable                                       | Default | Bound                                                                                                        |
+| ---------------------------------------------- | ------: | ------------------------------------------------------------------------------------------------------------ |
+| `MAX_CONNECTIONS`                              |    2816 | The socket table: concurrent WebSockets and upgrades in progress (see "Socket table")                        |
+| `MAX_CONNECTIONS_PER_IP`                       |      32 | Concurrent sockets per address key                                                                           |
+| `MAX_SHARE_PERCENT_PER_AGGREGATE`              |       5 | Percent of the socket table one IPv4 /24 or IPv6 /48 may hold (140 at the default)                           |
+| `MAX_UNAUTHENTICATED_SHARE_PERCENT`            |      10 | Percent of the socket table sockets that have not become current may hold (281 at the default)               |
+| `CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE`        |      60 | Upgrade attempts per address key                                                                             |
+| `CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE` |     600 | Upgrade attempts per IPv4 /24 or IPv6 /48                                                                    |
+| `MAX_CONNECTIONS_PER_IDENTITY`                 |       4 | Concurrent sockets that proved the same key (minimum 2 for replacement overlap)                              |
+| `MESSAGES_PER_IDENTITY_PER_MINUTE`             |    2400 | Frames per proved identity; before proof, per address key                                                    |
+| `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE`       |      60 | Join/leave requests per proved identity                                                                      |
+| `NEW_IDENTITIES_PER_MINUTE`                    |     120 | New proved identities admitted; one address key gets at most 5% (6 at the default), one IPv6 /48 at most 10% |
+| `NEW_MEMBERSHIPS_PER_MINUTE`                   |     600 | New room memberships admitted; one address key gets at most 5% (30 at the default), one IPv6 /48 at most 10% |
+| `MAX_PERSISTENT_IDENTITIES`                    |  100000 | Hard cap on durable peer rows of any age; existing identities can reconnect at capacity                      |
+| `MAX_ROOMS_PER_IDENTITY`                       |      64 | Room memberships per identity                                                                                |
+| `MAX_PEERS_PER_ROOM`                           |     128 | Members including offline peers; also the room requests that can wait for one room's membership lock         |
+| `MAX_TRACKED_ADDRESSES`                        |  100000 | Entries in each address-key, aggregate and identity accounting table                                         |
+| `AUTHENTICATION_TIMEOUT_MS`                    |   15000 | Deadline for proof and routing activation                                                                    |
+| `MAX_SOCKET_BACKLOG_BYTES`                     | 1048576 | Server-originated bytes one socket may have queued and unread; at least 524288                               |
+| `ROSTER_SNAPSHOT_INTERVAL_MS`                  |    2000 | One membership snapshot per identity per interval, after a burst                                             |
+| `ROSTER_SNAPSHOT_BURST`                        |      16 | Membership snapshots one identity may receive at once                                                        |
 
 The address key is the IPv4 address, or the /64 prefix of an IPv6 address; an
-IPv4-mapped IPv6 address counts as its IPv4 address. Every IPv6 request is also
-charged to its /48. Everyone behind one shared IPv4 address (carrier-grade NAT,
-a campus network) therefore shares 32 sockets, 60 upgrades, 6 new identities and
-30 new memberships per minute at the defaults. That is the accepted cost of
-keeping one source from spending a process-wide budget; raising the
-process-wide budgets raises the 5% and 10% shares with them. Everyone inside
-one IPv6 /48 likewise shares that /48's 204 sockets, 12 new identities and 60
-new memberships per minute at the defaults. Upgrade attempts are limited per
-/64 only, 60 per minute each, so one /48 can make many attempts.
+IPv4-mapped IPv6 address counts as its IPv4 address. Its aggregate is the IPv4
+/24 or the IPv6 /48 that holds it, and every request is also charged to it.
+Everyone behind one shared IPv4 address (carrier-grade NAT, a campus network)
+therefore shares 32 sockets, 60 upgrades, 6 new identities and 30 new
+memberships per minute at the defaults, and everyone inside one /24 or /48
+shares its 140 sockets and 600 upgrades a minute. That is the accepted cost of
+keeping a few sources from holding the service; operators with large shared
+networks may need higher limits for their audience. Raising the process-wide
+creation budgets raises the 5% (per address key) and 10% (per IPv6 /48)
+creation shares with them.
 
-A rejected upgrade returns HTTP 429 with `Retry-After: 60`, as does an upgrade
-whose client address cannot be parsed (for example an IPv6 zone id). Neither
-response depends on whether the key has an identity row. Socket
+### Socket table
+
+`MAX_CONNECTIONS` bounds the socket table. Its default comes from a
+measurement with Bun 1.4.4: 2,048 idle authenticated sockets added 61 MiB to
+the worker's resident set, about 30 KiB each (18.6 KiB each at 4,096). With
+32 KiB per socket plus its `MAX_SOCKET_BACKLOG_BYTES`, a full table of 2,816
+sockets is 2,904 MiB, inside 3 GiB of a 4 GB worker.
+
+No small set of sources can hold the table. One aggregate holds at most
+`MAX_SHARE_PERCENT_PER_AGGREGATE` of it, so any n aggregates hold at most 5n%:
+fewer than 20 can never fill it and fewer than 10 hold less than half.
+Sockets that have not become current (proved their key and committed their
+claim) hold at most `MAX_UNAUTHENTICATED_SHARE_PERCENT`; a newcomer past that
+share evicts the oldest of them.
+
+When the table is full, a newcomer that passes its own source's limits evicts
+the least valuable socket before anyone is refused, with close code 1013 and
+reason `Signaling server is at capacity`, in this order
+([`src/utils/socketTable.ts`](src/utils/socketTable.ts)):
+
+1. sockets that have not become current, oldest first;
+2. current sockets that joined no room, longest idle first;
+3. current sockets whose rooms hold no other identity's current socket on this
+   process, longest idle first.
+
+A socket that shares a room with another identity's current socket is never
+evicted to admit a newcomer. Joined means a `room` request on this socket that
+was admitted and not left since; the SDK rejoins every open room after it
+reconnects. Idle means no frame other than `pong`. Only when no socket is
+evictable is the upgrade refused, with HTTP 503 and `Retry-After: 30`.
+
+The source and aggregate accounting tables hold `MAX_TRACKED_ADDRESSES`
+entries each. When one is full and its least recently used entry without an
+open socket was used within the last minute, a new key is refused instead of
+evicting that entry, so churning through fresh addresses cannot reset another
+address's counts; filling a table takes that many distinct keys inside one
+minute. The identity table evicts its least recently used entry without an
+open socket.
+
+A source past its own limits gets HTTP 429 with `Retry-After: 60`, as does an
+upgrade whose client address cannot be parsed (for example an IPv6 zone id).
+Neither response depends on whether the key has an identity row. Socket
 rate and authentication-deadline refusals use retryable close code 1013. Room
 capacity refusals return a request error and leave the authenticated socket
 open, as does a room request when 8 of the same peer's, or `MAX_PEERS_PER_ROOM`
 for the same room, are already waiting. A new membership is charged only once
 the room-full check has passed, so a join refused because the room is full
-spends none of the membership budget. When an accounting table is full, a newcomer
-evicts the least recently used entry without an open socket, which discards
-that entry's rate counts; entries with open sockets are never evicted. A full
-table therefore neither refuses newcomers nor stops counting them. Accounting
-does not scan the peer population.
+spends none of the membership budget. Accounting does not scan the peer
+population.
 
 A new proved identity requires a database count of all peer rows. Within 1,000
 rows of `MAX_PERSISTENT_IDENTITIES`, the same transaction first deletes up to
@@ -510,9 +550,9 @@ also costs a join. An offline announcement sends at most
   announcements; without it, an address would cause more the more identities
   it holds (6 new ones a minute, kept), up to its 60 connection attempts a
   minute: 60 × 8,128 = 487,680 frames.
-- `MAX_DEPARTURE_FRAMES_PER_IPV6_48_PER_MINUTE` (97,536): the same for all
-  65,536 /64s of an IPv6 /48 together, twice a source key's, the ratio of the
-  /48 and per-source creation shares.
+- `MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE` (97,536): the same for all
+  addresses of an IPv4 /24, or all 65,536 /64s of an IPv6 /48, together:
+  twice a source key's.
 
 An announcement is charged whole, after the membership read and before any
 frame is handed on. One a budget cannot hold is skipped whole and nothing else

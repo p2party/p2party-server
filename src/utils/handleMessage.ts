@@ -322,6 +322,7 @@ const handleMessage = async (
             if (ws.data.authenticationTimeout)
               clearTimeout(ws.data.authenticationTimeout);
             ws.data.pingInterval = handleInterval(ws);
+            ws.data.admission?.current();
             events.open(ws);
             // An older socket of this identity whose claim this commit took:
             // on this instance registration closed it; on another one, that

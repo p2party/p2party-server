@@ -79,6 +79,11 @@ export class P2PartyWS {
             );
             return;
           }
+          // From now on the socket can be evicted for a newcomer to a full
+          // table, least valuable first (socketTable.ts).
+          ws.data.admission?.attach((code, reason) => {
+            ws.close(code, reason);
+          });
           ws.data.authenticationTimeout = setTimeout(() => {
             if (!isCurrentVerifiedSocket(wsClients, ws))
               ws.close(1013, "Authentication timed out");
@@ -175,10 +180,17 @@ export class P2PartyWS {
         );
         const lease = address ? admission.reserve(address) : undefined;
         if (!lease)
-          return new Response("Signaling admission limit reached", {
-            status: 429,
-            headers: { "retry-after": "60" },
-          });
+          // A source past its own budgets is told to slow down; a table
+          // with nothing left to evict is overloaded.
+          return address && admission.lastRefusal === "capacity"
+            ? new Response("Signaling server is at capacity", {
+                status: 503,
+                headers: { "retry-after": "30" },
+              })
+            : new Response("Signaling admission limit reached", {
+                status: 429,
+                headers: { "retry-after": "60" },
+              });
 
         if (
           server.upgrade(req, {

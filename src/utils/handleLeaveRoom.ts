@@ -130,6 +130,7 @@ const handleLeaveRoomWithClient = async (
       // introduced only after these frames are handed on. The leave itself is
       // done and acknowledged: a failure here costs the members a hint, not
       // the leaver its socket.
+      if (leftRoomId) ws.data.admission?.leftRoom(leftRoomId);
       if (leftRoomId)
         try {
           await announce(

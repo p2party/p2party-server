@@ -14,5 +14,7 @@ export const handleSocketMessageIngress = (
     return Promise.resolve();
   }
   if (consumeProofOwnerPong(clients, ws, message)) return Promise.resolve();
+  // Every frame but a heartbeat counts as activity for eviction order.
+  ws.data.admission?.activity();
   return enqueueSocketMessage(ws, message, handle);
 };

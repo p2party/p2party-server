@@ -138,6 +138,7 @@ const handleRoomWithClient = async (
       // short-lived and identity-bound and are issued with every join; all
       // joins of one identity inside one credential lifetime receive the
       // same credential (see createTurnCredentials).
+      ws.data.admission?.joinedRoom(roomId);
       const turnCredentials = createTurnCredentials(
         ws.data.publicKey,
         process.env.COTURN_SECRET,
