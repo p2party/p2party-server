@@ -84,6 +84,18 @@ export const RPC_DISPATCH_DEADLINE_MS = 4000;
  * starts waiting is given back at least once before it gives up.
  */
 export const RPC_DISPATCH_WAIT_MS = 4500;
+/**
+ * Served marks (DispatchSlots) a level keeps, and how long. With 1024
+ * prefixes asking, one round of the 8 slots takes 1024 * t / 8, under a
+ * second for calls up to 7.8 ms, so a source that waits Retry-After (1 s)
+ * between reads asks less often than its turn comes. A mark measured 130
+ * bytes (key string and Map entry): 3 * 1024 marks, 0.4 MB. Ten minutes is
+ * long enough that marks run out by count before they run out by time even
+ * at calls of the deadline's length: (8 / 4 s) * 600 s = 1200 prefixes
+ * inside it, more than 1024.
+ */
+export const RPC_SERVED_MARKS = 1024;
+export const RPC_SERVED_MARK_MS = 600_000;
 /** Methods answered from the configuration alone, without a dispatch slot. */
 export const RPC_CONFIGURATION_METHODS: readonly string[] = [
   "demos_getGenesisHash",
@@ -167,10 +179,26 @@ class Slots {
 
 type Levels = readonly [source: string, aggregate: string, coarse: string];
 
+/** Time and timers for DispatchSlots; a test passes a virtual one. */
+export interface DispatchClock {
+  now(): number;
+  /** Run `run` after `ms`; the returned function cancels it. */
+  after(ms: number, run: () => void): () => void;
+}
+const realClock: DispatchClock = {
+  now: () => Date.now(),
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms);
+    return () => {
+      clearTimeout(timer);
+    };
+  },
+};
+
 interface Waiter {
   levels: Levels;
   arrival: number;
-  timer: ReturnType<typeof setTimeout>;
+  cancel: () => void;
   settle: (granted: boolean) => void;
 }
 
@@ -178,25 +206,61 @@ interface Waiter {
  * Dispatch slots, limited per level and in total, and the requests waiting
  * for one, handed out fairly.
  *
- * A request that fits every limit takes a slot at once. Otherwise it waits,
- * for at most RPC_DISPATCH_WAIT_MS. Whenever a slot is given back, it goes to
- * the waiting request that fits and ranks first, comparing, in order: the
- * slots its coarse prefix holds, then its aggregate's, then its source's
- * (fewer first); then when each of those was last given a slot (longer ago
- * first, never first); then arrival. A prefix, aggregate or source that
- * holds slots, or was served while another waited, therefore never takes a
- * freed slot ahead of a waiting request from one that holds fewer or waited
- * unserved. A request from a prefix holding no slot waits only behind
- * requests that came earlier from other prefixes holding none, and each of
- * those prefixes goes ahead of it once: a source that keeps asking cannot
- * keep it waiting. A source already waiting is refused a second waiting
- * request; a full aggregate, coarse prefix or total instead drops its
- * last-ranked waiter (answered 429) when the newcomer ranks ahead of it, and
- * refuses the newcomer otherwise.
+ * The rule:
  *
- * The maps hold only keys with a slot or a waiting request, so they cannot
- * outgrow RPC_IN_FLIGHT + RPC_WAITING entries per level; nothing about a
- * source is kept once it has neither.
+ * 1. A request that fits every limit takes a slot at once. Otherwise it
+ *    waits, for at most RPC_DISPATCH_WAIT_MS, and then answers 429.
+ * 2. A freed slot goes to the waiting request that fits and ranks first:
+ *    fewer slots held by its coarse prefix, then its aggregate, then its
+ *    source; among requests that hold equally many at every level, the one
+ *    least recently served, compared at the coarse prefix, then the
+ *    aggregate, then the source; then arrival. A key with no mark has never
+ *    been served, as far as this knows, and ranks ahead of every marked one.
+ * 3. A newcomer that finds its aggregate's, its coarse prefix's or the whole
+ *    queue full takes the place of the waiter there that ranks last under
+ *    the same order, when it ranks ahead of it; the displaced request
+ *    answers 429. A source already waiting is refused a second waiting
+ *    request.
+ *
+ * Marks are what make 2 and 3 fair: each level remembers, for each key, when
+ * it was last given a slot, and keeps that after the request ends, in
+ * process memory only (never logged or stored). A level holds at most
+ * RPC_SERVED_MARKS marks and none older than RPC_SERVED_MARK_MS; the oldest
+ * go first. A source that keeps asking is therefore always marked recently
+ * and ranks behind one that has not been served for longer.
+ *
+ * What that gives, with F other coarse prefixes asking as often as they can
+ * and calls of t ms (tests/ledgerRpcFairness.test.ts, in virtual time):
+ *
+ * - Each prefix gets one turn in F + 1 of the 8 slots, one every
+ *   (F + 1) * t / 8 ms. A source in a prefix of its own that asks no more
+ *   often than that is never refused and is served within 2 * t: it ranks
+ *   first, so it takes the next slot freed, and one frees within t. A
+ *   source that waits Retry-After (1 s) between reads asks less often for
+ *   any F up to RPC_SERVED_MARKS at calls up to 7.8 ms. Measured against
+ *   48, 96 and 400 prefixes: no refusal, slowest read 1 ms at 1 ms calls
+ *   and 8 ms at 5 ms calls. Asking more often, it gets that share.
+ * - A source shares its aggregate's turn with the aggregate's other
+ *   sources (n of them asking: one turn each per n * t / 4) and its coarse
+ *   prefix's with the prefix's other aggregates (m: m * t / 6). A source
+ *   elsewhere is not slowed.
+ * - With calls that run to the deadline, a read waits for its turn, one in
+ *   F + 1, trying again a Retry-After after each 429: with 40 prefixes,
+ *   at most 8 tries measured, ceil(41 * 4 s / 8 / 1 s) = 21 at most.
+ * - The first round of a flood of prefixes never served before, F * t / 8,
+ *   has no marks and ranks by arrival: a read arriving then can be refused
+ *   once and is served on its retry.
+ * - The rule fails only for a party that brings a key with no mark to every
+ *   request: more than RPC_SERVED_MARKS coarse prefixes, so marks are
+ *   evicted before they are used, or more than (8 / t) * RPC_SERVED_MARK_MS
+ *   prefixes within RPC_SERVED_MARK_MS, so they expire; 1025 prefixes is
+ *   the fewer at 1 ms, 5 ms and 4 s calls alike. Keys without marks then
+ *   rank by arrival, as with no marks at all, and a source is refused at
+ *   once whenever the queue is full of earlier ones.
+ *
+ * Memory: the held and waiting maps hold only keys with a slot or a waiting
+ * request (at most RPC_IN_FLIGHT + RPC_WAITING a level); the marks at most
+ * 3 * RPC_SERVED_MARKS entries.
  */
 export class DispatchSlots {
   private total = 0;
@@ -206,24 +270,54 @@ export class DispatchSlots {
     new Map(),
     new Map(),
   ];
-  private readonly served = [new Map<string, number>(), new Map(), new Map()];
+  /** Per level, key to the time it was last given a slot, oldest first. */
+  private readonly marks = [new Map<string, number>(), new Map(), new Map()];
   private readonly waiters: Waiter[] = [];
   private sequence = 0;
-  constructor(
-    private readonly perLevel: readonly [number, number, number] = [
+  private readonly perLevel: readonly number[];
+  private readonly limit: number;
+  private readonly waitingPerLevel: readonly number[];
+  private readonly waitingLimit: number;
+  private readonly waitMs: number;
+  private readonly marksPerLevel: number;
+  private readonly markMs: number;
+  private readonly clock: DispatchClock;
+  constructor({
+    perLevel = [
       RPC_IN_FLIGHT_PER_SOURCE,
       RPC_IN_FLIGHT_PER_AGGREGATE,
       RPC_IN_FLIGHT_PER_COARSE_PREFIX,
     ],
-    private readonly limit = RPC_IN_FLIGHT,
-    private readonly waitingPerLevel: readonly [number, number, number] = [
+    limit = RPC_IN_FLIGHT,
+    waitingPerLevel = [
       RPC_WAITING_PER_SOURCE,
       RPC_WAITING_PER_AGGREGATE,
       RPC_WAITING_PER_COARSE_PREFIX,
     ],
-    private readonly waitingLimit = RPC_WAITING,
-    private readonly waitMs = RPC_DISPATCH_WAIT_MS,
-  ) {}
+    waitingLimit = RPC_WAITING,
+    waitMs = RPC_DISPATCH_WAIT_MS,
+    marks = RPC_SERVED_MARKS,
+    markMs = RPC_SERVED_MARK_MS,
+    clock = realClock,
+  }: {
+    perLevel?: readonly [number, number, number];
+    limit?: number;
+    waitingPerLevel?: readonly [number, number, number];
+    waitingLimit?: number;
+    waitMs?: number;
+    marks?: number;
+    markMs?: number;
+    clock?: DispatchClock;
+  } = {}) {
+    this.perLevel = perLevel;
+    this.limit = limit;
+    this.waitingPerLevel = waitingPerLevel;
+    this.waitingLimit = waitingLimit;
+    this.waitMs = waitMs;
+    this.marksPerLevel = marks;
+    this.markMs = markMs;
+    this.clock = clock;
+  }
 
   /** Resolves true with a slot taken, false when refused or waited out. */
   acquire(levels: Levels): Promise<boolean> {
@@ -241,14 +335,13 @@ export class DispatchSlots {
     );
     if (full === 0) return Promise.resolve(false);
     if (full !== undefined || this.waiters.length >= this.waitingLimit) {
-      const among = this.waiters.filter(
-        (waiter) => full === undefined || waiter.levels[full] === levels[full],
-      );
-      const last = among.reduce<Waiter | undefined>(
-        (worst, waiter) =>
-          !worst || this.compare(waiter, worst) > 0 ? waiter : worst,
-        undefined,
-      );
+      let last: Waiter | undefined;
+      for (const waiter of this.waiters)
+        if (
+          (full === undefined || waiter.levels[full] === levels[full]) &&
+          (!last || this.compare(waiter, last) > 0)
+        )
+          last = waiter;
       if (!last || this.compare(last, { levels, arrival }) <= 0)
         return Promise.resolve(false);
       this.drop(last);
@@ -259,10 +352,10 @@ export class DispatchSlots {
         levels,
         arrival,
         settle,
-        timer: setTimeout(() => {
+        cancel: this.clock.after(this.waitMs, () => {
           this.drop(waiter);
           settle(false);
-        }, this.waitMs),
+        }),
       };
       this.waiters.push(waiter);
       levels.forEach((key, level) => {
@@ -280,7 +373,6 @@ export class DispatchSlots {
       if (held > 0) map.set(key, held);
       else map.delete(key);
     });
-    this.forget(levels);
     for (;;) {
       let first: Waiter | undefined;
       for (const waiter of this.waiters)
@@ -308,12 +400,31 @@ export class DispatchSlots {
 
   private take(levels: Levels): void {
     this.total++;
-    const at = ++this.sequence;
+    const now = this.clock.now();
     levels.forEach((key, level) => {
       const map = this.held[level]!;
       map.set(key, (map.get(key) ?? 0) + 1);
-      this.served[level]!.set(key, at);
+      const marks = this.marks[level]!;
+      // Re-inserted, so the map stays in the order the marks were made.
+      marks.delete(key);
+      marks.set(key, now);
+      for (const [oldest, at] of marks) {
+        if (marks.size <= this.marksPerLevel && now - at <= this.markMs) break;
+        marks.delete(oldest);
+      }
     });
+  }
+
+  /** When `key` was last given a slot at `level`; -Infinity for no mark. */
+  private markOf(level: number, key: string): number {
+    const marks = this.marks[level]!;
+    const at = marks.get(key);
+    if (at === undefined) return -Infinity;
+    if (this.clock.now() - at > this.markMs) {
+      marks.delete(key);
+      return -Infinity;
+    }
+    return at;
   }
 
   /** Negative when `a` ranks ahead of `b`. */
@@ -328,10 +439,9 @@ export class DispatchSlots {
       if (difference !== 0) return difference;
     }
     for (const level of [2, 1, 0]) {
-      const map = this.served[level]!;
-      const difference =
-        (map.get(a.levels[level]!) ?? 0) - (map.get(b.levels[level]!) ?? 0);
-      if (difference !== 0) return difference;
+      const markA = this.markOf(level, a.levels[level]!);
+      const markB = this.markOf(level, b.levels[level]!);
+      if (markA !== markB) return markA < markB ? -1 : 1;
     }
     return a.arrival - b.arrival;
   }
@@ -340,21 +450,12 @@ export class DispatchSlots {
     const index = this.waiters.indexOf(waiter);
     if (index < 0) return;
     this.waiters.splice(index, 1);
-    clearTimeout(waiter.timer);
+    waiter.cancel();
     waiter.levels.forEach((key, level) => {
       const map = this.waitingAt[level]!;
       const waiting = (map.get(key) ?? 1) - 1;
       if (waiting > 0) map.set(key, waiting);
       else map.delete(key);
-    });
-    this.forget(waiter.levels);
-  }
-
-  /** Keys with neither a slot nor a waiting request keep nothing. */
-  private forget(levels: Levels): void {
-    levels.forEach((key, level) => {
-      if (!this.held[level]!.has(key) && !this.waitingAt[level]!.has(key))
-        this.served[level]!.delete(key);
     });
   }
 }

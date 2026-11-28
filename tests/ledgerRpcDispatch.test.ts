@@ -243,3 +243,35 @@ test("a request that waits past the bound answers 429 with Retry-After", async (
   expect(response.headers.get("retry-after")).toBe("1");
   expect(performance.now() - begun).toBeGreaterThan(4400);
 }, 15_000);
+
+test("through the handler: 96 flooding prefixes asking again at once, more than slots plus queue, and an honest source reading every 100 ms is never refused", async () => {
+  const handle = ledgerRpc(timedStore(5));
+  const flooders = sourcesOf(96, 1, 1);
+  let stop = false;
+  // Each keeps three reads outstanding and asks again as soon as one is
+  // answered, refused or not, yielding to the event loop in between.
+  const lanes = flooders.flatMap(({ source, aggregate, coarse }) =>
+    Array.from({ length: 3 }, async () => {
+      while (!stop) {
+        await handle(head(), source, aggregate, coarse);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }),
+  );
+  // Past the flood's first round, when its prefixes have been served once.
+  await Bun.sleep(1000);
+  const latencies: number[] = [];
+  const statuses = new Map<number, number>();
+  for (let i = 0; i < 100; i++) {
+    const read = await timed(handle(head(), "h", "h", "h"));
+    statuses.set(read.status, (statuses.get(read.status) ?? 0) + 1);
+    latencies.push(read.ms);
+    // Its fair share is 97 * 5 ms / 8 = 61 ms; it reads every 100 ms.
+    await Bun.sleep(100);
+  }
+  stop = true;
+  await Promise.all(lanes);
+  expect(Object.fromEntries(statuses)).toEqual({ 200: 100 });
+  // Two calls of 5 ms, and room for an event loop busy with 288 lanes.
+  expect(Math.max(...latencies)).toBeLessThan(100);
+}, 60_000);

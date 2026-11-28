@@ -458,15 +458,57 @@ read-only replica) take no slot.
 A request that finds no slot waits for one, at most 4.5 seconds
 (`RPC_DISPATCH_WAIT_MS`), and then answers 429 with `Retry-After: 1`. Each
 freed slot goes to the waiting request whose coarse prefix, then aggregate,
-then source holds the fewest slots, then whose levels were served longest
-ago, then the one that came first. A source, aggregate or prefix that holds
-slots or was just served never takes a freed slot ahead of a waiting request
-from one that holds fewer or waited unserved, so a source that keeps asking
-cannot keep another waiting. At most 1 request per source, 4 per aggregate,
-8 per coarse prefix and 32 in all wait, each holding its parsed body (32 × 68
-KiB of JSON, at most twice that as strings: about 4 MiB). With a level of the
-queue full, a newcomer that ranks ahead of that level's last-ranked waiter
-takes its place, and the waiter answers 429.
+then source holds the fewest slots; among those that hold equally many, to
+the one whose coarse prefix, then aggregate, then source was served least
+recently; then to the one that came first. For that, each level remembers
+when it last gave each key a slot, after the request has ended, in process
+memory only: at most 1,024 keys a level (`RPC_SERVED_MARKS`, 130 bytes each
+measured, 0.4 MB in all) and for at most 10 minutes (`RPC_SERVED_MARK_MS`),
+the oldest forgotten first. A key with no mark ranks ahead of every marked
+one. At most 1 request per source, 4 per aggregate, 8 per coarse prefix and
+32 in all wait, each holding its parsed body (32 × 68 KiB of JSON, at most
+twice that as strings: about 4 MiB). With a level of the queue full, a newcomer
+that ranks ahead of that level's last-ranked waiter takes its place, and the
+waiter answers 429.
+
+What that gives, measured in `tests/ledgerRpcFairness.test.ts` in virtual
+time, with F other coarse prefixes asking as often as they can and calls of
+t:
+
+- Each prefix gets one turn in F + 1 of the 8 slots, one every
+  (F + 1) × t / 8. A source in a prefix of its own that asks no more often
+  than that is never refused and is served within two calls: it ranks first
+  and takes the next slot freed. A client that waits `Retry-After` between
+  reads asks less often for any F up to 1,024 at calls up to 7.8 ms.
+  Against 48, 96 and 400 flooding prefixes, 100 reads were never refused;
+  the slowest took 1 ms at 1 ms calls and 8 ms at 5 ms calls. Through the
+  handler, against 96 prefixes and a store answering in 5 ms, 100 reads
+  were never refused and the slowest took 13.6 ms. Asking more often, a
+  source gets its share.
+- A source shares its aggregate's turn with the other sources of its
+  aggregate, and its coarse prefix's with the other aggregates of its
+  prefix. With 12 flooding sources in its aggregate it gets one turn in 13
+  of the aggregate's 4 slots (every 13 × t / 4), with 20 flooding aggregates
+  in its prefix one in 21 of the prefix's 6 (every 21 × t / 6); asking no
+  more often, it was served within two calls (7.5 and 8.75 ms at 5 ms
+  calls), and a source elsewhere was served at once.
+- When every call runs to the 4-second deadline, a read waits for its turn,
+  one in F + 1, answering 429 with `Retry-After: 1` until then: against 40
+  prefixes a read took at most 8 tries a second apart, and can take at most
+  ⌈41 × 4 s / 8 ÷ 1 s⌉ = 21.
+- For the first round of a flood of prefixes never served before,
+  F × t / 8, none has a mark and they rank by arrival: a read arriving then
+  can be refused once, and is served on its retry.
+
+The rule fails only for a party that brings a key with no mark to every
+request: more than 1,024 coarse prefixes, so that marks are forgotten before
+they are used, or more than (8 / t) × 10 minutes of them within 10 minutes,
+so that they expire (4.8 million at 1 ms calls, 960,000 at 5 ms, 1,200 at 4
+seconds), whichever is fewer: 1,025 coarse prefixes in all three cases. Keys
+without marks then rank by arrival, as with no marks at all, and an honest
+source is refused at once (429 with `Retry-After: 1`) whenever the queue is
+full of earlier ones: with 60 prefixes and 8 marks a level, it got no read
+in 3 seconds.
 
 One request's whole dispatch, a batch of 8 calls included, has 4 seconds
 (`RPC_DISPATCH_DEADLINE_MS`). Past it the request answers 503 with
@@ -474,14 +516,6 @@ One request's whole dispatch, a batch of 8 calls included, has 4 seconds
 verifier child still running ends within its own bounds (a connection within
 2.5 seconds, the query within its 6.5-second timeout, the child at 3 seconds),
 and a transfer that commits afterwards is returned by sending it again.
-
-An honest read from a prefix that holds no slot fails only when every
-dispatched request runs to that deadline and the requests waiting ahead of it,
-from other prefixes holding none, number at least 8 (it waits past 4.5
-seconds) or fill the queue (it is refused at once). That takes at least 10
-coarse prefixes, 2 holding the 8 slots and 8 more waiting, and requests the
-store or the verifier take 4 seconds to answer. With reads answered in
-milliseconds it is served within the first few slots freed after it arrives.
 
 The source, aggregate and coarse prefix are the admission address key, its
 /24 or /48 and its /16 or /32 above. `GET /rpc/health` answers from the head
