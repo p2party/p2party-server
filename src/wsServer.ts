@@ -61,6 +61,8 @@ export const wsClients = new Map<string, P2PartyWSClient>();
 
 export class P2PartyWS {
   private server: Server<P2PartyWSData>;
+  /** Set by stop: every connection is ended, so none still holds bytes. */
+  private stopping = false;
 
   /**
    * @param port - The port number to listen on
@@ -122,8 +124,9 @@ export class P2PartyWS {
         close: async (ws: P2PartyWSClient, _code: number, _message: string) => {
           closeSocketMessageQueue(ws);
           // Bytes it may still hold stay counted until Bun frees them
-          // (SOCKET_LINGER_MS in admission.ts gives the rule).
-          ws.data.admission?.closed(mayLinger(ws));
+          // (SOCKET_LINGER_MS in admission.ts gives the rule); a stop ends
+          // the connection, which frees them.
+          ws.data.admission?.closed(!this.stopping && mayLinger(ws));
           if (ws.data.authenticationTimeout)
             clearTimeout(ws.data.authenticationTimeout);
           if (ws.data.pongTimeout) clearTimeout(ws.data.pongTimeout);
@@ -261,8 +264,14 @@ export class P2PartyWS {
     }
   }
 
-  /** Stop listening and close every connection. */
+  /**
+   * Stop listening and end every connection, which frees every socket's
+   * unsent bytes: the close handlers release their seats at once, and every
+   * linger still pending ends (admission.settleLingering), its timer cleared.
+   */
   stop(): void {
+    this.stopping = true;
     void this.server.stop(true);
+    admission.settleLingering();
   }
 }

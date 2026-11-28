@@ -329,7 +329,9 @@ export const admissionLimits = Object.freeze({
  *   place in the lingering share (MAX_LINGERING_SHARE_PERCENT) for
  *   SOCKET_LINGER_MS, or, with the share full, is terminate()d, which frees
  *   the bytes at once;
- * - stopping the server terminates every socket.
+ * - stopping the server (P2PartyWS.stop) ends every connection, so it frees
+ *   every socket's bytes: its own closes release at once, and every linger
+ *   still pending ends then (settleLingering), its timer cleared.
  *
  * So `byteHolders`, seats plus the lingering share, counts every socket that
  * may hold bytes, and they are at most (MAX_CONNECTIONS + lingering share) *
@@ -843,6 +845,8 @@ export class AdmissionController {
   private unauthenticated = 0;
   /** Evicted sockets whose unsent bytes may still be held (lingeringSharePercent). */
   private lingering = 0;
+  /** Lingers not yet over, each ending its own at once when called. */
+  private readonly pendingLingers = new Set<() => void>();
   /** Why the last reservation that returned undefined was refused. */
   lastRefusal: AdmissionRefusal | undefined;
   /** The process-wide backstops; full at the first charge. */
@@ -850,9 +854,17 @@ export class AdmissionController {
   constructor(
     private readonly limits = admissionLimits,
     private readonly now = Date.now,
-    /** Runs `release` once SOCKET_LINGER_MS have passed. */
-    private readonly afterLinger: (release: () => void) => void = (release) => {
-      setTimeout(release, SOCKET_LINGER_MS);
+    /**
+     * Runs `release` once SOCKET_LINGER_MS have passed; may return a function
+     * that cancels that.
+     */
+    private readonly afterLinger: (release: () => void) => unknown = (
+      release,
+    ) => {
+      const timer = setTimeout(release, SOCKET_LINGER_MS);
+      return () => {
+        clearTimeout(timer);
+      };
     },
   ) {
     this.ips = new BucketTable(limits.trackedAddresses, true);
@@ -863,6 +875,28 @@ export class AdmissionController {
       untrusted: emptyBucket(now()),
     };
     this.identities = new BucketTable(limits.trackedAddresses);
+  }
+
+  /** Hold `release` for SOCKET_LINGER_MS, or until settleLingering. */
+  private linger(release: () => void): void {
+    let cancel: unknown;
+    const settle = () => {
+      if (!this.pendingLingers.delete(settle)) return;
+      if (typeof cancel === "function") (cancel as () => void)();
+      release();
+    };
+    this.pendingLingers.add(settle);
+    cancel = this.afterLinger(settle);
+  }
+
+  /**
+   * Every connection has ended, so no socket's bytes are held any longer:
+   * end every pending linger now and clear its timer. P2PartyWS.stop calls
+   * this after stopping the server. Admission is per process and index.ts
+   * runs one server in it.
+   */
+  settleLingering(): void {
+    for (const settle of [...this.pendingLingers]) settle();
   }
 
   /** Sockets one aggregate may hold (MAX_SHARE_PERCENT_PER_AGGREGATE). */
@@ -1060,7 +1094,7 @@ export class AdmissionController {
             if (holds && this.lingering < this.lingeringConnections) {
               sourceHeld = true;
               this.lingering++;
-              this.afterLinger(() => {
+              this.linger(() => {
                 this.lingering--;
                 releaseSource();
               });
@@ -1083,7 +1117,7 @@ export class AdmissionController {
           return;
         }
         this.table.remove(entry);
-        this.afterLinger(() => {
+        this.linger(() => {
           lease.release();
         });
       },

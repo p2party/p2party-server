@@ -417,7 +417,10 @@ reads them or Bun's close timeout ends the connection (16 to 20 seconds
 measured), so a socket closed while it held unsent bytes keeps its admission
 lease for 30 seconds and cannot be evicted meanwhile: those bytes keep counting
 against its address and the socket table (see "Socket table"). Each open or
-closing socket can therefore hold at most `MAX_SOCKET_BACKLOG_BYTES`.
+closing socket can therefore hold at most `MAX_SOCKET_BACKLOG_BYTES`. Stopping
+the server (`P2PartyWS.stop`) ends every connection, which frees every
+socket's bytes, so its own closes release their leases at once and every
+lease still lingering is released then, its timer cleared.
 
 A membership snapshot lists every member of a room (about 24 KB for 128
 members) in answer to a request of about 170 bytes. Snapshots are a
