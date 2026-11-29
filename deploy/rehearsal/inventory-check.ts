@@ -223,7 +223,17 @@ function controlledNames(
   ]);
 }
 
+const guestNetwork = {
+  range: "10.231.0.0/24",
+  postgres: "10.231.0.2",
+  postgres_ip: "10.231.0.2",
+  coturn: "10.231.0.3",
+  signaling: "10.231.0.4",
+  wireguard: "10.231.0.5",
+};
+
 export const EXTRA_VARS_TOP_LEVEL = [
+  "network",
   "domains",
   "bun_release_base_url",
   "rehearsal_allow_rosetta_hash",
@@ -255,6 +265,19 @@ export function checkExtraVars(
       problems.push(
         `vars.yml sets ${key}; it may set only ${EXTRA_VARS_TOP_LEVEL.join(", ")}`,
       );
+      continue;
+    }
+    if (key === "network") {
+      if (
+        !isRecord(value) ||
+        Object.keys(value).length !== Object.keys(guestNetwork).length ||
+        Object.entries(guestNetwork).some(
+          ([field, address]) => value[field] !== address,
+        )
+      )
+        problems.push(
+          "vars.yml: service addresses must match the guest network fixture",
+        );
       continue;
     }
     if (key === "rehearsal_allow_rosetta_hash") {

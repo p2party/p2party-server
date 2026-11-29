@@ -727,6 +727,20 @@ describe("release rehearsal contract", () => {
     }
   });
 
+  test("the service network can only name the fixed guest interfaces", () => {
+    const fixture = trackedVars();
+    expect(checkExtraVars(fixture, connectionVariables)).toEqual([]);
+    for (const altered of [
+      fixture.replace(/^  range: .*$/mu, "  range: 192.0.2.0/24"),
+      fixture.replace("postgres: 10.231.0.2", "postgres: 192.0.2.2"),
+      fixture.replace("network:\n", "network:\n  extra: example.invalid\n"),
+    ]) {
+      expect(checkExtraVars(altered, connectionVariables)).toContain(
+        "vars.yml: service addresses must match the guest network fixture",
+      );
+    }
+  });
+
   test(
     "run.sh refuses an ansible.cfg whose ssh_args could redirect the connection",
     () => {
