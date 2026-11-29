@@ -4,7 +4,7 @@ The checker determines whether a signed move is valid under the chain policy, ti
 
 ## Run a check
 
-Build the native worker from the same pinned libdemos revision as the server's Linux CI job. Its build instructions list the required OpenSSL version and commands. [Native worker, source, build and wire format](https://github.com/p2party/libdemos/blob/44a0687b7290b6d658888d6b5a771a11ffde67fe/ledger/worker.md)
+On Linux x86-64 with OpenSSL 3.5, preview 1 provides a checked executable, build record and checksums. Its executable SHA-256 is `2b741a0f6715f8f7128ca1e2ff6cbf5842f7b44f4fbb123a60ec7e20f2266426`. On other supported systems, build from the same pinned source as the server's CI job and use the SHA-256 of your trusted build. [Linux preview and archive checksum](https://github.com/p2party/libdemos/releases/tag/ledger-worker-v2-preview.1) · [Native worker, source, build and wire format](https://github.com/p2party/libdemos/blob/44a0687b7290b6d658888d6b5a771a11ffde67fe/ledger/worker.md)
 
 You need a build of the v2 `demos-ledger-worker`, the SHA-256 of that particular executable from your trusted build or release manifest, and the expected 64-byte rules digest. The digests use lowercase hex. The 259-vector development rules have this digest.
 
