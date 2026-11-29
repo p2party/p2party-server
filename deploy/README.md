@@ -7,7 +7,9 @@ Never commit the resulting credentials, inventory, Terraform state or logs.
 
 For supported Ubuntu upgrades and controlled host reboots, see [Ubuntu package maintenance](ansible/fleet-maintenance.md).
 
-Run a release from a Git checkout of the server repository:
+The production inventory supplies the private subnet through `private_network`. Each service uses its inventory host's `private_ip`, or its `ansible_host` when SSH already uses the private address. Before changing the PostgreSQL certificate or client access rules, the playbook verifies that the database address is assigned to that host. A wrong address would prevent verified clients from reconnecting after a restart.
+
+Run a release from a Git checkout of the server repository.
 
 ```bash
 ansible-galaxy collection install -r deploy/ansible/requirements.yml

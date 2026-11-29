@@ -13,6 +13,30 @@
   vars:
     database_tls_dir: /etc/postgresql/p2party-tls
   tasks:
+    - name: Verify the database network before changing PostgreSQL TLS
+      ansible.builtin.assert:
+        that:
+          - network.postgres in (ansible_facts['all_ipv4_addresses'] + ['127.0.0.1'])
+        fail_msg: The configured PostgreSQL address must belong to this database host. Check its private_ip or ansible_host in the deployment inventory.
+      tags: [database_network]
+
+    - name: Verify the database access subnet includes both endpoints
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import ipaddress, sys
+            subnet = ipaddress.ip_network(sys.argv[1])
+            if any(ipaddress.ip_address(address) not in subnet for address in sys.argv[2:]):
+                sys.exit("The database access subnet must contain the database and signaling addresses")
+          - "{{ network.range }}"
+          - "{{ network.postgres }}"
+          - "{{ network.signaling }}"
+      changed_when: false
+      check_mode: false
+      tags: [database_network]
+
     - name: Install certificate tooling
       apt:
         name: openssl

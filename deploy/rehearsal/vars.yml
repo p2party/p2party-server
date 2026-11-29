@@ -18,6 +18,16 @@
 # the VM those two addresses on a dummy interface.
 # ============================================================================
 
+# The fixture forwards SSH to one VM. Its service interfaces are the dummy
+# addresses installed by guest/standins.sh.
+network:
+  range: 10.231.0.0/24
+  postgres: 10.231.0.2
+  postgres_ip: 10.231.0.2
+  coturn: 10.231.0.3
+  signaling: 10.231.0.4
+  wireguard: 10.231.0.5
+
 domains:
   main: rehearsal.localhost
   signaling: signaling.rehearsal.localhost

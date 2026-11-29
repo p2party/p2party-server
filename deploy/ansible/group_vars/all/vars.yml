@@ -37,12 +37,22 @@ users:
 # Network Configuration
 # ------------------------------------------------------------------------------
 network:
-  range: 10.231.0.0/24
-  postgres: 10.231.0.2
-  coturn: 10.231.0.3
-  signaling: 10.231.0.4
-  wireguard: 10.231.0.5
-  postgres_ip: 10.231.0.2
+  range: "{{ private_network }}"
+  postgres: >-
+    {{ hostvars[groups['databases_production'][0]].private_ip
+       | default(hostvars[groups['databases_production'][0]].ansible_host) }}
+  coturn: >-
+    {{ hostvars[groups['turn_production'][0]].private_ip
+       | default(hostvars[groups['turn_production'][0]].ansible_host) }}
+  signaling: >-
+    {{ hostvars[groups['signaling_production'][0]].private_ip
+       | default(hostvars[groups['signaling_production'][0]].ansible_host) }}
+  wireguard: >-
+    {{ hostvars[groups['wireguard_production'][0]].private_ip
+       | default(hostvars[groups['wireguard_production'][0]].ansible_host) }}
+  postgres_ip: >-
+    {{ hostvars[groups['databases_production'][0]].private_ip
+       | default(hostvars[groups['databases_production'][0]].ansible_host) }}
 
 # ------------------------------------------------------------------------------
 # Service Ports

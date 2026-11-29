@@ -504,6 +504,19 @@ describe("production deployment contract", () => {
     for (const play of [deploy, initialSetup, installPostgres])
       expect(play).toContain("import_playbook: postgres-tls.yml");
     expect(postgresTls).toContain("subjectAltName=IP:{{ network.postgres }}");
+    const serviceVars = readAnsible("group_vars/all/vars.yml");
+    expect(serviceVars).toContain('range: "{{ private_network }}"');
+    expect(serviceVars).toContain(
+      "hostvars[groups['databases_production'][0]].ansible_host",
+    );
+    const cert = postgresTls.indexOf("Create a local database trust anchor");
+    for (const guard of [
+      "Verify the database network before changing PostgreSQL TLS",
+      "Verify the database access subnet includes both endpoints",
+    ]) {
+      expect(postgresTls.indexOf(guard)).toBeGreaterThan(-1);
+      expect(postgresTls.indexOf(guard)).toBeLessThan(cert);
+    }
     expect(postgresTls).toContain("insertbefore: BOF");
     expect(postgresTls).toContain(
       "hostnossl all all {{ network.range }} reject",
