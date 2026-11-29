@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
 import { chargeCreation } from "../db/creationWindow";
-import { requireLiveWorker, WORKER_LEASE_MS } from "../db/workerLease";
+import { requireLiveWorker } from "../db/workerLease";
 import { createIntervalReport } from "./logCounters";
 import { SERVER_ID } from "../serverId";
 import { admissionLimits } from "./admission";
@@ -113,15 +113,25 @@ const reportReplacedIdentities = createIntervalReport(
 );
 
 /**
- * Make room at the identity ceiling for a new identity: remove the `count`
- * least recently active identities (oldest last authentication first,
- * through the (lastPing, id) index) that hold no live lease anywhere in the
- * fleet, that is whose claim is null or names a worker whose lease has
- * expired. An identity whose claim names a live worker, on any worker, is
- * never removed. A removed identity's memberships and challenges go with it
- * (cascades) and so do the rows queued for it, in the caller's transaction.
- * It registers again at its next login, as a new identity, and its client
- * rejoins its rooms. Returns how many were removed.
+ * Make room at the identity ceiling for a new identity: remove at most
+ * `count` of the least recently active identities (oldest last
+ * authentication first) that meet every condition of the offline prune:
+ *
+ * - offline: no routing claim. An identity whose claim still names an
+ *   expired worker is not yet a candidate: its "updatedAt" dates from its
+ *   claim, not from its going offline, and the sweep clears such a claim
+ *   within a lease and a heartbeat (src/db/workerLease.ts), restarting the
+ *   clock; a claim on a live worker is never touched;
+ * - offline for at least MINIMUM_OFFLINE_MS (10 minutes) by the database's
+ *   clock ("updatedAt" is bumped on authentication, claim and release, and
+ *   holds UTC, as Prisma writes it), so every identity of a worker that just
+ *   restarted has time to come back;
+ * - in no room, and with no frame queued for it.
+ *
+ * Its challenges go with it (a cascade), in the caller's transaction. When
+ * no identity qualifies nothing is removed, and the caller refuses the
+ * newcomer as overloaded (1013), as before. A removed identity registers
+ * again at its next login, as a new identity. Returns how many were removed.
  */
 export const replaceInactiveIdentities = async (
   tx: Pick<ProcessPrismaClient, "$queryRaw">,
@@ -130,21 +140,16 @@ export const replaceInactiveIdentities = async (
   const rows = await tx.$queryRaw<{ removed: bigint }[]>`
     WITH victims AS (
       SELECT p.id FROM "Peer" p
-      WHERE NOT EXISTS (
-        SELECT 1 FROM "Worker" w
-        WHERE w."serverId" = p."serverId"
-          AND w."lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond'
-      )
+      WHERE p."serverId" IS NULL
+        AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${MINIMUM_OFFLINE_MS} * interval '1 millisecond'
+        AND NOT EXISTS (SELECT 1 FROM "_PeerRooms" m WHERE m."A" = p.id)
+        AND NOT EXISTS (SELECT 1 FROM "PendingSignal" s WHERE s."targetPeerId" = p.id)
       ORDER BY p."lastPing", p.id
       LIMIT ${count}
-    ), queued AS (
-      DELETE FROM "PendingSignal" s USING victims v
-      WHERE s."targetPeerId" = v.id
-      RETURNING 1
     ), removed AS (
       DELETE FROM "Peer" p USING victims v WHERE p.id = v.id RETURNING 1
     )
-    SELECT (SELECT count(*) FROM removed) AS removed, (SELECT count(*) FROM queued) AS queued`;
+    SELECT count(*) AS removed FROM removed`;
   return Number(rows[0]?.removed ?? 0);
 };
 
@@ -242,8 +247,9 @@ export const createPersistVerifiedIdentity =
               }
             }
             // Still at the ceiling: the newcomer replaces the least recently
-            // active identities that hold no live lease anywhere in the
-            // fleet (replaceInactiveIdentities), never a connected one.
+            // active identity that is offline past the reconnect grace, in
+            // no room and with nothing queued (replaceInactiveIdentities),
+            // never a connected one.
             if (identities >= maxIdentities && makeRoom) {
               const removed = await makeRoom(
                 transaction,
@@ -252,8 +258,7 @@ export const createPersistVerifiedIdentity =
               replaced += removed;
               identities -= removed;
             }
-            // Nothing left to replace (every identity is connected): the
-            // newcomer is refused. A lowered ceiling may require several
+            // Nothing left to replace: the newcomer is refused (1013). A lowered ceiling may require several
             // bounded passes. Commit the removals even when this request
             // still cannot claim a slot.
             if (identities >= maxIdentities) return null;

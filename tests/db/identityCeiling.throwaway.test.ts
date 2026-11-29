@@ -2,7 +2,8 @@
  * A full identity table makes room (peerIdentity.ts
  * replaceInactiveIdentities): a new identity at the ceiling replaces the
  * least recently active identity that holds no live lease anywhere in the
- * fleet. Real workers, MAX_PERSISTENT_IDENTITIES lowered so the table fills.
+ * fleet, is offline past the reconnect grace, is in no room and has nothing
+ * queued. Real workers, MAX_PERSISTENT_IDENTITIES lowered so the table fills.
  */
 import { afterEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
@@ -43,23 +44,25 @@ const start = async () => {
 };
 
 /**
- * Fill the table with an attacker's idle identities: no claim, a membership
- * each (so the memberless tier cannot prune them) and a last login more
- * recent than `after`.
+ * Fill the table with an attacker's idle identities: no claim, in no room,
+ * offline for an hour by the database's clock, each last login more recent
+ * than `lastPing`.
  */
 const fillWithIdle = async (count: number, lastPing: number) => {
-  const room = await database!.prisma.room.create({
-    data: { identifier: randomBytes(64).toString("hex") },
-  });
   for (let i = 0; i < count; i++)
-    await database!.prisma.peer.create({
-      data: {
-        publicKey: randomBytes(32).toString("hex"),
-        lastPing: BigInt(lastPing + i),
-        rooms: { connect: { id: room.id } },
-      },
-    });
+    await database!.client.query(
+      `INSERT INTO "Peer" (id, "publicKey", "lastPing", "updatedAt")
+       VALUES (gen_random_uuid(), $1, $2, (now() AT TIME ZONE 'UTC') - interval '1 hour')`,
+      [randomBytes(32).toString("hex"), lastPing + i],
+    );
 };
+
+/** As if `peerId` went offline `minutes` ago, by the database's clock. */
+const offlineSince = (peerId: string, minutes: number) =>
+  database!.client.query(
+    `UPDATE "Peer" SET "updatedAt" = (now() AT TIME ZONE 'UTC') - $2::integer * interval '1 minute' WHERE id = $1`,
+    [peerId, minutes],
+  );
 
 const identities = () => database!.prisma.peer.count();
 const exists = async (peerId: string) =>
@@ -79,7 +82,7 @@ describeWithThrowawayPostgres("a full identity table", () => {
     expect(await exists(honest.id.peerId)).toBe(true);
   }, 60_000);
 
-  test("an identity connected on another worker is never removed by a flood of new ones, and one removed while offline registers again and rejoins its room", async () => {
+  test("an identity connected on another worker is never removed by a flood of new ones, and one removed while offline registers again and rejoins the room it had left", async () => {
     database = await freshDatabase();
     const flooded = await start();
     const other = await start();
@@ -92,15 +95,32 @@ describeWithThrowawayPostgres("a full identity table", () => {
     const locator = roomLocator();
     const room = await joinRoom(offline, locator);
     expect(room.type).toBe("roomId");
+    // It leaves its room (the app keeps it open, to rejoin later) and goes
+    // offline for longer than the reconnect grace.
+    offline.send({
+      type: "leaveRoom",
+      fromPeerId: offlineId.peerId,
+      roomLocator: locator,
+      roomLeaveId: crypto.randomUUID(),
+      protocolVersion: 5,
+    });
+    await offline.next("roomLeft");
     offline.close();
     await offline.closedAt;
+    await Bun.sleep(300);
+    await offlineSince(offlineId.peerId, 11);
     await fillWithIdle(CEILING - 2, Date.now());
     expect(await identities()).toBe(CEILING);
 
     // The flood: new identities from many sources, each at the ceiling.
+    // Each closes and then counts as offline past the grace, so the next one
+    // may replace it.
     for (let i = 0; i < CEILING + 5; i++) {
       const attacker = await login(flooded, { ip: `10.${String(i + 1)}.0.1` });
       attacker.close();
+      await attacker.closedAt;
+      await Bun.sleep(50);
+      await offlineSince(attacker.id.peerId, 11);
     }
     expect(await identities()).toBeLessThanOrEqual(CEILING);
     expect(await exists(connected.id.peerId)).toBe(true);

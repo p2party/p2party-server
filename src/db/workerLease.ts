@@ -64,7 +64,8 @@ async function retire(tx: Query, id: string) {
       SELECT id, "socketGeneration" FROM "Peer" WHERE "serverId"=${id}
       ORDER BY id LIMIT ${SWEEP_PEERS} FOR UPDATE
     ), cleared AS (
-      UPDATE "Peer" p SET "serverId"=NULL, "socketGeneration"=NULL, "updatedAt"=now()
+      UPDATE "Peer" p SET "serverId"=NULL, "socketGeneration"=NULL,
+        "updatedAt"=now() AT TIME ZONE 'UTC'
       FROM departing d WHERE p.id=d.id AND p."serverId"=${id}
       RETURNING p.id, d."socketGeneration" AS generation
     ), frames AS (
