@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { describe } from "bun:test";
 
 import pg from "pg";
+import { MAINTENANCE_LOCK, MAINTENANCE_TASKS } from "../../src/db/maintenance";
 import { PrismaPg } from "@prisma/adapter-pg";
 
 import { PrismaClient } from "../../src/generated/prisma/client/client";
@@ -141,6 +142,15 @@ export interface ThrowawayDatabase {
   prisma: PrismaClient;
   drop(): Promise<void>;
 }
+
+/** A ceiling test needs expired rows present when a new login arrives.
+ * The real startup/periodic sweep skips this database while the fixture
+ * connection owns its session lock. drop() closes the connection. */
+export const holdRetentionForAdmissionTest = (db: ThrowawayDatabase) =>
+  db.client.query("SELECT pg_advisory_lock($1::integer, $2::integer)", [
+    MAINTENANCE_LOCK,
+    MAINTENANCE_TASKS.retention,
+  ]);
 
 /**
  * A new database on the throwaway server, with `migrations` applied through

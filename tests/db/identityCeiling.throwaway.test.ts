@@ -5,12 +5,13 @@
  * fleet, is offline past the reconnect grace, is in no room and has nothing
  * queued. Real workers, MAX_PERSISTENT_IDENTITIES lowered so the table fills.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
 import {
   describeWithThrowawayPostgres,
   freshDatabase,
+  holdRetentionForAdmissionTest,
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
@@ -69,8 +70,11 @@ const exists = async (peerId: string) =>
   (await database!.prisma.peer.count({ where: { id: peerId } })) === 1;
 
 describeWithThrowawayPostgres("a full identity table", () => {
-  test("a new honest identity logs in and joins a room when the table is full of idle identities", async () => {
+  beforeEach(async () => {
     database = await freshDatabase();
+    await holdRetentionForAdmissionTest(database);
+  });
+  test("a new honest identity logs in and joins a room when the table is full of idle identities", async () => {
     const worker = await start();
     await fillWithIdle(CEILING, Date.now() - 3_600_000);
     expect(await identities()).toBe(CEILING);
@@ -83,7 +87,6 @@ describeWithThrowawayPostgres("a full identity table", () => {
   }, 60_000);
 
   test("an identity connected on another worker is never removed by a flood of new ones, and one removed while offline registers again and rejoins the room it had left", async () => {
-    database = await freshDatabase();
     const flooded = await start();
     const other = await start();
     // Both honest identities log in before the flood, so their last logins

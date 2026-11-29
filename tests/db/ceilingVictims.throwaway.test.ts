@@ -16,6 +16,7 @@ import {
 import {
   describeWithThrowawayPostgres,
   freshDatabase,
+  holdRetentionForAdmissionTest,
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
@@ -182,6 +183,7 @@ describeWithThrowawayPostgres("who a newcomer at the ceiling replaces", () => {
   test("two workers racing at the ceiling never replace more identities than they admit", async () => {
     database = await freshDatabase();
     const db = database;
+    await holdRetentionForAdmissionTest(db);
     const ceiling = 20;
     for (let i = 0; i < 2; i++)
       workers.push(
