@@ -98,3 +98,38 @@ jobs:
           npm ci --prefix clients/evm
           npm test --prefix clients/evm
           npm run test:validator --prefix clients/evm
+
+  ledger-v2:
+    name: Ledger v2 worker and commitment vectors
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - name: Check out the native worker and its pinned submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: p2party/libdemos
+          ref: 44a0687b7290b6d658888d6b5a771a11ffde67fe
+          path: .cache/ledger-v2-source
+          submodules: true
+          persist-credentials: false
+      - name: Build the native worker for this runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libssl-dev cmake ninja-build
+          cmake -S .cache/ledger-v2-source -B "$RUNNER_TEMP/v2-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEMOS_BUILD_LEDGER=ON
+          cmake --build "$RUNNER_TEMP/v2-build" --target demos-ledger-worker --parallel 4
+      - name: Verify all reference moves through the Bun pool
+        run: |
+          set -euo pipefail
+          worker="$RUNNER_TEMP/v2-build/ledger/demos-ledger-worker"
+          export P2PARTY_TEST_V2_WORKER="$worker"
+          export P2PARTY_TEST_V2_SHA256="$(sha256sum "$worker" | cut -d' ' -f1)"
+          export P2PARTY_TEST_V2_VECTORS="$GITHUB_WORKSPACE/.cache/ledger-v2-source/ledger/vectors/v2.json"
+          bun --no-env-file test ./tests/ledger
