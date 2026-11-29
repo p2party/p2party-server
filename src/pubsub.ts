@@ -574,9 +574,6 @@ export const initPubSub = async (): Promise<void> => {
   pendingSignalSweep = startRoutingMaintenance(async () => {
     await sweepStalePendingSignals();
     await expireCreationWindows(prisma);
-    // Each commit retires at most eight identities and records their departure
-    // frames atomically. Other workers may finish subsequent batches.
-    while (await retireWorker(prisma)) {}
   });
   claimReconciliation = startClaimReconciliation();
 };

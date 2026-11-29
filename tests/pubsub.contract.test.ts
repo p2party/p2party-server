@@ -105,15 +105,20 @@ describe("cross-instance signal routing", () => {
 });
 
 describe("data ownership", () => {
-  test("routing maintenance runs lease expiry after queue retention", () => {
+  test("liveness is the lease alone: no LISTEN session is consulted, and expired workers are swept after each renewal", () => {
+    // Behaviour: tests/db/workerLiveness.throwaway.test.ts.
     const init = /export const initPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
     expect(init.indexOf("sweepStalePendingSignals()")).toBeGreaterThan(
       init.indexOf("startRoutingMaintenance(async"),
     );
-    expect(init.indexOf("retireWorker(prisma)")).toBeGreaterThan(
-      init.indexOf("sweepStalePendingSignals()"),
-    );
     expect(pubsub).not.toContain("pg_stat_activity");
+    const lease = readFileSync(join(srcRoot, "db", "workerLease.ts"), "utf8");
+    expect(lease).not.toContain("pg_stat_activity");
+    const tick =
+      /const tick = setInterval\([\s\S]*?WORKER_HEARTBEAT_MS\);/.exec(
+        lease,
+      )?.[0];
+    expect(tick).toContain("sweep()");
   });
   test("shutdown deletes only this instance's rows", () => {
     const body =

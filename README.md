@@ -1121,13 +1121,46 @@ live across workers. If the `NOTIFY` is lost, the owner's 5-second safety poll
 reads the row. If the row is never read (it is swept after 120 seconds, or the
 owner could not reach PostgreSQL), every worker's claim reconciliation, run
 every 30 seconds, closes each current socket whose row another worker now
-claims. A cleared claim closes with retryable code 1012. Every worker renews
-its PostgreSQL lease every 10 seconds. Twenty seconds without a successful
-renewal closes its sockets with 1012 and suspends new upgrades until it
-reclaims its lease. PostgreSQL expires a remote owner after 30 seconds.
-The next 30-second sweep clears expired claims and schedules one departure
-per remaining online room member. Database commit and queue delays add to
-those timings.
+claims, and each current socket whose claim is gone (a worker retired it as
+expired) with retryable code 1012, so the client claims again. See
+"Worker liveness" for the lease that decides which claims are abandoned.
+
+### Worker liveness
+
+Every worker holds a lease: a `Worker` row it renews through the Prisma pool
+every `WORKER_HEARTBEAT_MS` (10 seconds), stamped with PostgreSQL's clock.
+The login transaction that writes a claim takes a share lock on that row and
+fails unless the lease is live.
+A worker whose row was last renewed more than `WORKER_LEASE_MS` (30 seconds)
+ago by PostgreSQL's clock is expired. No worker's own clock decides another
+worker's liveness, and `pg_stat_activity` is not consulted.
+
+- **Self-fencing.** A worker whose last successful renewal was requested
+  more than `WORKER_SELF_FENCE_MS` (20 seconds) ago by its own monotonic clock
+  closes every socket with retryable code 1012, refuses upgrades with 503 and
+  `Retry-After: 1`, and handles no frame. It serves again only once a renewal
+  succeeds, as a fresh worker: it first retires its own old claims, as below.
+  The fence comes 10 seconds before the lease can expire, so no worker acts on
+  a claim that others may already treat as abandoned.
+- **Sweeping.** After each successful renewal, every worker sweeps the expired
+  ones: in transactions of 8 claims, it clears each expired worker's claims
+  and, in the same statement, queues one `peerLeft` with reason `offline` for
+  every room member on a live worker; then it deletes the expired worker's
+  queued rows and its row. Two sweepers never retire the same worker at once,
+  and a claim is cleared, and its departures queued, exactly once. A killed
+  worker's peers are therefore announced offline within `WORKER_LEASE_MS` +
+  `WORKER_HEARTBEAT_MS` (40 seconds) of its last renewal, plus commit and
+  queue delays. A claim whose server id has no row at all is given an expired
+  row first, so it is retired the same way.
+- **Frames for an expired worker** are not queued: the row and its wake-up
+  are inserted only while the target worker's lease is live. The sender hears
+  of the peer's departure from the sweep's `peerLeft`.
+- A worker whose LISTEN connection drops keeps its lease, which goes through
+  the pool, so no other worker's start or sweep clears its claims.
+
+The three timings are environment variables, in milliseconds from 100 to
+600,000; `WORKER_HEARTBEAT_MS` < `WORKER_SELF_FENCE_MS` < `WORKER_LEASE_MS`
+must hold, or the worker refuses to start.
 
 Every later frame must come from the current socket in its worker's registry.
 A bounded FIFO orders frames on each connection. A room join or leave also
@@ -1193,12 +1226,12 @@ of them except `Challenge`.
   are deleted wherever they are addressed, oldest first through an index on
   `createdAt`, in statements of at most 1,000 rows and at most 10,000 rows per
   run. No row therefore lives longer than about 150 seconds unless more than
-  10,000 rows age out within one 30-second period. The recurring lease sweep also deletes rows addressed
-  to expired owners. A dedicated notification connection reconnects with
-  jittered delays between 50 ms and 3 s. Polling continues during recovery.
-- **`Worker`** — one heartbeat row per process. PostgreSQL's clock timestamps
-  each renewal and every remote expiry check. The worker bounds its own
-  outage with an elapsed-time clock starting when it requested the renewal.
+  10,000 rows age out within one 30-second period. Retiring an expired worker
+  also deletes the rows addressed to it. A dedicated notification connection
+  reconnects with jittered delays between 50 ms and 3 s; the safety poll
+  delivers while it does.
+- **`Worker`** — one lease row per process: its `serverId`, when it started
+  and when it last renewed, by PostgreSQL's clock (see "Worker liveness").
 - **`Challenge`** — declared in the schema, but the running server never writes
   it. Challenge nonces live on the socket
   ([`src/utils/socketAuth.ts`](src/utils/socketAuth.ts)) and are discarded when

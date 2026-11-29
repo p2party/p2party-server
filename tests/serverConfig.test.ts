@@ -44,9 +44,26 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     ["MAX_CONNECTIONS", "unknown"],
     ["SIGNALING_TRUSTED_ORIGINS", "p2party.com"],
     ["SIGNALING_ALLOWED_ORIGINS", "https://p2party.com/app"],
+    [
+      "DATABASE_URL",
+      "postgresql://u:config-secret@127.0.0.1:1/app?sslmode=disable&connection_limit=0",
+    ],
+    ["WORKER_HEARTBEAT_MS", "99"],
+    // The self-fence must come before the lease expires (default 30000).
+    ["WORKER_SELF_FENCE_MS", "30000"],
+    ["WORKER_LEASE_MS", "15000"],
   ] as const) {
     const result = check({ ...valid, [name]: value });
     expect(result.exitCode, name).toBe(1);
     expect(result.stderr.toString(), name).not.toContain("config-secret");
   }
+});
+
+test("the worker lease timings default to 10, 20 and 30 seconds", async () => {
+  const lease = await import("../src/db/workerLease");
+  expect([
+    lease.WORKER_HEARTBEAT_MS,
+    lease.WORKER_SELF_FENCE_MS,
+    lease.WORKER_LEASE_MS,
+  ]).toEqual([10_000, 20_000, 30_000]);
 });

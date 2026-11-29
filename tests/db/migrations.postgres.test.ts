@@ -52,8 +52,13 @@ describe("prisma migrations", () => {
     expect(models).toContain("Challenge");
     expect(models).toContain("PendingSignal");
 
+    // A migration added since 0.1.4 must be able to run again after a
+    // failure (tests/db/migrationRerun.throwaway.test.ts), so it creates its
+    // table only if it is missing.
     for (const model of models)
-      expect(migrationSql).toContain(`CREATE TABLE "${model}"`);
+      expect(migrationSql).toMatch(
+        new RegExp(`CREATE TABLE (IF NOT EXISTS )?"${model}"`),
+      );
   });
 
   test("the multi-instance routing columns exist", () => {
