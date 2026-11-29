@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## [Unreleased]
 
+Added a local v2 move checker. Its read-only worker pool checks two independent pins, reuses processes, limits concurrent checks and retries a failed process once. Its command reports acceptance, protocol rejection and local failure separately. All 259 native reference cases agreed, including the identifiers of accepted outputs. Public Testnet 1 continues to use the deployed verifier. [Operator instructions](src/ledger/v2/README.md)
+
 The website redirect rules now cover the about, changelog, developers, security, self-hosting and token pages. When enabled, a link such as `/security?lang=en` retains its query through the redirect to the HTTPS directory. On November 29 the deployment token still received HTTP 403 when reading this Cloudflare phase. The rules have passed the Terraform tests and await activation. [Deployment procedure](deploy/README.md#frontend-https-and-tls)
 
 ## [0.3.0] — 2026-11-29

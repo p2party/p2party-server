@@ -24,6 +24,7 @@
   "scripts": {
     "ledger:checkpoint": "node tools/ledger-checkpoint.mjs",
     "ledger:verify-peer": "bun run src/ledger/verifyPeer.ts",
+    "ledger:v2:verify": "bun --no-env-file tools/ledger-v2-verify.ts",
     "start": "bun run src/index.ts",
     "dev": "bun --watch src/index.ts",
     "db:generate": "prisma generate --schema prisma/schema.prisma",
