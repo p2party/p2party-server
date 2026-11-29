@@ -87,10 +87,18 @@ const connect = (ip: string, paused: boolean) =>
 
 /** Queue unsent bytes on the server side of `ws` until Bun holds some. */
 const backlog = async (ws: P2PartyWSClient) => {
-  for (let i = 0; i < 40 && !mayLinger(ws); i++) {
-    sendBounded(ws, "x".repeat(64 * 1024));
-    await Bun.sleep(5);
+  const frame = "x".repeat(64 * 1024);
+  // Loopback socket buffers are autotuned on Linux. A short-lived queue can
+  // drain into the peer's kernel even after its application stops reading.
+  for (let i = 0; i < 512; i++) {
+    if (!sendBounded(ws, frame))
+      throw new Error("Socket closed before the shutdown probe");
+    if (mayLinger(ws)) {
+      await Bun.sleep(60);
+      if (mayLinger(ws) && ws.getBufferedAmount() > 0) return;
+    }
   }
+  throw new Error("Paused client still drained 32 MiB of test data");
 };
 
 const clients: net.Socket[] = [];

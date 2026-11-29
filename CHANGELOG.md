@@ -4,10 +4,14 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.3.0
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.4.0
 speak signaling protocol 5.
 
-## [Unreleased]
+## [0.4.0] — 2026-11-30
+
+Testnet 1 activates owner-signed upgrades and native payments at height 4. The original genesis, all three earlier receipts and 128 whole units carry forward. Both the writer and replaying replicas enforce the same boundary. A persisted PostgreSQL rule also prevents a previous writer from extending the legacy chain after activation. [Network rules and RPC](src/ledger/v2/TESTNET1.md)
+
+The ethers and viem adapter now signs and identifies both record types. It uses native cryptography and sends the original binary directly to the verifier. On an M2 Max with Bun 1.4.5, serializing the two signature suites into worker frames took 1.33 and 1.65 microseconds. [Benchmark and method](src/ledger/v2/TESTNET1.md#codec-measurements)
 
 Added a local v2 move checker. Its read-only worker pool checks two independent pins, reuses processes, limits concurrent checks and retries a failed process once. Its command reports acceptance, protocol rejection and local failure separately. All 259 native reference cases agreed, including the identifiers of accepted outputs. Public Testnet 1 continues to use the deployed verifier. [Operator instructions](src/ledger/v2/README.md)
 

@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { execFileSync } from "node:child_process";
+import {
+  testnet1Upgrade,
+  type UpgradeNetwork,
+} from "../../clients/evm/src/upgrade";
 
 export class RpcError extends Error {
   constructor(
@@ -51,6 +55,11 @@ export type LedgerConfig = {
   genesisHash: string;
   verifier: string;
   corsOrigins: string[];
+  upgrade?: UpgradeNetwork & {
+    executable: string;
+    sha256: string;
+    rulesDigest: string;
+  };
 };
 
 // Canonical genesis fingerprint shared by node startup, replay and the wallet.
@@ -218,6 +227,25 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
     units,
   };
   const genesisHash = genesisFingerprint(config);
+  let upgrade: LedgerConfig["upgrade"];
+  if (env.LEDGER_V2_ACTIVATION_HEIGHT !== undefined) {
+    if (
+      env.LEDGER_V2_ACTIVATION_HEIGHT !== "4" ||
+      chainId !== testnet1Upgrade.chainId ||
+      "0x" + genesisHash !== testnet1Upgrade.genesisHash ||
+      !env.LEDGER_V2_WORKER ||
+      !isAbsolute(env.LEDGER_V2_WORKER) ||
+      !/^[0-9a-f]{64}$/.test(env.LEDGER_V2_SHA256 ?? "")
+    )
+      throw new Error(
+        "Invalid Testnet 1 upgrade identity, height or native worker pin",
+      );
+    upgrade = {
+      ...testnet1Upgrade,
+      executable: env.LEDGER_V2_WORKER,
+      sha256: env.LEDGER_V2_SHA256!,
+    };
+  }
   if (
     execFileSync(verifier, ["--version"], {
       timeout: 2000,
@@ -232,6 +260,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
     ...config,
     genesisHash,
     verifier,
+    ...(upgrade && { upgrade }),
     corsOrigins: ledgerCorsOrigins(env.LEDGER_CORS_ORIGINS),
   };
 }

@@ -120,3 +120,51 @@
   become: true
   become_user: "{{ app.user }}"
   changed_when: false
+
+- name: Stage the Testnet 1 v2 native verifier
+  when: ledger_testnet1_upgrade | default(false) | bool
+  block:
+    - name: Create content-addressed worker directory
+      ansible.builtin.file:
+        path: "/opt/p2party-ledger/{{ ledger_v2_worker_sha256 }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Download the published native worker archive with its release checksum
+      ansible.builtin.get_url:
+        url: https://github.com/p2party/libdemos/releases/download/ledger-worker-v2-preview.2/p2party-ledger-worker-linux-x86_64.tar.gz
+        dest: "{{ playbook_dir }}/../builds/{{ ledger_v2_worker_sha256 }}.tar.gz"
+        checksum: sha256:db811a27001355ba812cafe3aa92410353083e6340176c7d4396813cc4dd93b6
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+    - name: Unpack only the standalone verifier
+      ansible.builtin.unarchive:
+        src: "{{ playbook_dir }}/../builds/{{ ledger_v2_worker_sha256 }}.tar.gz"
+        dest: "/opt/p2party-ledger/{{ ledger_v2_worker_sha256 }}"
+        remote_src: false
+        include: [demos-ledger-worker]
+        owner: root
+        group: root
+        mode: "0555"
+    - name: Verify installed worker checksum
+      ansible.builtin.stat:
+        path: "{{ ledger_v2_worker_path }}"
+        checksum_algorithm: sha256
+      register: installed_v2
+      failed_when: installed_v2.stat.checksum != ledger_v2_worker_sha256
+    - name: Check the worker and its cryptographic rules under the service account
+      ansible.builtin.command:
+        argv: ["{{ ledger_v2_worker_path }}", "--rules"]
+      become_user: "{{ app.user }}"
+      changed_when: false
+      register: installed_v2_rules
+      failed_when: installed_v2_rules.rc != 0 or installed_v2_rules.stdout | trim != '8da203c0ec75da7f6279683f2449abe69affd8b4634855ec217d0a12989fef66fe8e38fac7930fd1942a49c3e95479ba41661da2962fb9a49b6802e80a322b1d'
+    - name: Verify published signature vectors with the deployed post-quantum provider
+      ansible.builtin.script: >-
+        {{ playbook_dir }}/../files/check-ledger-v2-worker.py {{ ledger_v2_worker_path }} /opt/p2party-ledger/{{ ledger_verifier_sha256 }}/vectors-v1.json
+      become_user: "{{ app.user }}"
+      changed_when: false

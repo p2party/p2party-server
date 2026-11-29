@@ -163,6 +163,7 @@ test("the IPC encoder preserves uint64 and refuses ambiguous fields", () => {
 });
 
 type Vector = MoveCheck & {
+  wire: string;
   name: string;
   code: number;
   result?: {

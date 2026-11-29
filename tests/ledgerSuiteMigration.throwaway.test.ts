@@ -74,7 +74,7 @@ databaseTest(
       await db.client.query(`
       ALTER TABLE p2party_ledger.units DROP CONSTRAINT units_known_suite_v2,
         ADD CONSTRAINT units_suite_check CHECK (suite IN (1,2));
-      ALTER TABLE p2party_ledger.transfers DROP CONSTRAINT transfers_known_size_v2,
+      ALTER TABLE p2party_ledger.transfers DROP CONSTRAINT transfers_known_wire,
         ADD CONSTRAINT transfers_wire_check CHECK (octet_length(wire) IN (5505,16516));
     `);
       const first = await store.submit(wire(data.first)),
@@ -108,11 +108,11 @@ databaseTest(
         }>(`
         SELECT conname, oid::text, convalidated FROM pg_constraint
         WHERE conrelid IN ('p2party_ledger.units'::regclass, 'p2party_ledger.transfers'::regclass)
-          AND conname IN ('units_suite_check','transfers_wire_check','units_known_suite_v2','transfers_known_size_v2')
+          AND conname IN ('units_suite_check','transfers_wire_check','units_known_suite_v2','transfers_known_size_v2','transfers_known_wire')
         ORDER BY conname
       `);
         expect(rows.map((row) => row.conname)).toEqual([
-          "transfers_known_size_v2",
+          "transfers_known_wire",
           "units_known_suite_v2",
         ]);
         expect(rows.every((row) => row.convalidated)).toBe(true);
@@ -129,7 +129,7 @@ databaseTest(
         db.client.query(
           "UPDATE p2party_ledger.transfers SET wire='\\x00' WHERE height=1",
         ),
-      ).rejects.toThrow("transfers_known_size_v2");
+      ).rejects.toThrow("transfers_known_wire");
       expect(await store.transfer(1n)).toEqual(before[0]);
     } finally {
       await store?.close();

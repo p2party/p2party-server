@@ -13,5 +13,9 @@ export function nodeSigner(privateKey: KeyObject): LocalSigner {
   const publicKey = createPublicKey(privateKey).export({
     format: "raw-public",
   });
-  return { suite, publicKey, sign: (digest) => sign(null, digest, privateKey) };
+  return {
+    suite,
+    publicKey,
+    sign: (digest, context) => sign(null, digest, { key: privateKey, context }),
+  };
 }

@@ -23,7 +23,7 @@ export type MoveCheck = {
     consensus_suite: number;
     consensus_public_key: string;
   }[];
-  wire: string;
+  wire: string | Uint8Array;
 };
 
 export type MoveVerdict =
@@ -112,7 +112,25 @@ export function isHex(value: unknown, bytes: number): value is string {
 
 // This writes the IPC envelope. The signed move itself reaches C byte for byte.
 export function encodeCheckMove(check: MoveCheck): Buffer {
-  const buf = Buffer.alloc(4 + FRAME_LIMIT);
+  const { policy, auths, wire } = check;
+  if (!Array.isArray(auths) || auths.length > 16)
+    throw new RangeError("Expected at most 16 authorizer records");
+  if (typeof wire !== "string" && !(wire instanceof Uint8Array))
+    throw new TypeError("Invalid native transfer bytes");
+  const wireLength =
+    typeof wire === "string" ? wire.length / 2 : wire.byteLength;
+  // Header (67), wire length (4), and 143 fixed bytes per authorizer.
+  const size =
+    71 +
+    wireLength +
+    auths.reduce(
+      (n, a) =>
+        n + 143 + (a.public_key.length + a.consensus_public_key.length) / 2,
+      0,
+    );
+  if (!Number.isSafeInteger(size) || size > FRAME_LIMIT)
+    throw new RangeError("Invalid worker frame length");
+  const buf = Buffer.allocUnsafe(4 + size);
   let offset = 4;
   function integer(value: number, bytes: number) {
     if (!Number.isSafeInteger(value) || value < 0 || value >= 2 ** (8 * bytes))
@@ -140,9 +158,6 @@ export function encodeCheckMove(check: MoveCheck): Buffer {
     hex(value, bytes);
   }
 
-  const { policy, auths } = check;
-  if (!Array.isArray(auths) || auths.length > 16)
-    throw new RangeError("Expected at most 16 authorizer records");
   integer(1, 1);
   hex(policy.chain_id, 32);
   integer(policy.spend_suites, 4);
@@ -163,7 +178,14 @@ export function encodeCheckMove(check: MoveCheck): Buffer {
     integer(auth.consensus_suite, 1);
     field(auth.consensus_public_key, 2);
   }
-  field(check.wire, 4);
+  if (typeof wire === "string") field(wire, 4);
+  else {
+    integer(wireLength, 4);
+    buf.set(wire, offset);
+    offset += wireLength;
+  }
+  if (offset !== buf.length)
+    throw new Error("Incomplete native verifier frame");
   buf.writeUInt32BE(offset - 4);
   return buf.subarray(0, offset);
 }

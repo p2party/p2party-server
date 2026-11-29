@@ -40,3 +40,30 @@ END $$;
 ALTER TABLE p2party_ledger.units ADD COLUMN IF NOT EXISTS read_handle bytea
   CHECK (octet_length(read_handle)=20);
 CREATE INDEX IF NOT EXISTS units_read_handle ON p2party_ledger.units (read_handle);
+
+-- The height is persisted so a worker still running the old binary cannot
+-- append a legacy spend past activation during a rolling deployment.
+CREATE TABLE IF NOT EXISTS p2party_ledger.protocol_upgrade (
+  singleton boolean PRIMARY KEY CHECK (singleton),
+  height bigint NOT NULL CHECK (height>0),
+  rules bytea NOT NULL CHECK (octet_length(rules)=64)
+);
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='p2party_ledger.transfers'::regclass AND conname='transfers_known_size_v2') THEN
+    ALTER TABLE p2party_ledger.transfers DROP CONSTRAINT transfers_known_size_v2,
+      ADD CONSTRAINT transfers_known_wire CHECK (
+        (get_byte(wire,0)=1 AND octet_length(wire) IN (5505,16516,7463,30100))
+        OR (get_byte(wire,0)=80 AND octet_length(wire) BETWEEN 212 AND 32768));
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION p2party_ledger.check_transfer_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF (get_byte(NEW.wire,0)=80) <> EXISTS (SELECT FROM p2party_ledger.protocol_upgrade WHERE singleton AND height<=NEW.height) THEN
+    RAISE EXCEPTION 'Wrong transfer format at this height' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER enforce_transfer_version BEFORE INSERT ON p2party_ledger.transfers
+  FOR EACH ROW EXECUTE FUNCTION p2party_ledger.check_transfer_version();

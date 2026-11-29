@@ -4,6 +4,7 @@
 
 deployment_environment: production
 env_name: prod
+ledger_testnet1_upgrade: "{{ ledger_chain_id | default('') == '0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760' }}"
 
 # One process is the production correctness boundary until cross-worker
 # same-identity session and room-mutation fencing are implemented. The server's

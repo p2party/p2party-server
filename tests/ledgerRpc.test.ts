@@ -393,7 +393,9 @@ test("configuration methods and requests answered before any store call take no 
     "s1",
   );
   expect(batch.status).toBe(200);
-  expect(((await batch.json()) as unknown[]).length).toBe(3);
+  expect(((await batch.json()) as unknown[]).length).toBe(
+    RPC_CONFIGURATION_METHODS.length,
+  );
 });
 
 test("/rpc/health answers from a cached head without taking a slot", async () => {

@@ -1,4 +1,5 @@
 import { hasTransferHexLength, isSuite } from "../../clients/evm/src/suites.ts";
+import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
 import {
   bytes,
   hexQuantity,
@@ -99,6 +100,7 @@ export const RPC_SERVED_MARKS = 1024;
 export const RPC_SERVED_MARK_MS = 600_000;
 /** Methods answered from the configuration alone, without a dispatch slot. */
 export const RPC_CONFIGURATION_METHODS: readonly string[] = [
+  "demos_getProtocol",
   "demos_getGenesisHash",
   "demos_chainId",
   "eth_chainId",
@@ -488,6 +490,16 @@ async function call(
   signal: AbortSignal,
 ) {
   switch (method) {
+    case "demos_getProtocol": {
+      argumentsOf(params, 0);
+      const policy = store.config.upgrade;
+      return {
+        chainId: store.config.chainId,
+        genesisHash: "0x" + store.config.genesisHash,
+        activationHeight: policy?.activationHeight ?? null,
+        rulesDigest: policy?.rulesDigest ?? null,
+      };
+    }
     case "demos_getGenesisHash":
       argumentsOf(params, 0);
       return "0x" + store.config.genesisHash;
@@ -528,7 +540,13 @@ async function call(
     }
     case "demos_sendRawTransfer": {
       const [raw] = argumentsOf(params, 1);
-      if (typeof raw !== "string" || !hasTransferHexLength(raw.length))
+      if (
+        typeof raw !== "string" ||
+        !(
+          hasTransferHexLength(raw.length) ||
+          (store.config.upgrade && hasUpgradeHexLength(raw.length))
+        )
+      )
         throw invalidParams();
       const id = await store.submit(
         bytes(raw, (raw.length - 2) / 2),

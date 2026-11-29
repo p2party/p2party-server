@@ -1,4 +1,6 @@
-import { keccak_256 } from "@noble/hashes/sha3.js";
+import { nativeKeccak } from "../../clients/evm/native/wallet.mjs";
+import { validateUpgrade } from "./v2/upgrade";
+import { createVerifierPool, type VerifierPool } from "./v2/verifierPool";
 import { Pool, type PoolClient } from "pg";
 import { postgresConnection } from "../db/ssl";
 import schema from "./schema.sql" with { type: "text" };
@@ -7,7 +9,9 @@ import { validateTransfer, type StoredUnit } from "./native";
 
 function handle(suite: number, commitment: Buffer): Buffer {
   return Buffer.from(
-    keccak_256(Buffer.concat([Buffer.from([suite]), commitment])).subarray(12),
+    nativeKeccak(Buffer.concat([Buffer.from([suite]), commitment])).subarray(
+      12,
+    ),
   );
 }
 const unitView = (u: StoredUnit) => ({
@@ -23,6 +27,7 @@ export const busy = () => new RpcError(-32005, "Validator busy; retry");
 
 export class LedgerStore {
   private readonly pool: Pool;
+  private worker?: VerifierPool;
   constructor(
     readonly config: LedgerConfig,
     dbUrl: string,
@@ -40,8 +45,8 @@ export class LedgerStore {
       console.error("p2party: idle ledger database connection failed"),
     );
   }
-  close() {
-    return this.pool.end();
+  async close() {
+    await Promise.all([this.pool.end(), this.worker?.close()]);
   }
   private async transaction<T>(
     work: (client: PoolClient) => Promise<T>,
@@ -110,6 +115,13 @@ export class LedgerStore {
   }
   async initialize(role: "writer" | "replica" = "writer") {
     const cfg = this.config;
+    if (cfg.upgrade && !this.worker)
+      this.worker = await createVerifierPool({
+        executable: cfg.upgrade.executable,
+        sha256: cfg.upgrade.sha256,
+        rulesDigest: cfg.upgrade.rulesDigest.slice(2),
+        size: 2,
+      });
     await this.transaction(async (c) => {
       await c.query("SELECT pg_advisory_xact_lock(1684368751, 1818584935)");
       const {
@@ -122,6 +134,36 @@ export class LedgerStore {
           "Ledger database role differs from the requested node role",
         );
       await c.query(schema);
+      const pinned = await c.query(
+        "SELECT height,rules FROM p2party_ledger.protocol_upgrade WHERE singleton",
+      );
+      const upgrade = cfg.upgrade;
+      if (pinned.rowCount) {
+        if (
+          !upgrade ||
+          BigInt(pinned.rows[0].height) !== BigInt(upgrade.activationHeight) ||
+          hex(pinned.rows[0].rules) !== upgrade.rulesDigest
+        )
+          throw new Error(
+            "Configured protocol differs from the stored ledger upgrade",
+          );
+      } else if (upgrade) {
+        const head = await c.query(
+          "SELECT height FROM p2party_ledger.chain WHERE singleton FOR UPDATE",
+        );
+        if (
+          head.rows[0] &&
+          BigInt(head.rows[0].height) >= BigInt(upgrade.activationHeight)
+        )
+          throw new Error("Cannot activate an upgrade retroactively");
+        await c.query(
+          "INSERT INTO p2party_ledger.protocol_upgrade(singleton,height,rules) VALUES(true,$1,$2)",
+          [
+            BigInt(upgrade.activationHeight).toString(),
+            bytes(upgrade.rulesDigest, 64),
+          ],
+        );
+      }
       if (role === "replica" && !identity.initialized)
         await c.query("CREATE TABLE p2party_ledger.replica ()");
       const existing = await c.query<{
@@ -274,7 +316,9 @@ export class LedgerStore {
   ) {
     // This unauthenticated field is only a lookup hint. The native verifier
     // authenticates the complete wire against the independently loaded unit.
-    const inputId = wire.subarray(34, 98);
+    const upgraded = wire[0] === 80;
+    const offset = upgraded ? (wire[1] === 67 ? 75 : 56) : 34;
+    const inputId = wire.subarray(offset, offset + 64);
     for (let attempt = 0; attempt < 3; attempt++) {
       signal?.throwIfAborted();
       const { rows } = await this.pool.query<
@@ -299,13 +343,23 @@ export class LedgerStore {
         throw new Error(
           "Peer receipt disagrees with the local input or height",
         );
-      const out = await validateTransfer(
-        this.config,
-        height,
-        input,
-        wire,
-        signal,
-      );
+      const policy = this.config.upgrade;
+      if (
+        upgraded !==
+        Boolean(policy && height >= BigInt(policy.activationHeight))
+      )
+        throw rejected();
+      const out =
+        upgraded && policy && this.worker
+          ? await validateUpgrade(
+              this.config,
+              policy,
+              this.worker,
+              height,
+              input,
+              wire,
+            )
+          : await validateTransfer(this.config, height, input, wire, signal);
       signal?.throwIfAborted();
       if (
         expected &&

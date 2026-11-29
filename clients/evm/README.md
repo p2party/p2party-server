@@ -1,5 +1,7 @@
 # Native ledger client for ethers and viem
 
+Testnet 1 supports the same ethers and viem JSON-RPC transports across the height-four upgrade. Call `demos_getProtocol`, use `signOwnershipClaim` with a legacy unit, or `signPaymentV2` with an upgraded unit and a new recipient commitment. Submit the result with `demos_sendRawTransfer` and retrieve its receipt by ID. The offline signing input includes the canonical genesis fingerprint, full native chain ID and activation height from `testnet1Upgrade`. [Protocol and reproducible measurements](../../src/ledger/v2/TESTNET1.md) · [Native crypto providers](native/README.md)
+
 This testnet package connects an ethers `BrowserProvider` or a viem `custom` transport to the validator's HTTPS `/rpc` endpoint. A balance is the integer weight of a whole native unit. The owner supplies a signature suite and a full 64-byte commitment. Each receive commitment can hold one unit once over its lifetime.
 
 ## Install and connect

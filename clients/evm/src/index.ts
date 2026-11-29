@@ -1,4 +1,6 @@
 import type { Suite } from "./suites.js";
+import { ledgerTransferIds } from "./upgrade.js";
+export * from "./upgrade.js";
 export const nativeCurrency = {
   name: "P2Party",
   symbol: "P2PARTY",
@@ -8,7 +10,6 @@ import {
   bytes,
   hex,
   quantity,
-  transferIds,
   type Hex,
   type TransferReceipt,
   type Unit,
@@ -27,6 +28,16 @@ export {
 } from "./wire.js";
 
 export type NativeRpcSchema = [
+  {
+    Method: "demos_getProtocol";
+    Parameters: [];
+    ReturnType: {
+      chainId: Hex;
+      genesisHash: Hex;
+      activationHeight: Hex | null;
+      rulesDigest: Hex | null;
+    };
+  },
   { Method: "demos_chainId"; Parameters: []; ReturnType: Hex },
   {
     Method: "demos_getHead";
@@ -156,10 +167,11 @@ export async function createLedgerTransport(options: {
         return rpc(method, params);
       case "demos_getUnit":
       case "demos_listUnspent":
+      case "demos_getProtocol":
         return rpc(method, params);
       case "demos_sendRawTransfer": {
         paramsOf(params, 1);
-        const { id } = transferIds(params[0], chainId);
+        const { id } = ledgerTransferIds(params[0], chainId);
         if ((await rpc(method, params)) !== id)
           throw new Error("Validator returned an unexpected native move ID");
         return id;
@@ -169,7 +181,7 @@ export async function createLedgerTransport(options: {
         paramsOf(params, 1);
         const r: TransferReceipt | null = await rpc(method, params);
         if (r === null) return null;
-        const ids = transferIds(r.wire, chainId);
+        const ids = ledgerTransferIds(r.wire, chainId);
         quantity(r.height);
         if (
           r.id !== ids.id ||

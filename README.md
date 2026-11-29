@@ -1,5 +1,7 @@
 # p2party-server
 
+Testnet 1 upgrades in place at height 4. Existing owners can prove possession and keep their unit under the same wallet key. The server validates subsequent whole-unit payments with its native post-quantum provider. [Wire format, replay and benchmarks](src/ledger/v2/TESTNET1.md) · [Wallet](https://p2party.com/wallet/)
+
 The protocol-v5 signaling server for p2party WebRTC room meshes. It
 authenticates each WebSocket with a fresh Ed25519 challenge, coordinates room
 membership, and forwards bounded WebRTC descriptions and ICE candidates only

@@ -1,4 +1,5 @@
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
+import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -140,7 +141,10 @@ export async function verifyPeer(
     if (
       peer.height !== number ||
       typeof peer.wire !== "string" ||
-      !hasTransferHexLength(peer.wire.length)
+      !(
+        hasTransferHexLength(peer.wire.length) ||
+        (store.config.upgrade && hasUpgradeHexLength(peer.wire.length))
+      )
     )
       throw new Error("Peer supplied an invalid receipt or a gap in history");
     const expected = {

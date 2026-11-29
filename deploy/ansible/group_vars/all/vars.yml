@@ -121,3 +121,5 @@ logging:
 # Resolved only when the operator explicitly enables the native ledger.
 ledger_verifier_path: "/opt/p2party-ledger/{{ ledger_verifier_sha256 }}/demos-ledger-verify"
 ledger_genesis_path: "/opt/p2party-ledger/genesis/{{ ledger_genesis_sha256 }}.json"
+ledger_v2_worker_sha256: "609f6db306e427a6249c4dbdc82be62a65e0a3b8dd86d2426a3fa909a1ca1cef"
+ledger_v2_worker_path: "/opt/p2party-ledger/{{ ledger_v2_worker_sha256 }}/demos-ledger-worker"

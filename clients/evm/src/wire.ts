@@ -1,12 +1,6 @@
 import { hasTransferHexLength, signatureSuites, type Suite } from "./suites.js";
-import { sha512 } from "@noble/hashes/sha2.js";
-import { keccak_256 } from "@noble/hashes/sha3.js";
-import {
-  bytesToHex,
-  concatBytes,
-  hexToBytes,
-  utf8ToBytes,
-} from "@noble/hashes/utils.js";
+import { nativeHash, nativeKeccak } from "../native/wallet.mjs";
+import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils.js";
 
 export type Hex = `0x${string}`;
 export type { Suite } from "./suites.js";
@@ -27,7 +21,10 @@ export type TransferReceipt = {
 export type LocalSigner = {
   suite: Suite;
   publicKey: Uint8Array;
-  sign: (digest: Uint8Array) => Uint8Array | Promise<Uint8Array>;
+  sign: (
+    digest: Uint8Array,
+    context?: Uint8Array,
+  ) => Uint8Array | Promise<Uint8Array>;
 };
 
 export const hex = (data: Uint8Array): Hex => `0x${bytesToHex(data)}`;
@@ -53,9 +50,10 @@ export function lengths(suite: Suite) {
   if (!entry) throw new Error("Unknown post-quantum suite");
   return entry;
 }
-function tagged(tag: string, data: Uint8Array) {
-  return sha512(concatBytes(Uint8Array.of(tag.length), utf8ToBytes(tag), data));
+export function tagged(tag: string, data: Uint8Array) {
+  return nativeHash(tag, data);
 }
+export const sha512 = (data: Uint8Array) => nativeHash("", data);
 export function normalizeOwner(owner: Owner): Owner {
   lengths(owner.suite);
   return { suite: owner.suite, commitment: hex(bytes(owner.commitment, 64)) };
@@ -63,7 +61,7 @@ export function normalizeOwner(owner: Owner): Owner {
 export function readHandle(owner: Owner): Hex {
   const { suite, commitment } = normalizeOwner(owner);
   return hex(
-    keccak_256(
+    nativeKeccak(
       concatBytes(Uint8Array.of(suite), bytes(commitment, 64)),
     ).subarray(12),
   );
