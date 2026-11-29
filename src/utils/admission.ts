@@ -22,7 +22,7 @@ const integer = (
  *
  *   resource             address  aggregate  coarse prefix  process
  *   attempts a minute         60        600          3,000  socket table
- *   open sockets              32   140 (5%)      422 (15%)  2,816
+ *   open sockets              32    85 (5%)      255 (15%)  1,700
  *   new identities/min         6         12             60  1,200
  *   new memberships/min       30         60            300  6,000
  *   departure frames/min  48,768     97,536        487,680  none
@@ -35,7 +35,7 @@ const integer = (
  * up one coarse prefix's budget therefore takes, at least:
  *
  *   attempts         50 addresses in 5 aggregates (3,000 / 60, / 600)
- *   open sockets     14 addresses in 4 aggregates (422 / 32, / 140)
+ *   open sockets      8 addresses in 3 aggregates (255 / 32, / 85)
  *   new identities   10 addresses in 5 aggregates (60 / 6, / 12)
  *   new memberships  10 addresses in 5 aggregates (300 / 30, / 60)
  *
@@ -49,14 +49,20 @@ const integer = (
  */
 export const admissionLimits = Object.freeze({
   /**
-   * The socket table: open sockets, and upgrades in progress, per process.
-   * Sized so a full table of idle authenticated sockets, each also holding
-   * MAX_SOCKET_BACKLOG_BYTES, fits 3 GiB of a 4 GB worker. Measured with Bun
-   * 1.4.4: 2048 idle authenticated sockets added 61 MiB to the worker's
-   * resident set, about 30 KiB each (18.6 KiB each at 4096), so 32 KiB plus
-   * the 1 MiB backlog is 1056 KiB per socket, and 2816 * 1056 KiB = 2904 MiB.
+   * The socket table: open sockets, and upgrades in progress, per worker.
+   * Sized so a full table fits 3 GiB of a 4 GB worker with every socket at
+   * its bound in both directions. Measured with Bun 1.4.4: 2048 idle
+   * authenticated sockets added 61 MiB to the worker's resident set, about
+   * 30 KiB each (18.6 KiB each at 4096), so 32 KiB a socket; outbound,
+   * MAX_SOCKET_BACKLOG_BYTES (1 MiB) of unsent frames; inbound,
+   * MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET (768 KiB) of queued frames
+   * (socketMessageQueue.ts): 1824 KiB a socket. With the lingering share
+   * (2%, 34 sockets, which hold only unsent bytes, their queues closed):
+   * 1700 * 1824 KiB + 34 * 1 MiB = 3062 MiB. The process-wide inbound budget
+   * (MAX_QUEUED_INBOUND_BYTES) keeps what a database stall queues far below
+   * that inbound share in practice; this bound does not rely on it.
    */
-  connections: integer("MAX_CONNECTIONS", 2816, 1000000),
+  connections: integer("MAX_CONNECTIONS", 1700, 1000000),
   /**
    * Sockets per source key (an IPv4 address or IPv6 /64). Carrier-grade NAT
    * puts many honest users behind one IPv4 address, so it is not lower.
@@ -64,8 +70,8 @@ export const admissionLimits = Object.freeze({
   connectionsPerIp: integer("MAX_CONNECTIONS_PER_IP", 32, 10000),
   /**
    * The share of the socket table one aggregate (an IPv4 /24 or an IPv6 /48)
-   * may hold in each budget pool (AdmissionPool), in percent: 140 sockets at
-   * the default table, 280 across both pools. Any n aggregates hold at most
+   * may hold in each budget pool (AdmissionPool), in percent: 85 sockets at
+   * the default table, 170 across both pools. Any n aggregates hold at most
    * 2n times this share, so fewer than 10 can never fill the table and fewer
    * than 5 hold less than half; within one pool, fewer than 20 and 10. One
    * /24 of a carrier's NAT pool shares it.
@@ -74,7 +80,7 @@ export const admissionLimits = Object.freeze({
   /**
    * The share of the socket table one coarse prefix (an IPv4 /16 or an IPv6
    * /32, one organisation's allocation) may hold in each pool, in percent:
-   * 422 sockets at the default table, 844 across both pools, room for a
+   * 255 sockets at the default table, 510 across both pools, room for a
    * university or a carrier at this deployment's size. Any n coarse prefixes
    * hold at most 30n%, so fewer than 4 can never fill the table. The overflow
    * bucket of sources no table tracks has the same share.
@@ -93,13 +99,13 @@ export const admissionLimits = Object.freeze({
   ),
   /**
    * Evicted sockets that may still hold unsent bytes, in percent of the socket
-   * table (56 at the default). An eviction gives the seat to the newcomer at
+   * table (34 at the default). An eviction gives the seat to the newcomer at
    * once, but such a socket's bytes stay in the process until Bun's close
    * timeout (SOCKET_LINGER_MS), so they stay counted here and against the
    * socket's address and aggregate until then. Past this share, an eviction
    * ends such an (open) socket without a close frame, which frees its bytes
    * at once. SOCKET_LINGER_MS gives the whole rule and the bound it makes:
-   * (MAX_CONNECTIONS + this share) * MAX_SOCKET_BACKLOG_BYTES, 2872 MiB.
+   * (MAX_CONNECTIONS + this share) * MAX_SOCKET_BACKLOG_BYTES, 1734 MiB.
    */
   lingeringSharePercent: integer("MAX_LINGERING_SHARE_PERCENT", 2, 100),
   connectionsPerIdentity: integer("MAX_CONNECTIONS_PER_IDENTITY", 4, 100, 2),
@@ -257,6 +263,22 @@ export const admissionLimits = Object.freeze({
    * top of half a MiB that the client has not read yet. The minimum is one
    * such frame. The limit is also Bun's backpressureLimit (wsServer.ts).
    */
+  /**
+   * Bytes of inbound frames all of this worker's sockets may have queued
+   * together, beside each socket's own MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET
+   * (768 KiB): 128 MiB, about 170 sockets' full queues. When the database
+   * stalls, frames queue behind the handler waiting on it; a socket whose
+   * frame passes this total stops being read (TCP backpressure on its
+   * client) until the total is back to half, and one still stopped after 10
+   * seconds is closed with 1013 (socketMessageQueue.ts). The memory bound in
+   * MAX_CONNECTIONS does not rely on it: it counts every socket's own queue.
+   */
+  queuedInboundBytes: integer(
+    "MAX_QUEUED_INBOUND_BYTES",
+    128 * 1024 * 1024,
+    16 * 1024 * 1024 * 1024,
+    1024 * 1024,
+  ),
   socketBacklogBytes: integer(
     "MAX_SOCKET_BACKLOG_BYTES",
     1024 * 1024,
@@ -338,7 +360,7 @@ export const admissionLimits = Object.freeze({
  *
  * So `byteHolders`, seats plus the lingering share, counts every socket that
  * may hold bytes, and they are at most (MAX_CONNECTIONS + lingering share) *
- * MAX_SOCKET_BACKLOG_BYTES: (2816 + 56) * 1 MiB = 2872 MiB at the defaults.
+ * MAX_SOCKET_BACKLOG_BYTES: (1700 + 34) * 1 MiB = 1734 MiB at the defaults.
  */
 export const SOCKET_LINGER_MS = 30_000;
 

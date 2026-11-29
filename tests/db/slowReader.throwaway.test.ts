@@ -104,20 +104,23 @@ const relayRun = async (paused: boolean): Promise<RelayRun> => {
     let readerAt = 0;
     const readerSeen = () =>
       reader!.received.filter((f: Frame) => f.type === "description").length;
-    // 38 frames a second per sender, under the 2400-a-minute budget.
+    // 38 frames a second per sender, under the 2400-a-minute budget, one
+    // every 25 ms: a sender's inbound queue holds at most 768 KiB, three of
+    // these frames, so a burst of four at once would close it with 1013.
+    let ticks = 0;
     const tick = setInterval(() => {
-      for (const sender of senders)
-        for (let k = 0; k < 4; k++) {
-          const to = receivers[sent++ % receivers.length]!;
-          sender.send({
-            type: "description",
-            fromPeerId: sender.id.peerId,
-            toPeerId: to.id.peerId,
-            roomId,
-            description: { type: "offer", sdp: largeSdp },
-            protocolVersion: 5,
-          });
-        }
+      for (const sender of senders) {
+        const to = receivers[sent++ % receivers.length]!;
+        sender.send({
+          type: "description",
+          fromPeerId: sender.id.peerId,
+          toPeerId: to.id.peerId,
+          roomId,
+          description: { type: "offer", sdp: largeSdp },
+          protocolVersion: 5,
+        });
+      }
+      if (++ticks % 4 !== 0) return;
       senders[0]!.send({
         type: "description",
         fromPeerId: senders[0]!.id.peerId,
@@ -127,7 +130,7 @@ const relayRun = async (paused: boolean): Promise<RelayRun> => {
         protocolVersion: 5,
       });
       readerSent++;
-    }, 100);
+    }, 25);
     let peakMiB = 0;
     let readerReceivedLastSecond = false;
     const started = Date.now();

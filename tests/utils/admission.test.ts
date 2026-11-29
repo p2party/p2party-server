@@ -422,11 +422,14 @@ describe("bounded signaling admission", () => {
   });
 
   test("an aggregate shares one bucket, and this worker has no process-wide creation cap", () => {
-    let now = 100000;
+    const now = 100000;
     const guard = new AdmissionController(admissionLimits, () => now);
+    // Current sockets, so the 245 of them never meet the unauthenticated
+    // share (10% of the table).
     const proved = (remote: string, identity: string) => {
       const lease = guard.reserve(admissionAddress(remote, null, false)!)!;
       expect(lease.authenticate(identity)).toBe(true);
+      lease.current();
       return lease;
     };
     const established = new Date(now - 30 * 86400000);

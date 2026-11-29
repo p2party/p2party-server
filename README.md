@@ -164,43 +164,44 @@ limit protects, so they hold however many workers share the database.
 and are counted in that process alone; with several workers, each has its own
 (see "Several workers" below). **Socket** limits hold for each connection.
 
-| Variable                                           | Default | Scope  | Bound                                                                                                              |
-| -------------------------------------------------- | ------: | ------ | ------------------------------------------------------------------------------------------------------------------ |
-| `MAX_CONNECTIONS`                                  |    2816 | Worker | The socket table: concurrent WebSockets and upgrades in progress (see "Socket table")                              |
-| `MAX_CONNECTIONS_PER_IP`                           |      32 | Worker | Concurrent sockets per address key                                                                                 |
-| `MAX_SHARE_PERCENT_PER_AGGREGATE`                  |       5 | Worker | Percent of the socket table one IPv4 /24 or IPv6 /48 may hold (140 at the default)                                 |
-| `MAX_SHARE_PERCENT_PER_COARSE_PREFIX`              |      15 | Worker | Percent of the socket table one IPv4 /16 or IPv6 /32 may hold, per origin pool (422 at the default)                |
-| `MAX_LINGERING_SHARE_PERCENT`                      |       2 | Worker | Percent of the socket table evicted sockets that may still hold unsent bytes may take (56 at the default)          |
-| `MAX_UNAUTHENTICATED_SHARE_PERCENT`                |      10 | Worker | Percent of the socket table sockets that have not become current may hold (281 at the default)                     |
-| `CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE`            |      60 | Worker | Upgrade attempts per address key                                                                                   |
-| `CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE`     |     600 | Worker | Upgrade attempts per IPv4 /24 or IPv6 /48                                                                          |
-| `CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE` |    3000 | Worker | Upgrade attempts per IPv4 /16 or IPv6 /32                                                                          |
-| `MAX_CONNECTIONS_PER_IDENTITY`                     |       4 | Worker | Concurrent sockets that proved the same key (minimum 2 for replacement overlap)                                    |
-| `MESSAGES_PER_IDENTITY_PER_MINUTE`                 |    2400 | Worker | Frames per proved identity                                                                                         |
-| `UNPROVED_FRAMES_PER_SOCKET`                       |       4 | Socket | Frames one socket may send before it proves an identity, in all                                                    |
-| `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE`           |      60 | Worker | Join/leave requests per proved identity                                                                            |
-| `NEW_IDENTITIES_PER_SOURCE_PER_MINUTE`             |       6 | Worker | New proved identities per address key, refilling continuously                                                      |
-| `NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE`          |      12 | Worker | New proved identities per IPv4 /24 or IPv6 /48                                                                     |
-| `NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE`      |      60 | Worker | New proved identities per IPv4 /16 or IPv6 /32                                                                     |
-| `NEW_IDENTITIES_PER_MINUTE`                        |    1200 | Fleet  | Backstop for new identities across the fleet, per UTC minute (100 aggregates' worth)                               |
-| `NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE`            |      30 | Worker | New room memberships per address key, refilling continuously                                                       |
-| `NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE`         |      60 | Worker | New room memberships per IPv4 /24 or IPv6 /48                                                                      |
-| `NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE`     |     300 | Worker | New room memberships per IPv4 /16 or IPv6 /32                                                                      |
-| `NEW_MEMBERSHIPS_PER_MINUTE`                       |    6000 | Fleet  | Backstop for new memberships across the fleet, per UTC minute (100 aggregates' worth)                              |
-| `NEW_MEMBERSHIPS_PER_NEW_IDENTITY`                 |       8 | Worker | New memberships an identity created now may make at once; one more a minute                                        |
-| `MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE`             |       8 | Worker | How much that allowance grows per full hour of the identity's age, up to `MAX_ROOMS_PER_IDENTITY`                  |
-| `MAX_PERSISTENT_IDENTITIES`                        |  100000 | Fleet  | Hard cap on durable peer rows of any age; existing identities can reconnect at capacity                            |
-| `MAX_ROOMS_PER_IDENTITY`                           |      64 | Fleet  | Room memberships per identity                                                                                      |
-| `MAX_PEERS_PER_ROOM`                               |     128 | Fleet  | Members including offline peers; also the room requests that can wait for one room's membership lock in one worker |
-| `MAX_TRACKED_ADDRESSES`                            |  100000 | Worker | Entries in each address-key, aggregate and identity accounting table                                               |
-| `MAX_TRACKED_COARSE_PREFIXES`                      |  150000 | Worker | Entries in the coarse-prefix accounting table, both pools' keys together                                           |
-| `AUTHENTICATION_TIMEOUT_MS`                        |   15000 | Socket | Deadline for proof and routing activation                                                                          |
-| `MAX_SOCKET_BACKLOG_BYTES`                         | 1048576 | Socket | Server-originated bytes one socket may have queued and unread; at least 524288                                     |
-| `ROSTER_SNAPSHOT_INTERVAL_MS`                      |    2000 | Worker | One membership snapshot per identity per interval, after a burst                                                   |
-| `ROSTER_SNAPSHOT_BURST`                            |      16 | Worker | Membership snapshots one identity may receive at once                                                              |
-| `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE`           |     240 | Worker | `peers` requests per identity, after a burst of `MAX_ROOMS_PER_IDENTITY`; counted apart from other frames          |
-| `INTRODUCTIONS_PER_TARGET_PER_MINUTE`              |     120 | Worker | Introductions one member's requests send to each other member of one room, after a burst                           |
-| `INTRODUCTION_BURST`                               |       8 | Worker | Introductions one member's requests may send into one room at once                                                 |
+| Variable                                           |   Default | Scope  | Bound                                                                                                              |
+| -------------------------------------------------- | --------: | ------ | ------------------------------------------------------------------------------------------------------------------ |
+| `MAX_CONNECTIONS`                                  |      1700 | Worker | The socket table: concurrent WebSockets and upgrades in progress (see "Socket table")                              |
+| `MAX_CONNECTIONS_PER_IP`                           |        32 | Worker | Concurrent sockets per address key                                                                                 |
+| `MAX_SHARE_PERCENT_PER_AGGREGATE`                  |         5 | Worker | Percent of the socket table one IPv4 /24 or IPv6 /48 may hold (85 at the default)                                  |
+| `MAX_SHARE_PERCENT_PER_COARSE_PREFIX`              |        15 | Worker | Percent of the socket table one IPv4 /16 or IPv6 /32 may hold, per origin pool (255 at the default)                |
+| `MAX_LINGERING_SHARE_PERCENT`                      |         2 | Worker | Percent of the socket table evicted sockets that may still hold unsent bytes may take (34 at the default)          |
+| `MAX_UNAUTHENTICATED_SHARE_PERCENT`                |        10 | Worker | Percent of the socket table sockets that have not become current may hold (170 at the default)                     |
+| `CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE`            |        60 | Worker | Upgrade attempts per address key                                                                                   |
+| `CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE`     |       600 | Worker | Upgrade attempts per IPv4 /24 or IPv6 /48                                                                          |
+| `CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE` |      3000 | Worker | Upgrade attempts per IPv4 /16 or IPv6 /32                                                                          |
+| `MAX_CONNECTIONS_PER_IDENTITY`                     |         4 | Worker | Concurrent sockets that proved the same key (minimum 2 for replacement overlap)                                    |
+| `MESSAGES_PER_IDENTITY_PER_MINUTE`                 |      2400 | Worker | Frames per proved identity                                                                                         |
+| `UNPROVED_FRAMES_PER_SOCKET`                       |         4 | Socket | Frames one socket may send before it proves an identity, in all                                                    |
+| `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE`           |        60 | Worker | Join/leave requests per proved identity                                                                            |
+| `NEW_IDENTITIES_PER_SOURCE_PER_MINUTE`             |         6 | Worker | New proved identities per address key, refilling continuously                                                      |
+| `NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE`          |        12 | Worker | New proved identities per IPv4 /24 or IPv6 /48                                                                     |
+| `NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE`      |        60 | Worker | New proved identities per IPv4 /16 or IPv6 /32                                                                     |
+| `NEW_IDENTITIES_PER_MINUTE`                        |      1200 | Fleet  | Backstop for new identities across the fleet, per UTC minute (100 aggregates' worth)                               |
+| `NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE`            |        30 | Worker | New room memberships per address key, refilling continuously                                                       |
+| `NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE`         |        60 | Worker | New room memberships per IPv4 /24 or IPv6 /48                                                                      |
+| `NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE`     |       300 | Worker | New room memberships per IPv4 /16 or IPv6 /32                                                                      |
+| `NEW_MEMBERSHIPS_PER_MINUTE`                       |      6000 | Fleet  | Backstop for new memberships across the fleet, per UTC minute (100 aggregates' worth)                              |
+| `NEW_MEMBERSHIPS_PER_NEW_IDENTITY`                 |         8 | Worker | New memberships an identity created now may make at once; one more a minute                                        |
+| `MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE`             |         8 | Worker | How much that allowance grows per full hour of the identity's age, up to `MAX_ROOMS_PER_IDENTITY`                  |
+| `MAX_PERSISTENT_IDENTITIES`                        |    100000 | Fleet  | Hard cap on durable peer rows of any age; existing identities can reconnect at capacity                            |
+| `MAX_ROOMS_PER_IDENTITY`                           |        64 | Fleet  | Room memberships per identity                                                                                      |
+| `MAX_PEERS_PER_ROOM`                               |       128 | Fleet  | Members including offline peers; also the room requests that can wait for one room's membership lock in one worker |
+| `MAX_TRACKED_ADDRESSES`                            |    100000 | Worker | Entries in each address-key, aggregate and identity accounting table                                               |
+| `MAX_TRACKED_COARSE_PREFIXES`                      |    150000 | Worker | Entries in the coarse-prefix accounting table, both pools' keys together                                           |
+| `AUTHENTICATION_TIMEOUT_MS`                        |     15000 | Socket | Deadline for proof and routing activation                                                                          |
+| `MAX_SOCKET_BACKLOG_BYTES`                         |   1048576 | Socket | Server-originated bytes one socket may have queued and unread; at least 524288                                     |
+| `MAX_QUEUED_INBOUND_BYTES`                         | 134217728 | Worker | Queued inbound bytes of all sockets together; past it a socket stops being read, and is closed 1013 after 10 s     |
+| `ROSTER_SNAPSHOT_INTERVAL_MS`                      |      2000 | Worker | One membership snapshot per identity per interval, after a burst                                                   |
+| `ROSTER_SNAPSHOT_BURST`                            |        16 | Worker | Membership snapshots one identity may receive at once                                                              |
+| `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE`           |       240 | Worker | `peers` requests per identity, after a burst of `MAX_ROOMS_PER_IDENTITY`; counted apart from other frames          |
+| `INTRODUCTIONS_PER_TARGET_PER_MINUTE`              |       120 | Worker | Introductions one member's requests send to each other member of one room, after a burst                           |
+| `INTRODUCTION_BURST`                               |         8 | Worker | Introductions one member's requests may send into one room at once                                                 |
 
 The address key is the IPv4 address, or the /64 prefix of an IPv6 address; an
 IPv4-mapped IPv6 address counts as its IPv4 address. Its aggregate is the IPv4
@@ -213,7 +214,7 @@ refused request charges nothing. The limits per level, at the defaults
 | Resource                  | Address key | Aggregate | Coarse prefix | Whole worker or fleet                                                                          |
 | ------------------------- | ----------: | --------: | ------------: | ---------------------------------------------------------------------------------------------- |
 | Upgrade attempts a minute |          60 |       600 |         3,000 | none: the worker's socket table and its eviction order                                         |
-| Open sockets              |          32 |  140 (5%) |     422 (15%) | 2,816 a worker; reached by 21 aggregates or 7 coarse prefixes in one pool, 11 or 4 across both |
+| Open sockets              |          32 |   85 (5%) |     255 (15%) | 1,700 a worker; reached by 20 aggregates or 7 coarse prefixes in one pool, 10 or 4 across both |
 | Departure frames a minute |      48,768 |    97,536 |       487,680 | none; 6 announcements per identity                                                             |
 | New identities a minute   |           6 |        12 |            60 | 1,200 in the fleet: 100 aggregates or 20 coarse prefixes                                       |
 | New memberships a minute  |          30 |        60 |           300 | 6,000 in the fleet: 100 aggregates or 20 coarse prefixes                                       |
@@ -234,7 +235,7 @@ of its coarse prefix's. Using up one coarse prefix's budget takes at least:
 | Resource         | Addresses | in aggregates | Arithmetic           |
 | ---------------- | --------: | ------------: | -------------------- |
 | Upgrade attempts |        50 |             5 | 3,000 / 60 and / 600 |
-| Open sockets     |        14 |             4 | 422 / 32 and / 140   |
+| Open sockets     |         8 |             3 | 255 / 32 and / 85    |
 | New identities   |        10 |             5 | 60 / 6 and / 12      |
 | New memberships  |        10 |             5 | 300 / 30 and / 60    |
 
@@ -244,7 +245,7 @@ same numbers, and only the sources it counts, of coarse prefixes a full coarse
 table cannot hold, share it. Departure frames are shared the same way; a
 skipped announcement is recoverable (see "Departures").
 
-A university or a carrier concentrated in one /16 can hold 422 sockets per
+A university or a carrier concentrated in one /16 can hold 255 sockets per
 pool, 15% of this deployment's table, make 50 upgrades a second and create 60
 identities a minute; taking the fleet's creation budget needs 20 such
 prefixes. That is the accepted cost of keeping a few sources from holding the
@@ -302,11 +303,16 @@ closes with 1013 and reason `Identity admission capacity reached`.
 
 ### Socket table
 
-`MAX_CONNECTIONS` bounds the socket table. Its default comes from a
-measurement with Bun 1.4.4: 2,048 idle authenticated sockets added 61 MiB to
-the worker's resident set, about 30 KiB each (18.6 KiB each at 4,096). With
-32 KiB per socket plus its `MAX_SOCKET_BACKLOG_BYTES`, a full table of 2,816
-sockets is 2,904 MiB, inside 3 GiB of a 4 GB worker.
+`MAX_CONNECTIONS` bounds the socket table. Its default counts every socket at
+its bound in both directions. A measurement with Bun 1.4.4 gives the idle
+cost: 2,048 idle authenticated sockets added 61 MiB to the worker's resident
+set, about 30 KiB each (18.6 KiB each at 4,096), so 32 KiB a socket. On top
+of that each socket may hold `MAX_SOCKET_BACKLOG_BYTES` (1 MiB) of unsent
+frames and 768 KiB of queued inbound frames (the per-socket FIFO under
+"Protocol-v5 authentication"): 1,824 KiB a socket. A full table of 1,700 sockets and the
+lingering share's 34, which hold unsent bytes only, is 3,062 MiB, inside 3 GiB
+of a 4 GB worker. A larger host can raise `MAX_CONNECTIONS` by the same
+arithmetic.
 
 No small set of sources can hold the table. One aggregate holds at most
 `MAX_SHARE_PERCENT_PER_AGGREGATE` of it in each of the two origin pools below,
@@ -345,8 +351,8 @@ newcomer at once; an evicted socket that may hold bytes keeps counting
 against its address and aggregate for 30 seconds, in a process-wide share of
 `MAX_LINGERING_SHARE_PERCENT` of the table, and past that share it is ended
 without a close frame, which frees its bytes at once. So at most
-(`MAX_CONNECTIONS` + that share) sockets may hold bytes: 2,872 MiB of unsent
-bytes at the defaults, 2,962 MiB with each socket's 32 KiB of idle memory.
+(`MAX_CONNECTIONS` + that share) sockets may hold unsent bytes: 1,734 MiB at
+the defaults.
 
 An upgrade attempt is checked against the limits of every level that has an
 entry, finest first (a level without one has used nothing), then the socket
@@ -1213,9 +1219,13 @@ The two-process integration test races for the last room slot, kills the
 winner's worker and verifies reconnect, leave and rejection of a stale socket.
 [Cluster test](tests/db/crossWorkerEviction.throwaway.test.ts)
 
-Each socket retains at most 64 queued signaling frames and at most 2 MiB of
-their serialized bytes; exceeding either bound closes it with overload code
-`1013`. This explicit FIFO is required because Bun accepts asynchronous
+Each socket retains at most 64 queued signaling frames and at most 768 KiB of
+their serialized bytes, one frame at the protocol's 512 KiB maximum beside 64
+at an ICE candidate's 4 KiB; exceeding either bound closes it with overload
+code `1013`. All of a worker's sockets together may queue at most
+`MAX_QUEUED_INBOUND_BYTES` (128 MiB): a socket whose frame passes that total
+stops being read, so its client meets TCP backpressure, until the total is
+back to half; one still stopped after 10 seconds is closed with `1013`. This explicit FIFO is required because Bun accepts asynchronous
 WebSocket message handlers but does not promise per-socket await ordering.
 Only an exact `pong` from the cryptographically proved current socket owner
 bypasses that FIFO; malformed, unproved, or replaced-socket pongs do not.
