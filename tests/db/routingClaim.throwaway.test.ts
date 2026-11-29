@@ -55,7 +55,8 @@ const claimOf = async (db: ThrowawayDatabase, peerId: string) =>
 /** Admission with a creation budget of `budget` per minute, at a fixed time. */
 const budgeted = (budget: number) => {
   const guard = new AdmissionController(
-    { ...admissionLimits, newIdentitiesPerMinute: budget },
+    // Every address below is in 198.51.100.0/24: the aggregate's budget.
+    { ...admissionLimits, newIdentitiesPerAggregatePerMinute: budget },
     () => 1_000_000,
   );
   let address = 0;

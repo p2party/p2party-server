@@ -71,7 +71,7 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
         trackedAddresses: 100,
         connections: 1000,
         unauthenticatedSharePercent: 100,
-        newIdentitiesPerMinute: 3,
+        newIdentitiesPerCoarsePrefixPerMinute: 3,
       },
       () => now,
     );
@@ -82,7 +82,7 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
     const fresh = guard.reserve("203.0.113.9");
     expect(fresh).toBeDefined();
     expect(fresh!.authenticate("fresh")).toBe(true);
-    // Its coarse prefix's budgets and the process backstop still bind.
+    // Its coarse prefix's budgets still bind.
     let identities = 0;
     for (let i = 0; i < 10; i++) {
       const lease = guard.reserve(`203.0.${114 + i}.9`)!;

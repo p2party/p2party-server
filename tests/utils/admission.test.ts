@@ -140,7 +140,7 @@ describe("bounded signaling admission", () => {
   test("a full source table keeps entries that hold this minute's counts and serves the new key without one", () => {
     let now = 100000;
     const guard = new AdmissionController(
-      { ...admissionLimits, trackedAddresses: 1, newIdentitiesPerMinute: 1 },
+      { ...admissionLimits, trackedAddresses: 1 },
       () => now,
     );
     const ips = (
@@ -160,10 +160,6 @@ describe("bounded signaling admission", () => {
     expect(guard.reserve("198.51.100.2")).toBeDefined();
     expect(ips.has("untrusted|192.0.2.1")).toBe(false);
     expect(ips.has("untrusted|198.51.100.2")).toBe(true);
-    expect(guard.newIdentity()).toBe(true);
-    expect(guard.newIdentity()).toBe(false);
-    now += 60001;
-    expect(guard.newIdentity()).toBe(true);
   });
 
   test("a full address table evicts only idle keys a minute old, least recently used first", () => {
@@ -379,7 +375,7 @@ describe("bounded signaling admission", () => {
     expect(mappedFirst.reserve(source("198.51.100.5"))).toBeUndefined();
   });
 
-  test("creation buckets per source key and aggregate refill continuously, below a process backstop", () => {
+  test("creation buckets per source key and aggregate refill continuously", () => {
     let now = 100000;
     const guard = new AdmissionController(admissionLimits, () => now);
     const established = new Date(now - 30 * 86400000);
@@ -425,7 +421,7 @@ describe("bounded signaling admission", () => {
     expect(unproved.newMembership(established)).toBe(false);
   });
 
-  test("an aggregate shares one bucket, and only many aggregates reach the backstop", () => {
+  test("an aggregate shares one bucket, and this worker has no process-wide creation cap", () => {
     let now = 100000;
     const guard = new AdmissionController(admissionLimits, () => now);
     const proved = (remote: string, identity: string) => {
@@ -454,19 +450,19 @@ describe("bounded signaling admission", () => {
     expect(neighbour.newIdentity()).toBe(true);
     expect(neighbour.newMembership(established)).toBe(true);
 
-    // 100 aggregates at their full rate spend the backstop of 1200 a
-    // minute; the 101st is refused until it refills.
-    // 25 so far: 12 + 12 above and the neighbour's one.
+    // 200 more aggregates in 100 coarse prefixes at their full rate: each is
+    // held to its own column only. The fleet backstop of 1200 a minute is
+    // counted in PostgreSQL (tests/db/fleetCreation.throwaway.test.ts), not
+    // here. 25 so far: 12 + 12 above and the neighbour's one.
     let admitted = 25;
-    for (let n = 0; n < 100 && admitted < 1300; n++)
+    for (let n = 0; n < 100; n++)
       for (let k = 0; k < 2; k++) {
-        const lease = proved(`10.${n}.${k}.1`, `backstop-${n}-${k}`);
+        const lease = proved(`10.${n}.${k}.1`, `spread-${n}-${k}`);
         for (let i = 0; i < 6; i++) if (lease.newIdentity()) admitted++;
       }
-    expect(admitted).toBe(admissionLimits.newIdentitiesPerMinute);
-    expect(proved("192.0.2.200", "late").newIdentity()).toBe(false);
-    now += 50;
-    expect(proved("192.0.2.201", "later").newIdentity()).toBe(true);
+    expect(admitted).toBe(25 + 100 * 2 * 6);
+    expect(admitted).toBeGreaterThan(admissionLimits.newIdentitiesPerMinute);
+    expect(proved("192.0.2.200", "late").newIdentity()).toBe(true);
   });
 
   test("an identity's membership allowance grows with its age", () => {

@@ -140,10 +140,7 @@ test("per-identity cap refuses a new membership but preserves an existing member
 });
 
 test("new memberships are charged to the requesting socket's source key", async () => {
-  const guard = new AdmissionController(
-    { ...admissionLimits, newMembershipsPerMinute: 600 },
-    () => 100000,
-  );
+  const guard = new AdmissionController(admissionLimits, () => 100000);
   const frames: { peer: string; type: string }[] = [];
   const clients = new Map<string, P2PartyWSClient>();
   const joined = new Map<string, number>();

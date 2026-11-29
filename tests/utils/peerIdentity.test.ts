@@ -407,8 +407,9 @@ describe("proof-gated durable identity", () => {
   test("two racing first-time sockets of one key are charged once", async () => {
     // Both see no row and both charge; the loser's insert conflicts, its
     // retry finds the winner's row, and its charge is given back.
+    // Every address below is in 198.51.100.0/24, which may create two.
     const guard = new AdmissionController(
-      { ...admissionLimits, newIdentitiesPerMinute: 2 },
+      { ...admissionLimits, newIdentitiesPerAggregatePerMinute: 2 },
       () => NOW,
     );
     const lease = (address: string) => {
@@ -547,10 +548,7 @@ describe("proof-gated durable identity", () => {
   });
 
   test("identity creation is charged to the socket's source key", async () => {
-    const guard = new AdmissionController(
-      { ...admissionLimits, newIdentitiesPerMinute: 120 },
-      () => NOW,
-    );
+    const guard = new AdmissionController(admissionLimits, () => NOW);
     const { database, rows } = peerTable([]);
     // Default admission: the socket's own lease, not a process-wide counter.
     const persist = createPersistVerifiedIdentity(
@@ -572,7 +570,7 @@ describe("proof-gated durable identity", () => {
           i.toString(16).padStart(2, "0").repeat(32),
         ),
       );
-    // 5% of 120 new identities per minute.
+    // NEW_IDENTITIES_PER_SOURCE_PER_MINUTE, 6, for one /64.
     expect(fromOneSlash64).toEqual([
       ...Array(6).fill("persisted"),
       "Identity admission capacity reached",

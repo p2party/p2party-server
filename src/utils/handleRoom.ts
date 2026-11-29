@@ -20,7 +20,7 @@ import type {
   WebSocketMessageRoomIdResponse,
 } from "../utils/interfaces.js";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
-import { admission, admissionLimits } from "./admission";
+import { admissionLimits } from "./admission";
 import { describeError, ServerRefusal } from "./logError";
 import { sendBounded } from "./socketSend";
 
@@ -81,17 +81,19 @@ const handleRoomWithClient = async (
             );
 
           const wasMember = peer.rooms.length > 0;
-          // A new membership is charged to the identity's age allowance, the
-          // socket's source key and aggregate and the process backstop, but
-          // only once the join is about to be written: a refusal below (full
-          // room, replaced socket) must not spend it. Checking here first
-          // keeps a source with no budget left from creating room rows. A
-          // rejoin of a room the identity is already in is not charged.
-          const membershipBudget = ws.data.admission ?? admission;
+          // A new membership is charged to the identity's age allowance and
+          // the socket's source key, aggregate and coarse prefix in this
+          // worker, and to the fleet counter in this transaction, but only
+          // once the join is about to be written: a refusal below (full room,
+          // replaced socket) must not spend it. Checking here first keeps a
+          // source with no budget left from creating room rows. A rejoin of
+          // a room the identity is already in is not charged. A socket
+          // without a lease (only in tests) has no budget in this worker.
+          const membershipBudget = ws.data.admission;
           if (
             !wasMember &&
             ((peer._count?.rooms ?? 0) >= admissionLimits.roomsPerIdentity ||
-              !membershipBudget.canAddMembership(peer.createdAt))
+              !(membershipBudget?.canAddMembership(peer.createdAt) ?? true))
           )
             throw new RoomRequestRefused("Room membership capacity reached");
 
@@ -113,7 +115,10 @@ const handleRoomWithClient = async (
             (room._count?.peers ?? 0) >= admissionLimits.peersPerRoom
           )
             throw new RoomRequestRefused("Room member capacity reached");
-          if (!wasMember && !membershipBudget.newMembership(peer.createdAt))
+          if (
+            !wasMember &&
+            !(membershipBudget?.newMembership(peer.createdAt) ?? true)
+          )
             throw new RoomRequestRefused("Room membership capacity reached");
           if (!wasMember) await chargeCreation(tx, "membership");
           await tx.room.update({

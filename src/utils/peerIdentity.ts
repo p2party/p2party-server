@@ -3,7 +3,7 @@ import { prisma as sharedPrisma } from "../prismaClient";
 import { chargeCreation } from "../db/creationWindow";
 import { requireLiveWorker } from "../db/workerLease";
 import { SERVER_ID } from "../serverId";
-import { admission, admissionLimits } from "./admission";
+import { admissionLimits } from "./admission";
 import { OverloadRefusal } from "./socketAuth";
 import type { ProcessPrismaClient } from "../prismaClient";
 import type { P2PartyWSClient } from "../wsServer";
@@ -44,14 +44,17 @@ export const provisionalPeerId = (publicKey: string): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
-/** Charge the socket's source key first; a socket without a lease has none. */
+/**
+ * Charge the socket's source levels in this worker. A socket without a lease
+ * (only in tests) has none; the fleet counter in PostgreSQL applies to every
+ * creation all the same.
+ */
 const admitIdentityCreation = (ws: P2PartyWSClient): boolean =>
-  ws.data.admission ? ws.data.admission.newIdentity() : admission.newIdentity();
+  ws.data.admission?.newIdentity() ?? true;
 
 /** Give back the charge admitIdentityCreation took for this socket. */
 const refundIdentityCreation = (ws: P2PartyWSClient): void => {
-  if (ws.data.admission) ws.data.admission.refundIdentity();
-  else admission.refundIdentity();
+  ws.data.admission?.refundIdentity();
 };
 
 /**

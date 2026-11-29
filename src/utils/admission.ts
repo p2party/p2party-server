@@ -172,13 +172,16 @@ export const admissionLimits = Object.freeze({
   ),
   /**
    * New identities and new memberships are charged to continuously refilling
-   * buckets, each holding one minute's worth: per source key, per aggregate
-   * (IPv4 /24, IPv6 /48) and, as a backstop only, per process. No set of
-   * sources can then take a process-wide budget at the start of a window:
-   * the backstop is reached only by more aggregates than these defaults name
-   * (1200 / 12 = 100 aggregates for identities, 6000 / 60 = 100 for
-   * memberships). PostgreSQL absorbs 100 membership inserts a second; new
-   * identities each cost a serializable transaction with a count.
+   * buckets in this worker, each holding one minute's worth: per source key,
+   * per aggregate (IPv4 /24, IPv6 /48) and per coarse prefix. As a backstop
+   * only, the whole fleet's are counted in PostgreSQL per minute, in the
+   * transaction that creates the row (NEW_IDENTITIES_PER_MINUTE and
+   * NEW_MEMBERSHIPS_PER_MINUTE, src/db/creationWindow.ts). The backstop is
+   * reached only by more aggregates than these defaults name (1200 / 12 = 100
+   * aggregates for identities, 6000 / 60 = 100 for memberships), as long as
+   * each source reaches one worker (README, "Several workers").
+   * PostgreSQL absorbs 100 membership inserts a second; new identities each
+   * cost a serializable transaction with a count.
    */
   newIdentitiesPerSourcePerMinute: integer(
     "NEW_IDENTITIES_PER_SOURCE_PER_MINUTE",
@@ -190,7 +193,7 @@ export const admissionLimits = Object.freeze({
     12,
     100000,
   ),
-  /** Five aggregates' worth; 20 coarse prefixes reach the backstop. */
+  /** Five aggregates' worth; 20 coarse prefixes reach the fleet backstop. */
   newIdentitiesPerCoarsePrefixPerMinute: integer(
     "NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE",
     60,
@@ -207,7 +210,7 @@ export const admissionLimits = Object.freeze({
     60,
     100000,
   ),
-  /** Five aggregates' worth; 20 coarse prefixes reach the backstop. */
+  /** Five aggregates' worth; 20 coarse prefixes reach the fleet backstop. */
   newMembershipsPerCoarsePrefixPerMinute: integer(
     "NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE",
     300,
@@ -807,7 +810,8 @@ export interface AdmissionLease {
   introductions(roomId: string): boolean;
   /**
    * Charge one new durable identity to this socket's source key, its
-   * aggregate and the process backstop, all or none.
+   * aggregate and its coarse prefix, all or none. The fleet backstop is
+   * charged in the identity commit (src/db/creationWindow.ts).
    */
   newIdentity(): boolean;
   /** Give back this socket's identity charge: its insert did not win, or was undone. */
@@ -819,7 +823,8 @@ export interface AdmissionLease {
   canAddMembership(createdAt?: Date): boolean;
   /**
    * Charge one new room membership to this socket's identity (its age's
-   * allowance), source key, aggregate and the process backstop, all or none.
+   * allowance), source key, aggregate and coarse prefix, all or none. The
+   * fleet backstop is charged in the join transaction.
    */
   newMembership(createdAt?: Date): boolean;
 }
@@ -849,8 +854,6 @@ export class AdmissionController {
   private readonly pendingLingers = new Set<() => void>();
   /** Why the last reservation that returned undefined was refused. */
   lastRefusal: AdmissionRefusal | undefined;
-  /** The process-wide backstops; full at the first charge. */
-  private backstops: Partial<Record<Creation, TokenBucket>> = {};
   constructor(
     private readonly limits = admissionLimits,
     private readonly now = Date.now,
@@ -952,7 +955,7 @@ export class AdmissionController {
   ): AdmissionLease | undefined {
     const now = this.now();
     // Each pool keeps its own source and aggregate entries, so its budgets
-    // are separate; the socket table and the backstops are shared.
+    // are separate; the socket table is shared.
     const unpooled = admissionSources(ip);
     const sources: AdmissionSources = {
       key: `${pool}|${unpooled.key}`,
@@ -1284,20 +1287,13 @@ export class AdmissionController {
     return lease;
   }
 
-  /** The process backstop for `kind`, created full. */
-  private backstop(kind: Creation, now: number): Charge {
-    const rate =
-      kind === "identity"
-        ? this.limits.newIdentitiesPerMinute
-        : this.limits.newMembershipsPerMinute;
-    return perMinute((this.backstops[kind] ??= fullBucket(rate, now)), rate);
-  }
-
   /**
    * The buckets one creation is charged to: the identity's age allowance (a
    * membership only), the source key and its aggregate where the tables
-   * track them, its coarse prefix or the overflow bucket, then the process.
-   * Only the backstop without `levels` (callers that hold no lease).
+   * track them, and its coarse prefix or the overflow bucket. These are this
+   * worker's; the fleet-wide budgets (NEW_IDENTITIES_PER_MINUTE,
+   * NEW_MEMBERSHIPS_PER_MINUTE) are charged in PostgreSQL, in the
+   * transaction that creates the row (src/db/creationWindow.ts).
    */
   private charges(
     kind: Creation,
@@ -1352,36 +1348,12 @@ export class AdmissionController {
           ),
         );
       // The coarse prefix, or the overflow bucket for a source no table
-      // tracks: never the backstop alone.
+      // tracks: some level always.
       charges.push(
         perMinute((coarse[field] ??= fullBucket(perCoarse, now)), perCoarse),
       );
     }
-    charges.push(this.backstop(kind, now));
     return charges;
-  }
-
-  /** Process backstop only, for callers that hold no socket lease. */
-  newIdentity(): boolean {
-    const now = this.now();
-    return takeAll([this.backstop("identity", now)], now);
-  }
-
-  /** Give back one leaseless identity charge. */
-  refundIdentity(): void {
-    giveBack([this.backstop("identity", this.now())]);
-  }
-
-  /** Process backstop only, for callers that hold no socket lease. Charges nothing. */
-  canAddMembership(_createdAt?: Date): boolean {
-    const now = this.now();
-    return holdsAll([this.backstop("membership", now)], now);
-  }
-
-  /** Process backstop only, for callers that hold no socket lease. */
-  newMembership(_createdAt?: Date): boolean {
-    const now = this.now();
-    return takeAll([this.backstop("membership", now)], now);
   }
 }
 
