@@ -294,7 +294,11 @@ describe("bounded per-socket signaling FIFO", () => {
     expect(socket.sent.map(({ type }) => type)).toEqual(["roomLeft", "roomId"]);
   });
 
-  test("replacement fences and compensates an old in-flight join before successor leave", async () => {
+  test("a join replaced in flight answers nothing, and the successor's leave is queued after it", async () => {
+    // The stub runs the join's work without a transaction, so nothing here
+    // can show that the replaced join was rolled back: it ends out of the
+    // room only because the successor leaves. The rollback is pinned against
+    // PostgreSQL in tests/db/membershipRollback.throwaway.test.ts.
     const gate = deferred();
     const started = deferred();
     const fixture = membershipFixture(false, {

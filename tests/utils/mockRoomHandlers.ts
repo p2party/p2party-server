@@ -4,8 +4,14 @@ import type { MembershipDatabase } from "../../src/utils/membershipTransaction";
 
 type Models = Pick<MembershipDatabase, "peer" | "room">;
 
-/** Isolate the handler tests from PostgreSQL. The cross-worker integration
- * tests exercise real session locks, rollback and generation checks. */
+/**
+ * Isolate the handler tests from PostgreSQL. The stub runs a transaction's
+ * work directly, so it neither locks nor rolls back: a test built on it can
+ * show ordering and frames, never transactional behaviour. Rollback and the
+ * claim check inside the transaction are pinned against PostgreSQL in
+ * tests/db/membershipRollback.throwaway.test.ts and
+ * tests/db/crossWorkerEviction.throwaway.test.ts.
+ */
 function transactionStub(models: Models): MembershipDatabase {
   const tx = {
     ...models,
