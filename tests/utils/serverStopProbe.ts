@@ -40,22 +40,20 @@ admission.reserve = (...args: Parameters<typeof reserve>) => {
   if (lease) {
     releases.set(lease, 0);
     const release = lease.release;
-    let done = false;
     lease.release = () => {
-      if (!done) releases.set(lease, releases.get(lease)! + 1);
-      done = true;
+      releases.set(lease, releases.get(lease)! + 1);
       release();
     };
   }
   return lease;
 };
 
-const port = 20000 + Math.floor(Math.random() * 20000);
 const server = new P2PartyWS(
-  port,
+  0,
   { open: () => {}, message: () => {}, close: () => {} },
-  `127.0.0.1:${String(port)}`,
+  "127.0.0.1",
 );
+const port = server.port;
 
 /** A raw WebSocket client from `ip`; `paused` stops reading after the upgrade. */
 const connect = (ip: string, paused: boolean) =>

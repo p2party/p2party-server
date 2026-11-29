@@ -43,12 +43,17 @@ export class LedgerStore {
   close() {
     return this.pool.end();
   }
-  private async transaction<T>(work: (client: PoolClient) => Promise<T>) {
+  private async transaction<T>(
+    work: (client: PoolClient) => Promise<T>,
+    signal?: AbortSignal,
+  ) {
     const c = await this.pool.connect();
     let discard = false;
     try {
+      signal?.throwIfAborted();
       await c.query("BEGIN");
       const result = await work(c);
+      signal?.throwIfAborted();
       await c.query("COMMIT");
       return result;
     } catch (e) {
@@ -265,11 +270,13 @@ export class LedgerStore {
       inputId: Buffer;
       outputId: Buffer;
     },
+    signal?: AbortSignal,
   ) {
     // This unauthenticated field is only a lookup hint. The native verifier
     // authenticates the complete wire against the independently loaded unit.
     const inputId = wire.subarray(34, 98);
     for (let attempt = 0; attempt < 3; attempt++) {
+      signal?.throwIfAborted();
       const { rows } = await this.pool.query<
         StoredUnit & { height: string; accepted: Buffer | null }
       >(
@@ -277,6 +284,7 @@ export class LedgerStore {
          LEFT JOIN p2party_ledger.transfers t ON t.input_id=u.id AND t.wire=$2 WHERE c.singleton AND u.id=$1`,
         [inputId, wire],
       );
+      signal?.throwIfAborted();
       const input = rows[0];
       if (!input) throw rejected();
       if (input.accepted) return hex(input.accepted);
@@ -291,7 +299,14 @@ export class LedgerStore {
         throw new Error(
           "Peer receipt disagrees with the local input or height",
         );
-      const out = await validateTransfer(this.config, height, input, wire);
+      const out = await validateTransfer(
+        this.config,
+        height,
+        input,
+        wire,
+        signal,
+      );
+      signal?.throwIfAborted();
       if (
         expected &&
         (!out.id.equals(expected.id) || !out.outputId.equals(expected.outputId))
@@ -299,16 +314,19 @@ export class LedgerStore {
         throw new Error("Peer receipt disagrees with native verification");
       try {
         const committed = await this.transaction(async (c) => {
+          signal?.throwIfAborted();
           const head = await c.query(
             "UPDATE p2party_ledger.chain SET height=$1 WHERE singleton AND height=$2",
             [height.toString(), input.height],
           );
           if (!head.rowCount) return false;
+          signal?.throwIfAborted();
           const spent = await c.query(
             "UPDATE p2party_ledger.units SET spent=$1 WHERE id=$2 AND spent IS NULL",
             [height.toString(), inputId],
           );
           if (spent.rowCount !== 1) throw rejected();
+          signal?.throwIfAborted();
           await c.query(
             "INSERT INTO p2party_ledger.units(id,weight,suite,commitment,created,read_handle) VALUES($1,$2,$3,$4,$5,$6)",
             [
@@ -320,12 +338,13 @@ export class LedgerStore {
               handle(out.suite, out.commitment),
             ],
           );
+          signal?.throwIfAborted();
           await c.query(
             "INSERT INTO p2party_ledger.transfers(id,height,input_id,output_id,wire) VALUES($1,$2,$3,$4,$5)",
             [out.id, height.toString(), inputId, out.outputId, wire],
           );
           return true;
-        });
+        }, signal);
         if (committed) return hex(out.id);
       } catch (e) {
         if (e && typeof e === "object" && "code" in e) {
@@ -341,6 +360,7 @@ export class LedgerStore {
         throw e;
       }
     }
+    signal?.throwIfAborted();
     const accepted = await this.pool.query<{ id: Buffer }>(
       "SELECT id FROM p2party_ledger.transfers WHERE input_id=$1 AND wire=$2",
       [inputId, wire],

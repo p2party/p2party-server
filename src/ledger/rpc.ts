@@ -72,19 +72,11 @@ export const RPC_WAITING = 32;
 /**
  * The whole dispatch of one request, a batch of 8 calls included. At the
  * deadline the request answers 503 with Retry-After and gives its slot back;
- * no further call of it starts. A call still running then is not cancelled:
- *
- * - a read is one query, which waits at most 2.5 s for one of the pool's 4
- *   connections and ends within its 6.5 s query timeout, so it outlives the
- *   deadline by at most 9 s; each slot is abandoned at most once a
- *   deadline, so at most 8 * ceil(9 s / 4 s) = 24 abandoned reads exist at
- *   once, and they never run more than the pool's 4 queries;
- * - a transfer (store.ts, submit) goes on through up to three rounds of a
- *   read, a verifier child and a transaction, and does not see the
- *   deadline, so the slots do not bound how many go on. What bounds their
- *   work is the pool, at most 4 queries at once whatever is waiting, and
- *   one verifier child at a time per transfer, killed at 3 s. One that
- *   commits is accepted, and sending the same bytes again returns its id.
+ * no further call starts. The verifier receives the abort signal. A submit
+ * checks it between reads and writes, before COMMIT and before every retry.
+ * A query already handed to pg is bounded by the configured pool and SQL
+ * timeouts. A transaction observing cancellation rolls back. A COMMIT
+ * already sent may succeed; retrying the signed bytes returns the original id.
  */
 export const RPC_DISPATCH_DEADLINE_MS = 4000;
 /**
@@ -136,7 +128,10 @@ async function readBody(request: Request): Promise<Buffer> {
   if (Number(request.headers.get("content-length")) > maxBody)
     throw new RangeError();
   if (!request.body) throw new SyntaxError();
+  request.signal.throwIfAborted();
   const reader = request.body.getReader();
+  const cancel = () => void reader.cancel().catch(() => {});
+  request.signal.addEventListener("abort", cancel, { once: true });
   const parts: Uint8Array[] = [];
   let length = 0,
     expired = false;
@@ -147,6 +142,7 @@ async function readBody(request: Request): Promise<Buffer> {
   try {
     while (true) {
       const part = await reader.read();
+      request.signal.throwIfAborted();
       if (expired) throw new RpcError(-32005, "Request timed out");
       if (part.done) break;
       length += part.value.length;
@@ -159,6 +155,7 @@ async function readBody(request: Request): Promise<Buffer> {
     return Buffer.concat(parts, length);
   } finally {
     clearTimeout(deadline);
+    request.signal.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
@@ -196,7 +193,7 @@ export interface DispatchClock {
   after(ms: number, run: () => void): () => void;
 }
 const realClock: DispatchClock = {
-  now: () => Date.now(),
+  now: () => performance.now(),
   after: (ms, run) => {
     const timer = setTimeout(run, ms);
     return () => {
@@ -235,8 +232,8 @@ interface Waiter {
  * Marks are what make 2 and 3 fair: each level remembers, for each key, when
  * it was last given a slot, and keeps that after the request ends, in
  * process memory only (never logged or stored). A level holds at most
- * RPC_SERVED_MARKS marks and none older than RPC_SERVED_MARK_MS; the oldest
- * go first. A source that keeps asking is therefore always marked recently
+ * RPC_SERVED_MARKS marks. Comparisons ignore marks older than RPC_SERVED_MARK_MS.
+ * New grants prune expired and oldest entries; an idle worker keeps its bounded map. A source that keeps asking is therefore always marked recently
  * and ranks behind one that has not been served for longer.
  *
  * What that gives, with F other coarse prefixes asking as often as they can
@@ -259,8 +256,8 @@ interface Waiter {
  *   at most 8 tries measured, ceil(41 * 4 s / 8 / 1 s) = 21 at most.
  * - The first round of a flood of prefixes never served before, F * t / 8,
  *   has no marks and ranks by arrival: a read arriving then can be refused
- *   once and is served on its retry.
- * - The rule fails only for a party that brings a key with no mark to every
+ *   until the initial round ends. One retry suffices if that round is shorter than Retry-After.
+ * - For continuously backlogged traffic a party may bring a key with no mark to every
  *   request: more than RPC_SERVED_MARKS coarse prefixes, so marks are
  *   evicted before they are used, or more than (8 / t) * RPC_SERVED_MARK_MS
  *   prefixes within RPC_SERVED_MARK_MS, so they expire; 1025 prefixes is
@@ -330,7 +327,8 @@ export class DispatchSlots {
   }
 
   /** Resolves true with a slot taken, false when refused or waited out. */
-  acquire(levels: Levels): Promise<boolean> {
+  acquire(levels: Levels, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     if (this.fits(levels)) {
       this.take(levels);
       return Promise.resolve(true);
@@ -358,15 +356,21 @@ export class DispatchSlots {
       last.settle(false);
     }
     return new Promise((settle) => {
+      const withdraw = () => {
+        this.drop(waiter);
+        settle(false);
+      };
+      const cancelTimer = this.clock.after(this.waitMs, withdraw);
       const waiter: Waiter = {
         levels,
         arrival,
         settle,
-        cancel: this.clock.after(this.waitMs, () => {
-          this.drop(waiter);
-          settle(false);
-        }),
+        cancel: () => {
+          cancelTimer();
+          signal?.removeEventListener("abort", withdraw);
+        },
       };
+      signal?.addEventListener("abort", withdraw, { once: true });
       this.waiters.push(waiter);
       levels.forEach((key, level) => {
         const map = this.waitingAt[level]!;
@@ -481,6 +485,7 @@ async function call(
   method: string,
   params: unknown,
   accepted: () => void,
+  signal: AbortSignal,
 ) {
   switch (method) {
     case "demos_getGenesisHash":
@@ -525,7 +530,11 @@ async function call(
       const [raw] = argumentsOf(params, 1);
       if (typeof raw !== "string" || !hasTransferHexLength(raw.length))
         throw invalidParams();
-      const id = await store.submit(bytes(raw, (raw.length - 2) / 2));
+      const id = await store.submit(
+        bytes(raw, (raw.length - 2) / 2),
+        undefined,
+        signal,
+      );
       accepted();
       return id;
     }
@@ -543,6 +552,7 @@ async function reply(
   req: unknown,
   readOnly: boolean,
   accepted: () => void,
+  signal: AbortSignal,
 ) {
   if (req === null || typeof req !== "object" || Array.isArray(req))
     return failure(null, -32600, "Invalid request");
@@ -560,7 +570,7 @@ async function reply(
   try {
     if (readOnly && method === "demos_sendRawTransfer")
       throw new RpcError(-32601, "Read-only replica");
-    const result = await call(store, method, params, accepted);
+    const result = await call(store, method, params, accepted, signal);
     return id === undefined ? undefined : { jsonrpc: "2.0", id, result };
   } catch (e) {
     if (id === undefined) return;
@@ -609,7 +619,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
   const refreshHead = (): Promise<void> =>
     (refreshing ??= (async () => {
       try {
-        head = { value: await store.head(), at: Date.now() };
+        head = { value: await store.head(), at: performance.now() };
       } catch {
         // The cached head ages out instead (RPC_HEAD_MAX_AGE_MS).
       } finally {
@@ -634,7 +644,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         });
       // Before the first read completes, wait for that one read.
       if (head.at === -Infinity) await refreshHead();
-      if (Date.now() - head.at > RPC_HEAD_MAX_AGE_MS)
+      if (performance.now() - head.at > RPC_HEAD_MAX_AGE_MS)
         return Response.json(
           { status: "unavailable" },
           { status: 503, headers: responseHeaders },
@@ -698,6 +708,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
       body = await readBody(request);
       input = parseBody(body);
     } catch (e) {
+      if (request.signal.aborted) return new Response(null, { status: 499 });
       if (e instanceof RangeError)
         return new Response(null, { status: 413, headers: responseHeaders });
       if (e instanceof RpcError)
@@ -710,20 +721,20 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     }
     if (Array.isArray(input) && (!input.length || input.length > 8))
       return json(failure(null, -32600, "Invalid request"));
-    /** The answer to `parsed`; with `expired` true, no further call starts. */
-    const answer = async (parsed: unknown, expired: () => boolean) => {
+    const answer = async (parsed: unknown, signal: AbortSignal) => {
+      if (signal.aborted) return new Response(null, { status: 499 });
       if (Array.isArray(parsed)) {
         const results = [];
         for (const item of parsed) {
-          if (expired()) break;
-          const r = await reply(store, item, readOnly, accepted);
+          if (signal.aborted) break;
+          const r = await reply(store, item, readOnly, accepted, signal);
           if (r !== undefined) results.push(r);
         }
         return results.length
           ? json(results)
           : new Response(null, { status: 204, headers: responseHeaders });
       }
-      const result = await reply(store, parsed, readOnly, accepted);
+      const result = await reply(store, parsed, readOnly, accepted, signal);
       return result === undefined
         ? new Response(null, { status: 204, headers: responseHeaders })
         : json(result);
@@ -733,24 +744,29 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         needsDispatch(item, readOnly),
       )
     )
-      return answer(input, () => false);
+      return answer(input, request.signal);
     // While it waits, the request holds only its body's bytes.
     input = undefined;
     const levels = [source, aggregate, coarse] as const;
-    if (!(await dispatchSlots.acquire(levels))) return busyResponse();
-    let expired = false;
+    if (!(await dispatchSlots.acquire(levels, request.signal)))
+      return request.signal.aborted
+        ? new Response(null, { status: 499 })
+        : busyResponse();
+    const timerAbort = new AbortController();
+    const signal = AbortSignal.any([request.signal, timerAbort.signal]);
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
-      const work = answer(parseBody(body), () => expired);
+      const work = answer(parseBody(body), signal);
       const outcome = await Promise.race([
         work,
         new Promise<undefined>((done) => {
           deadline = setTimeout(() => {
-            expired = true;
             done(undefined);
+            timerAbort.abort();
           }, RPC_DISPATCH_DEADLINE_MS);
         }),
       ]);
+      if (request.signal.aborted) return new Response(null, { status: 499 });
       if (outcome) return outcome;
       work.catch(() => {});
       return Response.json(failure(null, busy().code, "Request timed out"), {

@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 
 import { ledgerRpc } from "../src/ledger/rpc";
-import type { LedgerStore } from "../src/ledger/store";
+import { LedgerStore } from "../src/ledger/store";
 
 const post = (body: object) =>
   new Request("http://localhost/rpc", {
@@ -276,3 +276,42 @@ test("through the handler: 96 flooding prefixes asking again at once, more than 
   // Two calls of 5 ms, and room for an event loop busy with 288 lanes.
   expect(Math.max(...latencies)).toBeLessThan(100);
 }, 60_000);
+
+test("a disconnected waiter frees its queue place without taking a dispatch slot", async () => {
+  const { DispatchSlots } = await import("../src/ledger/rpc");
+  const slots = new DispatchSlots({ limit: 1, waitingLimit: 1 });
+  const active = ["active", "a", "A"] as const;
+  const waiting = ["waiting", "b", "B"] as const;
+  expect(await slots.acquire(active)).toBe(true);
+  const controller = new AbortController();
+  const first = slots.acquire(waiting, controller.signal);
+  controller.abort();
+  expect(await first).toBe(false);
+  const second = slots.acquire(waiting);
+  slots.release(active);
+  expect(await second).toBe(true);
+  slots.release(waiting);
+});
+
+test("a cancelled submission stops at the lookup before verifying or changing ledger state", async () => {
+  const controller = new AbortController();
+  const reason = new Error("caller disconnected");
+  let reads = 0;
+  const store: LedgerStore = Object.create(LedgerStore.prototype);
+  Object.defineProperty(store, "pool", {
+    value: {
+      query: async () => {
+        reads++;
+        controller.abort(reason);
+        return { rows: [] };
+      },
+    },
+  });
+  await expect(
+    store.submit(Buffer.alloc(98), undefined, controller.signal),
+  ).rejects.toBe(reason);
+  await expect(
+    store.submit(Buffer.alloc(98), undefined, controller.signal),
+  ).rejects.toBe(reason);
+  expect(reads).toBe(1);
+});

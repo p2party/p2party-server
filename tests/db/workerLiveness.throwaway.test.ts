@@ -251,6 +251,13 @@ describeWithThrowawayPostgres("claims no worker row names", () => {
       }),
     ).toEqual({ serverId: null });
     expect(await database.prisma.worker.count()).toBe(0);
-    expect(await pruneExpiredMemberships(database.prisma)).toBe(1);
+    // Releasing the orphaned claim gives a returning member the full retention window.
+    expect(await pruneExpiredMemberships(database.prisma)).toBe(0);
+    expect(
+      await pruneExpiredMemberships(
+        database.prisma,
+        Date.now() + 91 * 86_400_000,
+      ),
+    ).toBe(1);
   }, 30_000);
 });

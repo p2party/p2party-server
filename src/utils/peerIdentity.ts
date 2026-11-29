@@ -10,15 +10,8 @@ import { OverloadRefusal } from "./socketAuth";
 import type { ProcessPrismaClient } from "../prismaClient";
 import type { P2PartyWSClient } from "../wsServer";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** A memberless identity younger than this is never pruned for capacity. */
-const IDENTITY_PRUNE_MIN_AGE_MS = DAY_MS;
-/**
- * Each prune query is bounded. Memberless pruning begins one batch before
- * the ceiling; pruning occupied identities begins only at the ceiling.
- */
+const RETENTION_MS = admissionLimits.membershipTtlDays * 24 * 60 * 60 * 1000;
 const IDENTITY_PRUNE_BATCH = 1000;
-const MINIMUM_OFFLINE_MS = 10 * 60 * 1000;
 
 /**
  * A new identity refused by a creation budget or the identity ceiling. The
@@ -123,7 +116,7 @@ const reportReplacedIdentities = createIntervalReport(
  *   claim, not from its going offline, and the sweep clears such a claim
  *   within a lease and a heartbeat (src/db/workerLease.ts), restarting the
  *   clock; a claim on a live worker is never touched;
- * - offline for at least MINIMUM_OFFLINE_MS (10 minutes) by the database's
+ * - offline for at least the configured retention period by the database's
  *   clock ("updatedAt" is bumped on authentication, claim and release, and
  *   holds UTC, as Prisma writes it), so every identity of a worker that just
  *   restarted has time to come back;
@@ -131,8 +124,7 @@ const reportReplacedIdentities = createIntervalReport(
  *   expiry, PENDING_SIGNAL_MAX_AGE_MS (120 s): an older one is waiting only
  *   for the age sweep (src/pubsub.ts) and protects nothing. An idle
  *   member's memberships are themselves removed after MEMBERSHIP_RETENTION_MS
- *   offline (roomRetention.ts), so membership holds a slot for an hour, not
- *   for ever.
+ *   offline (roomRetention.ts), using the configured membership retention.
  *
  * Its challenges go with it (a cascade), in the caller's transaction. When
  * no identity qualifies nothing is removed, and the caller refuses the
@@ -147,7 +139,9 @@ export const replaceInactiveIdentities = async (
     WITH victims AS (
       SELECT p.id FROM "Peer" p
       WHERE p."serverId" IS NULL
-        AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${MINIMUM_OFFLINE_MS} * interval '1 millisecond'
+        AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${RETENTION_MS}::double precision * interval '1 millisecond'
+        AND p."createdAt" < (now() AT TIME ZONE 'UTC') - ${RETENTION_MS}::double precision * interval '1 millisecond'
+        AND p."lastPing" < floor(extract(epoch FROM now()) * 1000)::bigint - ${RETENTION_MS}::bigint
         AND NOT EXISTS (SELECT 1 FROM "_PeerRooms" m WHERE m."A" = p.id)
         AND NOT EXISTS (
           SELECT 1 FROM "PendingSignal" s
@@ -187,7 +181,7 @@ export const createPersistVerifiedIdentity =
     refundCreation: (ws: P2PartyWSClient) => void = refundIdentityCreation,
     checkWorker?: typeof requireLiveWorker,
     chargeFleet?: typeof chargeCreation,
-    makeRoom?: typeof replaceInactiveIdentities,
+    makeRoom = replaceInactiveIdentities,
   ) =>
   async (ws: P2PartyWSClient): Promise<IdentityCommit | false> => {
     if (!ws.data.isVerified || ws.readyState !== 1) return false;
@@ -200,25 +194,12 @@ export const createPersistVerifiedIdentity =
     const deadline =
       ws.data.authenticationDeadline ??
       performance.now() + admissionLimits.authenticationTimeoutMs;
-    // Routing-claim release refreshes updatedAt. Even a memberless identity
-    // gets a reconnect window before it can be removed for capacity.
-    const offline = {
-      serverId: null,
-      updatedAt: { lt: new Date(at - MINIMUM_OFFLINE_MS) },
-    };
-    const prunable = {
-      ...offline,
-      createdAt: { lt: new Date(at - IDENTITY_PRUNE_MIN_AGE_MS) },
-      rooms: { none: {} },
-    };
     let charged = false;
-    let pruned = 0;
     let replaced = 0;
     const attempt = () =>
       prisma.$transaction(
         async (transaction): Promise<IdentityCommit | null> => {
           if (checkWorker) await checkWorker(transaction, serverId);
-          pruned = 0; // Report only rows removed by the committed attempt.
           replaced = 0;
           // The claim this commit replaces, read in the transaction that
           // replaces it.
@@ -235,35 +216,12 @@ export const createPersistVerifiedIdentity =
             // Enforce the hard cap in the serializable creation transaction.
             // TODO(perf-server): measure replacing the serializable identity count.
             let identities = await transaction.peer.count();
-            if (identities >= maxIdentities - IDENTITY_PRUNE_BATCH) {
-              // Least recently seen first: rows past the retention window go
-              // before any recent one ("updatedAt" is bumped on
-              // authentication, claim and release).
-              const stale = await transaction.peer.findMany({
-                where: prunable,
-                select: { id: true },
-                orderBy: { updatedAt: "asc" },
-                take: IDENTITY_PRUNE_BATCH,
-              });
-              if (stale.length) {
-                const { count } = await transaction.peer.deleteMany({
-                  where: {
-                    ...prunable,
-                    id: { in: stale.map(({ id }) => id) },
-                  },
-                });
-                pruned += count;
-                identities -= count;
-              }
-            }
-            // Still at the ceiling: the newcomer replaces the least recently
-            // active identity that is offline past the reconnect grace, in
-            // no room and with nothing queued (replaceInactiveIdentities),
-            // never a connected one.
-            if (identities >= maxIdentities && makeRoom) {
+            // At capacity, reclaim only expired identities with no memberships
+            // or live queued signals. Returning identities bypass this branch.
+            if (identities >= maxIdentities) {
               const removed = await makeRoom(
                 transaction,
-                identities - maxIdentities + 1,
+                Math.min(IDENTITY_PRUNE_BATCH, identities - maxIdentities + 1),
               );
               replaced += removed;
               identities -= removed;
@@ -323,10 +281,6 @@ export const createPersistVerifiedIdentity =
           backoffMs = Math.min(100, backoffMs * 2);
         }
       }
-      if (pruned > 0)
-        console.warn("p2party: identities pruned for admission", {
-          count: pruned,
-        });
       if (replaced > 0)
         reportReplacedIdentities(`${String(replaced)} identity row(s)`);
       if (!commit)

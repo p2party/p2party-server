@@ -105,6 +105,7 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
         data: {
           publicKey: randomBytes(32).toString("hex"),
           createdAt: new Date(Number(lastPing)),
+          updatedAt: new Date(Number(lastPing)),
           lastPing,
           serverId,
         },
@@ -150,14 +151,15 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
       [WORKER_2],
     );
     // 0: connected, the oldest login; 1: memberless with a frame queued;
-    // 2: memberless, offline a day; the rest: members.
+    // 2: memberless, offline beyond retention; the rest: members.
     const ids: string[] = [];
     for (let i = 0; i < 13; i++) {
       const peer = await prisma.peer.create({
         data: {
           publicKey: randomBytes(32).toString("hex"),
           lastPing: BigInt(now - (100 - i) * 86400000),
-          updatedAt: new Date(now - 86400000),
+          createdAt: new Date(now - 200 * 86400000),
+          updatedAt: new Date(now - 91 * 86400000),
           serverId: i === 0 ? WORKER_2 : null,
           socketGeneration: i === 0 ? randomUUID() : null,
           ...(i === 1 || i === 2

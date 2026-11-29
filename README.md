@@ -9,6 +9,10 @@ Application messages and files do not pass through this server. Their
 end-to-end encryption and per-message DataChannels live in
 [`p2party-js`](https://github.com/p2party/p2party-js).
 
+## How a returning peer finds its room
+
+Signaling workers keep their socket connections locally and record ownership in PostgreSQL. After a worker dies, another worker can retire its lease and route subsequent messages to the new owner. The retention clock lets an offline identity return for 90 days by default. New logins at capacity use that same window. JSON-RPC clients read ledger history over HTTP. Browsers exchange offers and ICE candidates in both directions over WebSocket. A native v2 move verifier is in development separately from the current public Testnet 1 service. [Fette and Melnikov, _The WebSocket Protocol_, RFC 6455 (2011), §1.1](https://www.rfc-editor.org/rfc/rfc6455#section-1.1) · [PostgreSQL, _Explicit Locking_, §13.3.5](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS) · [Project field note](https://p2party.com/blog/recovering-transfers-and-verifying-ledger-moves/)
+
 ## Production and public testnet
 
 You can also run a four-validator P2PARTY network locally from this repository. Submit a signed native payment while the validators are running, follow it through ordering, and verify its receipt using your pinned committee. The local network creates its own genesis and uses disposable units. [Run the validators and verify a payment](tools/ordering/peer-network.md)
@@ -435,55 +439,19 @@ the room-full check has passed, so a join refused because the room is full
 spends none of the membership budget. Accounting does not scan the peer
 population.
 
-A new proved identity requires a database count of all peer rows. Within 1,000
-rows of `MAX_PERSISTENT_IDENTITIES`, the same transaction first deletes up to
-1,000 identities that are offline, belong to no room and were created more than
-24 hours ago, least recently seen first (an identity disconnected less than
-ten minutes ago is spared). If the table is still full, the newcomer replaces
-the identity with the oldest last login among those that are offline (no
-routing claim), have been for at least ten minutes by the database's clock,
-belong to no room and have no frame queued for them younger than the queue's
-120-second expiry, in the same transaction. Only when no identity qualifies is the newcomer refused, with
-the overload close code 1013. A removed identity registers again at its next
-login, as a new identity; a returning identity can always authenticate with
-its same key. Capacity pruning and replacement log counts only.
+The server counts durable identities when admitting someone new. At the ceiling
+it can reclaim an expired identity only if its connection has closed, it
+belongs to no room, and it has no unexpired routing frame. Creation, the last
+authentication and the last disconnect must each precede the configured
+retention cutoff (90 days by default). The lookup and replacement happen
+inside the same serializable transaction. When healthy users occupy every
+slot, the newcomer receives a retryable 1013 close. An existing identity can
+still reconnect. With a lowered ceiling each transaction reclaims at most
+1,000 expired rows.
 
-What an attacker at the ceiling can and cannot do to honest identities:
-
-- It cannot remove an identity that is online on any worker, one that went
-  offline less than ten minutes ago (every identity of a worker that just
-  restarted, say), one that holds a room membership, or one with a frame
-  waiting for it.
-- It can remove honest identities that have been offline for over ten
-  minutes and are in no room, oldest login first, at the cost of one new
-  identity each: 6 a minute from one address, 12 from one /24 or /48, 60
-  from one /16 or /32 (per worker, see "Several workers"), and 1,200 a
-  minute across the fleet. Such an identity loses nothing it had on the
-  server: it has no rooms and no queued frames, and it registers again at
-  its next login.
-- It cannot pin the ceiling for long with members. An identity offline for
-  longer than `MEMBERSHIP_RETENTION_MS` (one hour, by the database's clock)
-  loses its room memberships: every minute, one worker's retention tick (any
-  worker's; two at once remove each membership once) deletes them and queues
-  for each room's online members the `peerLeft` an ordinary leave sends,
-  reason `left`, naming the identity's last socket. It is then memberless and
-  can be replaced. At the fleet's 1,200 new identities a minute, a party keeps
-  at most 1,200 × 60 = 72,000 offline identities in rooms at once, below the
-  100,000 ceiling; one address at its 6 a minute keeps 360, one /16 or /32 at
-  its 60 keeps 3,600. Creating identities alone, it can therefore fill the
-  table (about 83 minutes at the backstop) but not keep it full: an hour
-  after it stops refreshing an identity, that slot can go to a newcomer.
-- What it can still do: log its identities in again, which restarts their
-  offline clocks. Keeping 100,000 identities' memberships needs 100,000
-  logins an hour, about 1,700 a minute, bounded only by the connection
-  attempt limits (60 a minute per address, 600 per /24, 3,000 per /16, per
-  worker). Meanwhile honest newcomers are refused with the overload close
-  code 1013 (`Identity admission capacity reached`) and retry with backoff,
-  as after every 1013; identities already stored keep logging in.
-
-An honest member offline for more than an hour loses its memberships too;
-its client rejoins its rooms when it reconnects, as it does after every
-reconnect, and its room-mates see it leave and rejoin.
+The periodic sweep uses the same retention window. An expired membership
+queues a departure for the room's online members before its removal commits.
+A live routing claim protects a connected member on any worker.
 
 Sockets that close without ever becoming current, and frames the message
 handler refuses, are counted rather than logged one line each: each kind is
@@ -492,9 +460,8 @@ identifiers ([`src/utils/logCounters.ts`](src/utils/logCounters.ts)), and the
 first event after a quiet minute is reported at once. 200 sockets that each
 sent one malformed frame make two lines, not 400.
 
-Room memberships of an identity offline for more than an hour are removed
-before that (`MEMBERSHIP_RETENTION_MS`, above). Offline identities and all their memberships expire after `MEMBERSHIP_TTL_DAYS`
-days since their last successful authentication (default 90). Cleanup runs at
+The retention clock gives an identity the full configured period after its
+last authentication or disconnection, whichever happened later. Cleanup runs at
 startup and every minute, up to 1,000 identities per pass. Removing an identity
 also removes its obsolete authentication challenges. Messages and files live
 on clients; the ledger has independent identities and storage.
@@ -560,7 +527,7 @@ the one whose coarse prefix, then aggregate, then source was served least
 recently; then to the one that came first. For that, each level remembers
 when it last gave each key a slot, after the request has ended, in process
 memory only: at most 1,024 keys a level (`RPC_SERVED_MARKS`, 130 bytes each
-measured, 0.4 MB in all) and for at most 10 minutes (`RPC_SERVED_MARK_MS`),
+measured, 0.4 MB in all). Marks older than 10 minutes (`RPC_SERVED_MARK_MS`) have no effect and are removed during grants or comparisons,
 the oldest forgotten first. A key with no mark ranks ahead of every marked
 one. At most 1 request per source, 4 per aggregate, 8 per coarse prefix and
 32 in all wait. A waiting request holds only its body's bytes and is parsed
@@ -596,10 +563,9 @@ t:
   ⌈41 × 4 s / 8 ÷ 1 s⌉ = 21.
 - For the first round of a flood of prefixes never served before,
   F × t / 8, none has a mark and they rank by arrival: a read arriving then
-  can be refused once, and is served on its retry.
+  can be refused until the round finishes. One retry suffices if the round is shorter than the retry interval.
 
-The rule fails only for a party that brings a key with no mark to every
-request: more than 1,024 coarse prefixes, so that marks are forgotten before
+These service intervals assume continuously backlogged prefixes. Synchronized bursts can delay a particular read. Under continuous load another limit is the mark budget: more than 1,024 coarse prefixes, so that marks are forgotten before
 they are used, or more than (8 / t) × 10 minutes of them within 10 minutes,
 so that they expire (4.8 million at 1 ms calls, 960,000 at 5 ms, 1,200 at 4
 seconds), whichever is fewer: 1,025 coarse prefixes in all three cases. Keys
@@ -611,16 +577,14 @@ in 3 seconds.
 One request's whole dispatch, a batch of 8 calls included, has 4 seconds
 (`RPC_DISPATCH_DEADLINE_MS`). Past it the request answers 503 with
 `Retry-After: 1`, gives its slot back, and starts no further call. A call
-still running is not cancelled. An abandoned read is one query, which waits
-at most 2.5 seconds for one of the pool's 4 connections and ends within its
-6.5-second timeout; each slot is abandoned at most once a deadline, so at
-most 24 abandoned reads exist at once, and they never run more than the
-pool's 4 queries. An abandoned transfer goes on through up to three rounds
-of a read, a verifier child and a transaction without seeing the deadline,
-so the slots do not bound how many go on; what bounds their work is the pool,
-at most 4 queries at once, and one verifier child at a time per transfer,
-killed at 3 seconds. A transfer that commits afterwards is returned by
-sending the same bytes again.
+already issued to PostgreSQL remains subject to its four-connection pool,
+2.5-second connection timeout and 6.5-second query timeout. A disconnected
+waiter is removed immediately. A disconnected running request retains its
+slot until completion or its original deadline. The native child receives
+the abort signal. Submissions check it before each verification round, each
+transaction step and the final lookup after three contended rounds. An open
+transaction rolls back on cancellation. If PostgreSQL has already received
+COMMIT, retrying the exact signed bytes returns the original ID.
 
 The source, aggregate and coarse prefix are the admission address key, its
 /24 or /48 and its /16 or /32 above. `GET /rpc/health` answers from the head
@@ -673,9 +637,12 @@ The TLS handshake regressions also require the `openssl` command.
 
 ## Health and version
 
-Every path except `/health` requires a WebSocket upgrade and answers `426
-Upgrade required`, so a deploy could not be verified without a valid Ed25519
-key. `/health` is the exception:
+Use HTTPS for `GET /health` and the optional ledger routes `POST /rpc` and
+`GET /rpc/health`. Live room signaling uses a WebSocket. Offers, answers and
+ICE candidates travel in both directions over the authenticated connection.
+An EventSource stream would still need upstream HTTP requests and a way to
+bind them to the same session. It suits a future read-only chain-head feed.
+[WebSocket protocol](https://www.rfc-editor.org/rfc/rfc6455) · [HTML EventSource](https://html.spec.whatwg.org/multipage/server-sent-events.html)
 
 ```sh
 curl -s https://signaling.p2party.com/health | jq

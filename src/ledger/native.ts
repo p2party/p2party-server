@@ -15,12 +15,14 @@ export function validateTransfer(
   height: bigint,
   input: StoredUnit,
   wire: Buffer,
+  signal?: AbortSignal,
 ): Promise<{
   id: Buffer;
   outputId: Buffer;
   suite: number;
   commitment: Buffer;
 }> {
+  signal?.throwIfAborted();
   const prefix = Buffer.alloc(183);
   prefix.write("DLV1");
   bytes(config.chainId, 32).copy(prefix, 4);
@@ -38,6 +40,7 @@ export function validateTransfer(
       {
         env: {},
         timeout: 3000,
+        signal,
         killSignal: "SIGKILL",
         maxBuffer: 512,
         encoding: "buffer",

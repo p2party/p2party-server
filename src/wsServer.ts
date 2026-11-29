@@ -87,6 +87,8 @@ export class P2PartyWS {
     canServe: () => boolean = () => true,
   ) {
     this.server = Bun.serve({
+      // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
+      idleTimeout: 15,
       ...(ledgerHandler && { maxRequestBodySize: 68 * 1024 }),
       websocket: {
         open: (ws: P2PartyWSClient) => {
@@ -290,6 +292,10 @@ export class P2PartyWS {
     ) {
       return handleMessage(ws, message, events, signalingHost);
     }
+  }
+
+  get port() {
+    return this.server.port!;
   }
 
   /**

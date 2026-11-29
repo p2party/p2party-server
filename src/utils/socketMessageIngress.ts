@@ -6,8 +6,7 @@ import type { P2PartyWSClient, P2PartyWSMsg } from "../wsServer";
 /** The 1013 reason past MESSAGES_PER_IDENTITY_PER_MINUTE, for a proved socket. */
 export const IDENTITY_MESSAGE_RATE_REASON = "Signaling message rate exceeded";
 /** The 1013 reason past UNPROVED_FRAMES_PER_SOCKET, before proof. */
-export const UNPROVED_FRAMES_REASON =
-  "Signaling frames before proof exceeded";
+export const UNPROVED_FRAMES_REASON = "Signaling frames before proof exceeded";
 
 export const handleSocketMessageIngress = (
   clients: Map<string, P2PartyWSClient>,

@@ -55,8 +55,7 @@ const provedSocket = (publicKey: string) =>
 /**
  * An offline identity whose claim was released `offlineFor` ago by the
  * database's clock ("updatedAt" holds UTC, as Prisma writes it), with the
- * last login `lastPing`, created now (so the memberless tier, which wants a
- * day of age, never prunes it).
+ * last login `lastPing`, created before its most recent disconnect.
  */
 const offlineIdentity = async (
   db: ThrowawayDatabase,
@@ -66,8 +65,8 @@ const offlineIdentity = async (
 ) => {
   const id = randomUUID();
   await db.client.query(
-    `INSERT INTO "Peer" (id, "publicKey", "lastPing", "updatedAt")
-     VALUES ($1, $2, $3, (now() AT TIME ZONE 'UTC') - $4::interval)`,
+    `INSERT INTO "Peer" (id, "publicKey", "lastPing", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, (now() AT TIME ZONE 'UTC') - interval '200 days', (now() AT TIME ZONE 'UTC') - $4::interval)`,
     [id, randomBytes(32).toString("hex"), lastPing, offlineFor],
   );
   if (room)
@@ -111,8 +110,8 @@ describeWithThrowawayPostgres("who a newcomer at the ceiling replaces", () => {
     ).id;
     // The two oldest logins of the table, so a rule without these
     // conditions takes them first.
-    const brieflyOffline = await offlineIdentity(db, 1, "1 minute");
-    const awaitingFrames = await offlineIdentity(db, 2, "1 hour");
+    const brieflyOffline = await offlineIdentity(db, 1, "24 hours");
+    const awaitingFrames = await offlineIdentity(db, 2, "91 days");
     await db.prisma.pendingSignal.create({
       data: {
         targetServerId: randomUUID(),
@@ -146,7 +145,7 @@ describeWithThrowawayPostgres("who a newcomer at the ceiling replaces", () => {
         data: { identifier: randomBytes(64).toString("hex") },
       })
     ).id;
-    const replaceable = await offlineIdentity(db, 1, "11 minutes");
+    const replaceable = await offlineIdentity(db, 1, "91 days");
     await offlineIdentity(db, 2, "1 hour", room);
     await offlineIdentity(db, 3, "1 hour", room);
     const key = randomBytes(32).toString("hex");
@@ -167,7 +166,7 @@ describeWithThrowawayPostgres("who a newcomer at the ceiling replaces", () => {
       })
     ).id;
     // Older than PENDING_SIGNAL_MAX_AGE_MS (120 s): only the age sweep's.
-    const stale = await offlineIdentity(db, 1, "1 hour");
+    const stale = await offlineIdentity(db, 1, "91 days");
     await db.client.query(
       `INSERT INTO "PendingSignal" (id, "createdAt", "targetServerId", "targetPeerId", payload)
        VALUES (gen_random_uuid(), (now() AT TIME ZONE 'UTC') - interval '5 minutes', $1, $2, 'old')`,
@@ -197,7 +196,7 @@ describeWithThrowawayPostgres("who a newcomer at the ceiling replaces", () => {
     ).id;
     const replaceable: string[] = [];
     for (let i = 0; i < 8; i++)
-      replaceable.push(await offlineIdentity(db, i, "1 hour"));
+      replaceable.push(await offlineIdentity(db, i, "91 days"));
     for (let i = 0; i < ceiling - 8; i++)
       await offlineIdentity(db, 100 + i, "1 hour", room);
 

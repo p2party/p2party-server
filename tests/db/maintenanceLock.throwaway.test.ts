@@ -93,6 +93,7 @@ describeWithThrowawayPostgres("periodic deletes under an advisory lock", () => {
         publicKey: "e1".repeat(32),
         lastPing: BigInt(old.getTime()),
         createdAt: old,
+        updatedAt: old,
       },
     });
     await holdLock(database.url, MAINTENANCE_TASKS.retention);

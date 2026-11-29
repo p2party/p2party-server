@@ -208,9 +208,10 @@ describeWithThrowawayPostgres("creation budgets", () => {
     await lonely.closedAt;
     // Let the worker's close handlers release every claim first.
     await Bun.sleep(1000);
-    // Long offline and over a day old: past every pruning threshold.
+    // Keep the offline room members within retention, and expire just the memberless identity.
     await database.client.query(
-      `UPDATE "Peer" SET "createdAt" = now() - interval '30 days', "updatedAt" = now() - interval '20 days', "lastPing" = 0`,
+      `UPDATE "Peer" SET "createdAt" = now() - interval '120 days', "updatedAt" = now() - interval '91 days', "lastPing" = 0 WHERE id = $1`,
+      [memberless.peerId],
     );
     // The memberless identity makes room for the first newcomer.
     await loginRetrying(worker, "198.51.121.1");

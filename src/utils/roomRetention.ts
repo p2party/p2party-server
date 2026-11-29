@@ -48,6 +48,7 @@ export const pruneExpiredMemberships = async (
     // Legacy rows may have no recorded ping. The first retention pass must
     // still give a newly created identity its full retention window.
     createdAt: { lt: new Date(cutoff) },
+    updatedAt: { lt: new Date(cutoff) },
     lastPing: { lt: BigInt(cutoff) },
   };
   const peers = await database.peer.findMany({
@@ -63,24 +64,9 @@ export const pruneExpiredMemberships = async (
   return count;
 };
 
-/**
- * How long an offline identity keeps its room memberships: one hour.
- *
- * An identity that holds a membership is never removed to make room at the
- * identity ceiling (peerIdentity.ts replaceInactiveIdentities), so without
- * this a party could pin the ceiling for good with identities that join a
- * room and go offline. The value is set against the creation budgets: at
- * the fleet's NEW_IDENTITIES_PER_MINUTE (1,200), identities created and left
- * offline keep their memberships for at most this long, so at most 1,200 ×
- * 60 = 72,000 of them hold one at a time, below the 100,000 of
- * MAX_PERSISTENT_IDENTITIES: the rest are memberless and can be replaced.
- * One address (6 a minute) holds at most 360 such identities, one /24 or /48
- * (12) 720, one /16 or /32 (60) 3,600. Keep it below MAX_PERSISTENT_IDENTITIES
- * / NEW_IDENTITIES_PER_MINUTE minutes (83 at the defaults) if either changes.
- * An honest member offline for longer loses its memberships, and its client
- * rejoins its rooms when it comes back.
- */
-export const MEMBERSHIP_RETENTION_MS = 60 * 60 * 1000;
+/** Use the same configured retention for offline memberships and identities. */
+export const MEMBERSHIP_RETENTION_MS =
+  admissionLimits.membershipTtlDays * EMPTY_ROOM_RETENTION_MS;
 /** Identities one retention statement takes. */
 const MEMBERSHIP_RETENTION_BATCH = 1000;
 
@@ -102,7 +88,9 @@ export const expireIdleMemberships = async (
     WITH idle AS (
       SELECT p.id, p."lastSocketGeneration" AS generation FROM "Peer" p
       WHERE p."serverId" IS NULL
-        AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${MEMBERSHIP_RETENTION_MS} * interval '1 millisecond'
+        AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${MEMBERSHIP_RETENTION_MS}::double precision * interval '1 millisecond'
+        AND p."createdAt" < (now() AT TIME ZONE 'UTC') - ${MEMBERSHIP_RETENTION_MS}::double precision * interval '1 millisecond'
+        AND p."lastPing" < floor(extract(epoch FROM now()) * 1000)::bigint - ${MEMBERSHIP_RETENTION_MS}::bigint
         AND EXISTS (SELECT 1 FROM "_PeerRooms" m WHERE m."A" = p.id)
       ORDER BY p."updatedAt", p.id
       LIMIT ${MEMBERSHIP_RETENTION_BATCH}

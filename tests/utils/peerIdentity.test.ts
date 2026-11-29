@@ -161,7 +161,36 @@ const peerTable = (rows: PeerRow[]) => {
       $transaction: async (run: (tx: unknown) => Promise<unknown>) => {
         const snapshot = rows.map((row) => ({ ...row }));
         try {
-          return await run({ peer });
+          return await run({
+            peer,
+            $queryRaw: async (
+              _sql: TemplateStringsArray,
+              retention: number,
+              _created: number,
+              _ping: number,
+              _queue: number,
+              limit: number,
+            ) => {
+              const cutoff = NOW - retention;
+              const victims = rows
+                .filter(
+                  (row) =>
+                    row.serverId === null &&
+                    row.rooms === 0 &&
+                    row.createdAt.getTime() < cutoff &&
+                    row.updatedAt.getTime() < cutoff,
+                )
+                .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
+                .slice(0, limit);
+              const ids = new Set(victims.map((row) => row.id));
+              rows.splice(
+                0,
+                rows.length,
+                ...rows.filter((row) => !ids.has(row.id)),
+              );
+              return [{ removed: BigInt(ids.size) }];
+            },
+          });
         } catch (error) {
           rows.splice(0, rows.length, ...snapshot);
           throw error;
@@ -238,6 +267,7 @@ describe("proof-gated durable identity", () => {
       ) => {
         isolation = options.isolationLevel;
         return run({
+          $queryRaw: async () => [{ removed: 0n }],
           peer: {
             findUnique: async () => null,
             count: async () => count,
@@ -586,7 +616,7 @@ describe("proof-gated durable identity", () => {
       existingRow("young", HOUR, HOUR),
       // Old but mid-activation: persisted moments ago, not yet claimed.
       existingRow("activating", 10 * DAY, 1000),
-      existingRow("memberless", 3 * DAY, 2 * DAY),
+      existingRow("memberless", 100 * DAY, 99 * DAY),
     ]);
     const persist = createPersistVerifiedIdentity(
       database,
@@ -666,18 +696,11 @@ describe("proof-gated durable identity", () => {
       "persisted",
     );
     const ids = mixed.rows.map(({ id }) => id);
-    expect(ids).not.toContain("forgotten-1");
+    expect(ids).toContain("forgotten-1");
     expect(ids).not.toContain("forgotten-2");
-    expect(ids.filter((id) => id.startsWith("recent-"))).toEqual([
-      "recent-998",
-      "recent-999",
-    ]);
-    expect(ids).toEqual([
-      "member",
-      "recent-998",
-      "recent-999",
-      provisionalPeerId("09".repeat(32)),
-    ]);
+    expect(ids.filter((id) => id.startsWith("recent-"))).toHaveLength(1000);
+    expect(ids).toContain("member");
+    expect(ids).toContain(provisionalPeerId("09".repeat(32)));
     expect(mixed.rows.length).toBeLessThanOrEqual(cap);
   });
 
@@ -687,7 +710,7 @@ describe("proof-gated durable identity", () => {
         existingRow("member-" + String(i), 3 * DAY, 2 * DAY, { rooms: 1 }),
       ),
       ...Array.from({ length: 1001 }, (_, i) =>
-        existingRow("memberless-" + String(i), 3 * DAY, 2 * DAY + i),
+        existingRow("memberless-" + String(i), 100 * DAY, 99 * DAY + i),
       ),
       existingRow("reconnecting", 3 * DAY, 60_000),
     ]);
@@ -715,7 +738,7 @@ describe("proof-gated durable identity", () => {
 
   test("identities far below the cap are never pruned", async () => {
     const { database, rows } = peerTable([
-      existingRow("memberless", 3 * DAY, 2 * DAY),
+      existingRow("memberless", 100 * DAY, 99 * DAY),
     ]);
     const persist = createPersistVerifiedIdentity(
       database,

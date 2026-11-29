@@ -45,8 +45,8 @@ const member = async (
 ) => {
   const id = randomUUID();
   await db.client.query(
-    `INSERT INTO "Peer" (id, "publicKey", "lastPing", "updatedAt", "serverId", "socketGeneration", "lastSocketGeneration")
-     VALUES ($1, $2, 0, (now() AT TIME ZONE 'UTC') - $3::integer * interval '1 millisecond', $4, $5, $6)`,
+    `INSERT INTO "Peer" (id, "publicKey", "lastPing", "createdAt", "updatedAt", "serverId", "socketGeneration", "lastSocketGeneration")
+     VALUES ($1, $2, 0, (now() AT TIME ZONE 'UTC') - $3::double precision * interval '1 millisecond', (now() AT TIME ZONE 'UTC') - $3::double precision * interval '1 millisecond', $4, $5, $6)`,
     [
       id,
       randomBytes(32).toString("hex"),
@@ -169,8 +169,16 @@ describeWithThrowawayPostgres("membership retention", () => {
     const { db, room } = await setUp();
     await member(db, room, undefined);
     const recent = await member(db, room, MEMBERSHIP_RETENTION_MS - 60_000);
+    const overnight = await member(db, room, 24 * 60 * 60_000);
+    const pinged = await member(db, room, MEMBERSHIP_RETENTION_MS + 60_000);
+    await db.client.query('UPDATE "Peer" SET "lastPing" = $1 WHERE id = $2', [
+      Date.now(),
+      pinged.id,
+    ]);
     expect(await expireIdleMemberships(db.prisma)).toBe(0);
+    expect(await memberships(db, pinged.id)).toBe(1);
     expect(await memberships(db, recent.id)).toBe(1);
+    expect(await memberships(db, overnight.id)).toBe(1);
     expect(await departures(db)).toEqual([]);
   }, 30_000);
 

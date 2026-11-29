@@ -403,6 +403,8 @@ test("an honest source whose aggregate holds 12 flooding sources gets its turn a
     untilReads: 100,
     maxMs: 60_000,
   });
+  expect(inside.reads).toBeGreaterThan(0);
+  expect(elsewhere.reads).toBeGreaterThan(0);
   expect(inside.refusals).toBe(0);
   expect(Math.max(...inside.latencies)).toBeLessThanOrEqual(2 * callMs);
   expect(elsewhere.refusals).toBe(0);
@@ -433,6 +435,8 @@ test("an honest source whose coarse prefix holds 20 flooding aggregates gets its
     untilReads: 100,
     maxMs: 60_000,
   });
+  expect(inside.reads).toBeGreaterThan(0);
+  expect(elsewhere.reads).toBeGreaterThan(0);
   expect(inside.refusals).toBe(0);
   expect(Math.max(...inside.latencies)).toBeLessThanOrEqual(2 * callMs);
   expect(elsewhere.refusals).toBe(0);
@@ -503,6 +507,7 @@ test("marks: at most M a level, none older than W, and past M flooding prefixes 
   // The documented degradation: marks evicted before they are used again,
   // the flood ranks by arrival, and the honest source is refused at once.
   expect(small.h.refusals).toBeGreaterThan(0);
+  expect(small.h.reads).toBe(0);
   const full = await runWith(RPC_SERVED_MARKS, 60, "ordered", 600_000);
   expect(full.h.reads).toBe(30);
   expect(full.largest).toBeLessThanOrEqual(61);

@@ -45,23 +45,23 @@ const start = async () => {
 
 /**
  * Fill the table with an attacker's idle identities: no claim, in no room,
- * offline for an hour by the database's clock, each last login more recent
+ * offline for over 90 days by the database's clock, each last login more recent
  * than `lastPing`.
  */
 const fillWithIdle = async (count: number, lastPing: number) => {
   for (let i = 0; i < count; i++)
     await database!.client.query(
-      `INSERT INTO "Peer" (id, "publicKey", "lastPing", "updatedAt")
-       VALUES (gen_random_uuid(), $1, $2, (now() AT TIME ZONE 'UTC') - interval '1 hour')`,
-      [randomBytes(32).toString("hex"), lastPing + i],
+      `INSERT INTO "Peer" (id, "publicKey", "lastPing", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid(), $1, $2, (now() AT TIME ZONE 'UTC') - interval '200 days', (now() AT TIME ZONE 'UTC') - interval '91 days')`,
+      [randomBytes(32).toString("hex"), lastPing - 91 * 86400000 + i],
     );
 };
 
-/** As if `peerId` went offline `minutes` ago, by the database's clock. */
-const offlineSince = (peerId: string, minutes: number) =>
+/** As if `peerId` went offline `days` ago, by the database's clock. */
+const offlineSince = (peerId: string, days: number) =>
   database!.client.query(
-    `UPDATE "Peer" SET "updatedAt" = (now() AT TIME ZONE 'UTC') - $2::integer * interval '1 minute' WHERE id = $1`,
-    [peerId, minutes],
+    `UPDATE "Peer" SET "createdAt" = (now() AT TIME ZONE 'UTC') - interval '200 days', "lastPing" = floor(extract(epoch FROM now()) * 1000)::bigint - $2::bigint * 86400000, "updatedAt" = (now() AT TIME ZONE 'UTC') - $2::integer * interval '1 day' WHERE id = $1`,
+    [peerId, days],
   );
 
 const identities = () => database!.prisma.peer.count();
@@ -108,7 +108,7 @@ describeWithThrowawayPostgres("a full identity table", () => {
     offline.close();
     await offline.closedAt;
     await Bun.sleep(300);
-    await offlineSince(offlineId.peerId, 11);
+    await offlineSince(offlineId.peerId, 95);
     await fillWithIdle(CEILING - 2, Date.now());
     expect(await identities()).toBe(CEILING);
 
@@ -120,7 +120,7 @@ describeWithThrowawayPostgres("a full identity table", () => {
       attacker.close();
       await attacker.closedAt;
       await Bun.sleep(50);
-      await offlineSince(attacker.id.peerId, 11);
+      await offlineSince(attacker.id.peerId, 91);
     }
     expect(await identities()).toBeLessThanOrEqual(CEILING);
     expect(await exists(connected.id.peerId)).toBe(true);
