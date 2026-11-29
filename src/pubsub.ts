@@ -96,8 +96,15 @@ const SESSION_KEEPALIVE = {
 
 let listenClient: pg.Client | undefined;
 let stopListener: (() => void) | undefined;
-const LISTEN_RETRY_MIN_MS = 100;
-const LISTEN_RETRY_MAX_MS = 3000;
+/**
+ * Reconnection of a lost LISTEN connection: the first attempt waits half to
+ * all of LISTEN_RETRY_MIN_MS, and each failed one doubles the wait up to
+ * LISTEN_RETRY_MAX_MS, so a restarted database is not met by every worker at
+ * once and a worker that cannot reach it tries at least every 3 seconds. The
+ * safety poll (SAFETY_POLL_MS) delivers meanwhile.
+ */
+export const LISTEN_RETRY_MIN_MS = 100;
+export const LISTEN_RETRY_MAX_MS = 3000;
 let safetyPoll: ReturnType<typeof setInterval> | undefined;
 let pendingSignalSweep: ReturnType<typeof setInterval> | undefined;
 let claimReconciliation: ReturnType<typeof setInterval> | undefined;
@@ -460,6 +467,8 @@ export const initPubSub = async (): Promise<void> => {
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let delay = LISTEN_RETRY_MIN_MS;
+  /** Whether a LISTEN connection was open before: later ones are restorations. */
+  let reopened = false;
   const reconnect = () => {
     if (stopped || retry) return;
     // Half-to-full exponential jitter avoids aligning every worker after a
@@ -491,7 +500,13 @@ export const initPubSub = async (): Promise<void> => {
       lost = true;
       if (client !== listenClient) return;
       listenClient = undefined;
-      if (listening) reconnect();
+      if (!listening) return;
+      // One line per loss, without its cause: delivery goes on through the
+      // safety poll meanwhile.
+      console.warn(
+        `p2party: routing LISTEN connection lost; reconnecting, and the ${String(SAFETY_POLL_MS)} ms safety poll delivers meanwhile`,
+      );
+      reconnect();
     };
     client.on("error", disconnected);
     client.on("end", disconnected);
@@ -523,6 +538,8 @@ export const initPubSub = async (): Promise<void> => {
         throw new Error("Routing listener closed while opening");
       listening = true;
       delay = LISTEN_RETRY_MIN_MS;
+      if (reopened) console.info("p2party: routing LISTEN connection restored");
+      reopened = true;
       void drain();
     } catch (error) {
       disconnected();
