@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## [Unreleased]
 
+The website redirect rules now cover the about, changelog, developers, security, self-hosting and token pages. When enabled, a link such as `/security?lang=en` retains its query through the redirect to the HTTPS directory. On November 29 the deployment token still received HTTP 403 when reading this Cloudflare phase. The rules have passed the Terraform tests and await activation. [Deployment procedure](deploy/README.md#frontend-https-and-tls)
+
 ## [0.3.0] — 2026-11-29
 
 Signaling protocol 5 is unchanged, and SDK 0.15 clients keep working within the

@@ -14,8 +14,9 @@ locals {
   # These are the application's prerendered directories. Static assets and
   # the native association endpoints retain their exact paths.
   frontend_page_dirs = [
-    "/blog", "/explorer", "/explorer/mainnet", "/explorer/testnet", "/privacy-policy",
-    "/protocol", "/r", "/roadmap", "/rooms", "/session-lab", "/terms-of-service",
+    "/about", "/blog", "/changelog", "/developers", "/explorer", "/explorer/mainnet",
+    "/explorer/testnet", "/privacy-policy", "/protocol", "/r", "/roadmap", "/rooms",
+    "/security", "/self-hosting", "/session-lab", "/terms-of-service", "/token",
     "/wallet", "/wallet/help", "/wallet/snapshot", "/whitepaper",
   ]
   frontend_directory_match = format(

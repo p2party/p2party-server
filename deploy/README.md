@@ -425,8 +425,8 @@ names (the ignored `.terraform.lock.hcl` records the versions installed before;
 
 ```bash
 tf_test_dir="$(mktemp -d)"
-git archive HEAD deploy/terraform deploy/ssh_public_keys | tar -x -C "$tf_test_dir"
-cp deploy/ssh_public_keys/*.pub "$tf_test_dir/deploy/ssh_public_keys/"
+git archive HEAD deploy/terraform deploy/ssh_public_keys deploy/ansible/files/install-postgresql.sh | tar -x -C "$tf_test_dir"
+cp deploy/ssh_public_keys/operator_key_{1,2,3}.pub "$tf_test_dir/deploy/ssh_public_keys/"
 terraform -chdir="$tf_test_dir/deploy/terraform" init -backend=false \
   -plugin-dir="$PWD/deploy/terraform/.terraform/providers"
 terraform -chdir="$tf_test_dir/deploy/terraform" test
@@ -669,6 +669,9 @@ must show only the change named, apart from drift you have reviewed:
    in place). The first rule adds a slash to public page directories before the S3 website origin can drop a query string. The second rule upgrades HTTP on the apex and redirects www to the HTTPS apex. Both rules apply only to the two website hostnames. Check that `http://p2party.com/r?x=1`, `https://www.p2party.com/r?x=1` and
    `http://www.p2party.com/r?x=1` answer 301 with
    `location: https://p2party.com/r/?x=1`. Check a static download and the Apple association at their original paths over HTTPS.
+   The same rule covers the about, changelog, developers, security, self-hosting
+   and token pages. For example, the query from `/security?lang=en` should
+   reach `https://p2party.com/security/?lang=en`.
 6. Before the zone settings, take stock, because they reach every proxied
    record and not only the four above. In the dashboard, list the DNS records
    whose proxy status is Proxied and confirm each one can serve HTTPS at the
