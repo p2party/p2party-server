@@ -3,6 +3,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
+import pg from "pg";
+
 import {
   startSignalingWorker,
   login as loginSession,
@@ -344,6 +346,71 @@ describeWithThrowawayPostgres("identity commit concurrency", () => {
       for (const client of clients) client.close();
     } finally {
       await worker.stop();
+    }
+  }, 60_000);
+});
+
+describeWithThrowawayPostgres("a stale tab's room request", () => {
+  test("the older tab must not win: a leave from a socket replaced on another worker closes it 1008 before its eviction arrives", async () => {
+    database = await freshDatabase();
+    const first = await startSignalingWorker(database.url);
+    const second = await startSignalingWorker(database.url);
+    const id = newIdentity();
+    const locator = "cd".repeat(64);
+    const holder = new pg.Client({ connectionString: database.url });
+    try {
+      const older = await loginSession(first, { id, ip: "198.51.100.1" });
+      older.send({
+        type: "room",
+        fromPeerId: id.peerId,
+        roomLocator: locator,
+        roomRequestId: crypto.randomUUID(),
+        protocolVersion: 5,
+      });
+      expect((await older.next(["roomId", "error"])).type).toBe("roomId");
+
+      // Hold the queue so the first worker cannot hear of the replacement:
+      // the second worker's eviction row waits behind this lock, and so does
+      // any drain pass of the first.
+      await holder.connect();
+      await holder.query("BEGIN");
+      await holder.query('LOCK TABLE "PendingSignal" IN ACCESS EXCLUSIVE MODE');
+      const newer = await loginSession(second, { id, ip: "198.51.100.2" });
+      // The older tab, still current on its worker, leaves its room.
+      older.send({
+        type: "leaveRoom",
+        fromPeerId: id.peerId,
+        roomLocator: locator,
+        roomLeaveId: crypto.randomUUID(),
+        protocolVersion: 5,
+      });
+      const closed = await older.closedAt;
+      // What the SDK does with a close: retry it unless it is permanent
+      // (PERMANENT_SIGNALING_CLOSE_CODES in the SDK). A retry would log in
+      // again and replace the newer tab, the older session winning.
+      let retried: Awaited<ReturnType<typeof loginSession>> | undefined;
+      if (![1003, 1008, 1010].includes(closed.code))
+        retried = await loginSession(first, { id, ip: "198.51.100.1" });
+      await holder.query("ROLLBACK");
+      expect(closed).toEqual({
+        code: 1008,
+        reason: "Replaced by a newer session for this identity",
+      });
+      expect(retried).toBeUndefined();
+      await Bun.sleep(500);
+      expect(newer.ws.readyState).toBe(WebSocket.OPEN);
+      expect(
+        await database.prisma.peer.findUnique({
+          where: { id: id.peerId },
+          select: { serverId: true },
+        }),
+      ).toEqual({ serverId: second.serverId });
+      newer.close();
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      await holder.end().catch(() => undefined);
+      await first.stop();
+      await second.stop();
     }
   }, 60_000);
 });

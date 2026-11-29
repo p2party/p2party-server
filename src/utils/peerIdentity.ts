@@ -72,19 +72,34 @@ export interface IdentityCommit {
   replaced: RoutingClaim | null;
 }
 
-/** Query failures carry Prisma codes. A serialization failure at COMMIT can
- * arrive directly from the PostgreSQL adapter with SQLSTATE on its cause. */
-const isWriteConflict = (error: unknown): boolean => {
+/** The driver adapter's description of a PostgreSQL failure. */
+interface AdapterCause {
+  kind?: unknown;
+  originalCode?: unknown;
+}
+
+/**
+ * Whether a failed identity commit lost a serialization race and may be
+ * tried again. Prisma reports one in three shapes: a model query as P2034
+ * (or P2002 for a racing insert of the same key), a raw query (the lease
+ * check and the creation counter, src/db) as P2010 with the adapter's error
+ * in `meta.driverAdapterError`, and a failure at COMMIT as the adapter's
+ * error itself, with the SQLSTATE on its cause.
+ */
+export const isWriteConflict = (error: unknown): boolean => {
   const failure = error as {
     code?: unknown;
-    name?: unknown;
-    cause?: { kind?: unknown; originalCode?: unknown };
+    cause?: AdapterCause;
+    meta?: { driverAdapterError?: { cause?: AdapterCause } };
   } | null;
+  const conflicted = (cause: AdapterCause | undefined) =>
+    cause?.kind === "TransactionWriteConflict" ||
+    cause?.originalCode === "40001" ||
+    cause?.originalCode === "40P01";
   return (
     ["40001", "40P01", "P2034", "P2002"].includes(String(failure?.code)) ||
-    failure?.cause?.kind === "TransactionWriteConflict" ||
-    failure?.cause?.originalCode === "40001" ||
-    failure?.cause?.originalCode === "40P01"
+    conflicted(failure?.cause) ||
+    conflicted(failure?.meta?.driverAdapterError?.cause)
   );
 };
 

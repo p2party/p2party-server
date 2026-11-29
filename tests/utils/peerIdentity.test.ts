@@ -483,6 +483,69 @@ describe("proof-gated durable identity", () => {
     expect(attempts).toBe(4);
   });
 
+  test("every shape of a serialization failure is retried: the adapter's, a model query's and a raw query's", async () => {
+    // The raw-query shape is what the lease check and the fleet creation
+    // counter raise inside the serializable commit (src/db).
+    const shapes = [
+      Object.assign(new Error(), {
+        name: "DriverAdapterError",
+        cause: { kind: "TransactionWriteConflict", originalCode: "40001" },
+      }),
+      Object.assign(new Error(), { code: "P2034" }),
+      Object.assign(new Error(), {
+        code: "P2010",
+        meta: {
+          driverAdapterError: {
+            name: "DriverAdapterError",
+            cause: {
+              originalCode: "40001",
+              kind: "TransactionWriteConflict",
+            },
+          },
+        },
+      }),
+      Object.assign(new Error(), {
+        code: "P2010",
+        meta: { driverAdapterError: { cause: { originalCode: "40P01" } } },
+      }),
+    ];
+    for (const shape of shapes) {
+      let attempts = 0;
+      const table = peerTable([]);
+      const persist = createPersistVerifiedIdentity(
+        {
+          $transaction: async (...args: unknown[]) => {
+            if (++attempts < 3) throw shape;
+            return (table.database as { $transaction: Function }).$transaction(
+              ...args,
+            );
+          },
+        } as never,
+        () => true,
+      );
+      expect(await persist(provedSocket(key))).toMatchObject({
+        created: true,
+      });
+      expect(attempts).toBe(3);
+    }
+    // Anything else is not retried.
+    let attempts = 0;
+    const persist = createPersistVerifiedIdentity(
+      {
+        $transaction: async () => {
+          attempts++;
+          throw Object.assign(new Error("syntax"), {
+            code: "P2010",
+            meta: { driverAdapterError: { cause: { originalCode: "42601" } } },
+          });
+        },
+      } as never,
+      () => true,
+    );
+    await expect(persist(provedSocket(key))).rejects.toThrow("syntax");
+    expect(attempts).toBe(1);
+  });
+
   test("identity creation is charged to the socket's source key", async () => {
     const guard = new AdmissionController(
       { ...admissionLimits, newIdentitiesPerMinute: 120 },
