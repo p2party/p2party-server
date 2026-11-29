@@ -20,6 +20,8 @@ limits below. [Admission and database security](README.md#admission-and-database
 
 Deployments now derive the database TLS address and access subnet from the operational inventory. The first production attempt renewed the certificate for an example address and temporarily interrupted ledger reads. The previously deployed ledger recovered at its original height after the correct certificate and access rule were restored. Two read-only preflight checks verify the host address and client subnet before any certificate or rule can change. [Deployment settings](deploy/README.md)
 
+The corrected release went live on November 29 after a fresh database backup was verified. The public RPC returned the original Testnet 1 genesis and the same three receipts recorded by the wallet. Two isolated browsers then exercised 25 room checks on 0.3.0, including text and file delivery in both directions and recovery after a reload. [Public release and field note](https://p2party.com/blog/recovering-transfers-and-verifying-ledger-moves/)
+
 ### Security
 
 - Count inbound frames in the memory budget. A socket may queue 768 KiB of inbound frames (one frame at the protocol's maximum beside 64 at a candidate's), down from 2 MiB, and all of a worker's sockets together `MAX_QUEUED_INBOUND_BYTES` (128 MiB): past that total every socket holding more than the fair share (the total divided by the sockets with frames queued) stops being read until the total is back to half, and one still over its share when its 10-second grace ends closes with 1013. A socket at or below its share is never stopped or closed by it. The default socket table, 1700, now fits 3 GiB with every socket at its bound in both directions.
