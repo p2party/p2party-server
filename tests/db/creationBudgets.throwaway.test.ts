@@ -189,7 +189,7 @@ describeWithThrowawayPostgres("creation budgets", () => {
     );
   }, 300_000);
 
-  test("at the identity ceiling, identities that hold memberships are never removed and a newcomer is refused with 1013", async () => {
+  test("at the identity ceiling the memberless tier goes first, then the least recently active offline member makes room", async () => {
     database = await freshDatabase();
     const worker = await start({ MAX_PERSISTENT_IDENTITIES: "6" });
     const members: Identity[] = [];
@@ -219,17 +219,21 @@ describeWithThrowawayPostgres("creation budgets", () => {
       [memberless.peerId],
     );
     expect(gone[0].n).toBe(0);
-    // Now only members and the newcomer remain: the next one is refused.
-    const refused = await login(worker, { ip: "198.51.122.1" }).catch(
-      (error: unknown) => String(error),
-    );
-    expect(refused).toBe(
-      "Error: closed 1013 Identity admission capacity reached",
-    );
+    // Now only offline members and the newcomer remain: the next newcomer
+    // replaces the member with the oldest login (all are 0, so the lowest
+    // id), and four members remain.
+    await loginRetrying(worker, "198.51.122.1");
     const { rows } = await database.client.query(
       `SELECT id FROM "Peer" WHERE id = ANY($1::uuid[])`,
       [members.map(({ peerId }) => peerId)],
     );
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(4);
+    expect(rows.map(({ id }) => id)).not.toContain(
+      members.map(({ peerId }) => peerId).sort()[0],
+    );
+    const { rows: total } = await database.client.query(
+      'SELECT count(*)::int AS n FROM "Peer"',
+    );
+    expect(total[0].n).toBe(6);
   }, 120_000);
 });

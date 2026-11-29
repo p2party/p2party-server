@@ -417,12 +417,24 @@ population.
 A new proved identity requires a database count of all peer rows. Within 1,000
 rows of `MAX_PERSISTENT_IDENTITIES`, the same transaction first deletes up to
 1,000 identities that are offline, belong to no room and were created more than
-24 hours ago, least recently seen first. An identity that holds a room
-membership is never removed to make room: if the cap remains full, the new
-identity is refused (1013) instead. A live socket claim protects the identity;
-an identity disconnected less than ten minutes ago is also protected. A
-returning identity can always authenticate with its same key and rejoin its
-rooms. Capacity pruning logs the count only.
+24 hours ago, least recently seen first (an identity disconnected less than
+ten minutes ago is spared). If the table is still full, the newcomer replaces
+the least recently active identity that holds no live lease anywhere in the
+fleet: the one with the oldest last login among those whose routing claim is
+null or names a worker whose lease has expired. Its memberships, challenges
+and queued rows go with it, in the same transaction. An identity with a live
+claim on any worker is never removed; only when every identity is connected
+is the newcomer refused (1013). A removed identity registers again at its next
+login, as a new identity, and the SDK rejoins its rooms; a returning identity
+can always authenticate with its same key. Capacity pruning and replacement
+log counts only.
+
+What an attacker can still do is push out honest identities that are offline,
+oldest login first. Each removal costs it one new identity, so the
+per-source creation budgets bound the rate: 6 a minute from one address, 12
+from one /24 or /48, 60 from one /16 or /32, and 1,200 across the fleet. At
+the backstop a full table of 100,000 offline identities turns over in about
+83 minutes, and it never touches an identity that is online.
 
 Sockets that close without ever becoming current, and frames the message
 handler refuses, are counted rather than logged one line each: each kind is

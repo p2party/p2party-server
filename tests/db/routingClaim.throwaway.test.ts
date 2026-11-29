@@ -11,6 +11,7 @@ import {
 import { createFindRoomTarget } from "../../src/utils/findRoomPeers";
 import {
   createPersistVerifiedIdentity,
+  replaceInactiveIdentities,
   createUndoIdentityCommit,
   IdentityAdmissionRefused,
   provisionalPeerId,
@@ -137,13 +138,19 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
     );
   }, 60_000);
 
-  test("at the ceiling no identity that holds a membership is removed: a new identity is refused, and memberless offline ones make room", async () => {
+  test("at the ceiling a new identity replaces the least recently active one without a live lease, never a connected one", async () => {
     database = await freshDatabase();
     const { prisma } = database;
     const now = Date.now();
     const room = await prisma.room.create({
       data: { identifier: randomBytes(64).toString("hex") },
     });
+    // WORKER_2 holds a live lease; the identity it holds has the oldest
+    // login of all.
+    await database.client.query(
+      'INSERT INTO "Worker" ("serverId", "lastSeenAt") VALUES ($1, now())',
+      [WORKER_2],
+    );
     const ids: string[] = [];
     for (let i = 0; i < 13; i++) {
       const peer = await prisma.peer.create({
@@ -152,52 +159,52 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
           lastPing: BigInt(now - (100 - i) * 86400000),
           updatedAt: new Date(i === 1 ? now : now - 86400000),
           serverId: i === 0 ? WORKER_2 : null,
+          socketGeneration: i === 0 ? randomUUID() : null,
           rooms: { connect: { id: room.id } },
         },
       });
       ids.push(peer.id);
     }
+    const queued = await prisma.pendingSignal.create({
+      data: { targetServerId: WORKER_2, targetPeerId: ids[1]!, payload: "x" },
+    });
     const persist = createPersistVerifiedIdentity(
       prisma,
       () => true,
       ids.length,
       () => now,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      replaceInactiveIdentities,
     );
-    // Every identity holds a membership: the newcomer is refused as
-    // overloaded and nothing is removed.
+    expect(
+      await persist(provedSocket(randomBytes(32).toString("hex"))),
+    ).toMatchObject({ created: true });
+    expect(await prisma.peer.count()).toBe(ids.length);
+    // The connected one stays; the next oldest login goes, with its
+    // membership and the row queued for it.
+    expect(
+      await prisma.peer.findUnique({ where: { id: ids[0]! } }),
+    ).not.toBeNull();
+    expect(await prisma.peer.findUnique({ where: { id: ids[1]! } })).toBeNull();
+    expect(
+      await prisma.pendingSignal.findUnique({ where: { id: queued.id } }),
+    ).toBeNull();
+    expect(
+      await prisma.peer.count({ where: { rooms: { some: { id: room.id } } } }),
+    ).toBe(ids.length - 1);
+
+    // With every identity connected, the newcomer is refused and nobody goes.
+    await prisma.peer.updateMany({
+      data: { serverId: WORKER_2, socketGeneration: randomUUID() },
+    });
     const refused = await persist(
       provedSocket(randomBytes(32).toString("hex")),
     ).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(IdentityAdmissionRefused);
     expect(await prisma.peer.count()).toBe(ids.length);
-    const members = await prisma.peer.findMany({
-      where: { rooms: { some: { id: room.id } } },
-    });
-    expect(members.map(({ id }) => id).sort()).toEqual([...ids].sort());
-    // An offline, memberless identity created over a day ago makes room.
-    const memberless = await prisma.peer.create({
-      data: {
-        publicKey: randomBytes(32).toString("hex"),
-        lastPing: BigInt(now - 86400000),
-        createdAt: new Date(now - 3 * 86400000),
-        updatedAt: new Date(now - 86400000),
-      },
-    });
-    const grown = createPersistVerifiedIdentity(
-      prisma,
-      () => true,
-      ids.length + 1,
-      () => now,
-    );
-    expect(
-      await grown(provedSocket(randomBytes(32).toString("hex"))),
-    ).toMatchObject({ created: true });
-    expect(
-      await prisma.peer.findUnique({ where: { id: memberless.id } }),
-    ).toBeNull();
-    expect(
-      await prisma.peer.count({ where: { rooms: { some: { id: room.id } } } }),
-    ).toBe(ids.length);
   }, 60_000);
 
   test("a late release from an old socket does not clear the new socket's claim", async () => {

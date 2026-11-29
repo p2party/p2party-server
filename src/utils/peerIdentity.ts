@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
 import { chargeCreation } from "../db/creationWindow";
-import { requireLiveWorker } from "../db/workerLease";
+import { requireLiveWorker, WORKER_LEASE_MS } from "../db/workerLease";
+import { createIntervalReport } from "./logCounters";
 import { SERVER_ID } from "../serverId";
 import { admissionLimits } from "./admission";
 import { OverloadRefusal } from "./socketAuth";
@@ -106,6 +107,47 @@ export const isWriteConflict = (error: unknown): boolean => {
   );
 };
 
+/** Replacements at the ceiling are counted, never logged one line each. */
+const reportReplacedIdentities = createIntervalReport(
+  "identities replaced at the ceiling",
+);
+
+/**
+ * Make room at the identity ceiling for a new identity: remove the `count`
+ * least recently active identities (oldest last authentication first,
+ * through the (lastPing, id) index) that hold no live lease anywhere in the
+ * fleet, that is whose claim is null or names a worker whose lease has
+ * expired. An identity whose claim names a live worker, on any worker, is
+ * never removed. A removed identity's memberships and challenges go with it
+ * (cascades) and so do the rows queued for it, in the caller's transaction.
+ * It registers again at its next login, as a new identity, and its client
+ * rejoins its rooms. Returns how many were removed.
+ */
+export const replaceInactiveIdentities = async (
+  tx: Pick<ProcessPrismaClient, "$queryRaw">,
+  count: number,
+): Promise<number> => {
+  const rows = await tx.$queryRaw<{ removed: bigint }[]>`
+    WITH victims AS (
+      SELECT p.id FROM "Peer" p
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "Worker" w
+        WHERE w."serverId" = p."serverId"
+          AND w."lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond'
+      )
+      ORDER BY p."lastPing", p.id
+      LIMIT ${count}
+    ), queued AS (
+      DELETE FROM "PendingSignal" s USING victims v
+      WHERE s."targetPeerId" = v.id
+      RETURNING 1
+    ), removed AS (
+      DELETE FROM "Peer" p USING victims v WHERE p.id = v.id RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM removed) AS removed, (SELECT count(*) FROM queued) AS queued`;
+  return Number(rows[0]?.removed ?? 0);
+};
+
 /**
  * Persist the identity and write this socket's routing claim, in one
  * serializable transaction, only after signature verification.
@@ -130,6 +172,7 @@ export const createPersistVerifiedIdentity =
     refundCreation: (ws: P2PartyWSClient) => void = refundIdentityCreation,
     checkWorker?: typeof requireLiveWorker,
     chargeFleet?: typeof chargeCreation,
+    makeRoom?: typeof replaceInactiveIdentities,
   ) =>
   async (ws: P2PartyWSClient): Promise<IdentityCommit | false> => {
     if (!ws.data.isVerified || ws.readyState !== 1) return false;
@@ -155,11 +198,13 @@ export const createPersistVerifiedIdentity =
     };
     let charged = false;
     let pruned = 0;
+    let replaced = 0;
     const attempt = () =>
       prisma.$transaction(
         async (transaction): Promise<IdentityCommit | null> => {
           if (checkWorker) await checkWorker(transaction, serverId);
           pruned = 0; // Report only rows removed by the committed attempt.
+          replaced = 0;
           // The claim this commit replaces, read in the transaction that
           // replaces it.
           const existing = await transaction.peer.findUnique({
@@ -196,10 +241,21 @@ export const createPersistVerifiedIdentity =
                 identities -= count;
               }
             }
-            // Identities that hold room memberships are never removed to
-            // make room: at the ceiling a new identity is refused instead.
-            // A lowered ceiling may require several bounded passes. Commit
-            // the removals even when this request still cannot claim a slot.
+            // Still at the ceiling: the newcomer replaces the least recently
+            // active identities that hold no live lease anywhere in the
+            // fleet (replaceInactiveIdentities), never a connected one.
+            if (identities >= maxIdentities && makeRoom) {
+              const removed = await makeRoom(
+                transaction,
+                identities - maxIdentities + 1,
+              );
+              replaced += removed;
+              identities -= removed;
+            }
+            // Nothing left to replace (every identity is connected): the
+            // newcomer is refused. A lowered ceiling may require several
+            // bounded passes. Commit the removals even when this request
+            // still cannot claim a slot.
             if (identities >= maxIdentities) return null;
             if (chargeFleet) await chargeFleet(transaction, "identity");
           }
@@ -256,6 +312,8 @@ export const createPersistVerifiedIdentity =
         console.warn("p2party: identities pruned for admission", {
           count: pruned,
         });
+      if (replaced > 0)
+        reportReplacedIdentities(`${String(replaced)} identity row(s)`);
       if (!commit)
         throw new IdentityAdmissionRefused(IDENTITY_ADMISSION_REFUSED);
       if (charged && !commit.created) refundCreation(ws);
@@ -275,6 +333,7 @@ export const persistVerifiedIdentity = createPersistVerifiedIdentity(
   undefined,
   requireLiveWorker,
   chargeCreation,
+  replaceInactiveIdentities,
 );
 
 /**
