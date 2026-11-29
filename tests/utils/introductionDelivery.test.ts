@@ -5,6 +5,8 @@ import { createHandlePeers } from "../../src/utils/handlePeers";
 import { createHandlePeerAcceptsConnection } from "../../src/utils/handlePeerAcceptsConnection";
 
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
+import { sendToLocalClaims } from "./localClaims";
+import { SERVER_ID } from "../../src/pubsub";
 
 const ROOM_ID = "00000000-0000-4000-8000-000000000001";
 const PEER_A_ID = "00000000-0000-4000-8000-000000000002";
@@ -72,9 +74,20 @@ describe("introduction delivery through the ping window", () => {
       room: {
         findUnique: async () => ({
           id: ROOM_ID,
+          // Both claims name their sockets on this worker.
           peers: [
-            { id: PEER_A_ID, publicKey: PEER_A_KEY },
-            { id: PEER_B_ID, publicKey: PEER_B_KEY },
+            {
+              id: PEER_A_ID,
+              publicKey: PEER_A_KEY,
+              serverId: SERVER_ID,
+              socketGeneration: requester.data.socketGeneration,
+            },
+            {
+              id: PEER_B_ID,
+              publicKey: PEER_B_KEY,
+              serverId: SERVER_ID,
+              socketGeneration: member.data.socketGeneration,
+            },
           ],
         }),
       },
@@ -109,7 +122,7 @@ describe("introduction delivery through the ping window", () => {
     const handle = createHandlePeerAcceptsConnection(prisma as never, {
       clients,
       findRoomPeers: async () => true,
-      sendToPeer: async () => false,
+      sendToPeer: sendToLocalClaims(clients),
     });
     await handle(PEER_A_ID, PEER_B_ID, ROOM_ID, acceptor as P2PartyWSClient);
 
@@ -132,7 +145,7 @@ describe("introduction delivery through the ping window", () => {
     const handle = createHandlePeerAcceptsConnection(prisma as never, {
       clients,
       findRoomPeers: async () => false,
-      sendToPeer: async () => false,
+      sendToPeer: sendToLocalClaims(clients),
     });
     await handle(PEER_A_ID, PEER_B_ID, ROOM_ID, acceptor as P2PartyWSClient);
 

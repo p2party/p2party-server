@@ -1,16 +1,14 @@
 import { findRoomTarget } from "./findRoomPeers";
 
 import { wsClients } from "../wsServer";
-import { sendToPeerOnServer } from "../pubsub";
+import { deliverByClaim, sendToPeerOnServer } from "../pubsub";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
-import { isCurrentVerifiedSocket } from "./socketAuth";
 
 import type { P2PartyWSClient } from "../wsServer";
 import type {
   WebSocketMessageDescriptionSend,
   WebSocketMessageDescriptionReceive,
 } from "./interfaces";
-import { sendBounded } from "./socketSend";
 
 interface HandleDescriptionDependencies {
   clients?: Map<string, P2PartyWSClient>;
@@ -45,20 +43,10 @@ const handleDescriptionWithDependencies = async (
     message: `Received remote description for RTCPeerConnection from client ${msg.fromPeerId} on room ${msg.roomId}`,
   } as WebSocketMessageDescriptionReceive);
 
-  const wsClient = clients.get(msg.toPeerId);
-  if (wsClient) {
-    // Local socket: enforce the same checks as before. A local socket that
-    // fails them is dropped rather than routed, since routing would take
-    // sendToPeer's local fast path and skip exactly these checks.
-    if (isCurrentVerifiedSocket(clients, wsClient))
-      sendBounded(wsClient, payload);
-    return;
-  }
-
-  // Not on this instance. This path supports the explicit experimental
-  // multi-worker topology; the owning instance verified the socket when it
-  // accepted it. The membership query already read where that is.
-  if (target.serverId) await send(msg.toPeerId, target.serverId, payload);
+  // Where the target's claim says its current socket is: a socket here only
+  // if the claim names it, the owner's queue otherwise (deliverByClaim). The
+  // membership query already read the claim.
+  await deliverByClaim(msg.toPeerId, target, payload, clients, send);
 };
 
 export const createHandleDescription =

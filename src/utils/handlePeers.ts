@@ -4,7 +4,12 @@ import { prisma as sharedPrisma } from "../prismaClient";
 import type { ProcessPrismaClient } from "../prismaClient";
 
 import { wsClients } from "../wsServer";
-import { releasePeer, sendToPeerOnServer } from "../pubsub";
+import {
+  deliverByClaim,
+  releasePeer,
+  SERVER_ID,
+  sendToPeerOnServer,
+} from "../pubsub";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { describeError } from "./logError";
 import {
@@ -202,27 +207,14 @@ const handlePeersWithClient = async (
             },
             protocolVersion: SIGNALING_PROTOCOL_VERSION,
           } satisfies WebSocketMessageConnectionRequest);
-          const peerWsClient = clients.get(peer.id);
-
-          if (peerWsClient) {
-            // No isAlive conjunct: it is false for the whole round trip of
-            // every 10 s ping, and sendToPeer does not check it either, so it
-            // was never a transport requirement. The pong timer is what evicts
-            // a dead socket; gating here only dropped introductions silently.
-            if (
-              isCurrentRequester() &&
-              isCurrentVerifiedSocket(clients, peerWsClient) &&
-              peerWsClient.data.publicKey === peer.publicKey
-            )
-              sendBounded(peerWsClient, introduction);
-          } else if (peer.serverId) {
-            // This is the introduction that makes an existing room member dial
-            // the joiner when an operator explicitly enables multiple workers.
-            // The room read returned the member's claim, so no second lookup;
-            // a member with no claim is offline and is sent nothing.
-            if (!isCurrentRequester()) return;
-            await send(peer.id, peer.serverId, introduction);
-          }
+          // Where the member's claim, read with the room, says its current
+          // socket is (deliverByClaim): a socket here only if the claim names
+          // it, the owner's queue otherwise; a member with no claim is offline
+          // and is sent nothing. No isAlive conjunct: it is false for the
+          // whole round trip of every 10 s ping, so it was never a transport
+          // requirement; the pong timer is what evicts a dead socket.
+          if (!isCurrentRequester()) return;
+          await deliverByClaim(peer.id, peer, introduction, clients, send);
         }
       }
 
@@ -361,6 +353,7 @@ interface DepartureDependencies {
 interface DepartureRecipient {
   id: string;
   serverId: string | null;
+  socketGeneration: string | null;
 }
 
 /** What one `peerLeft` frame reports. */
@@ -388,6 +381,7 @@ const peerLeftDeliveries = (
   roomId: string,
   departure: PeerDeparture,
   recipients: readonly DepartureRecipient[],
+  self: string = SERVER_ID,
 ): DepartureDelivery[] => {
   const payload = JSON.stringify({
     type: "peerLeft",
@@ -399,19 +393,24 @@ const peerLeftDeliveries = (
   } satisfies WebSocketMessagePeerLeft);
   const deliveries: DepartureDelivery[] = [];
   for (const member of recipients) {
-    if (member.id === departure.peerId) continue;
-    const local = clients.get(member.id);
-    if (local) {
-      if (isCurrentVerifiedSocket(clients, local))
-        deliveries.push({ payload, local });
-      continue;
-    }
-    if (member.serverId)
+    if (member.id === departure.peerId || !member.serverId) continue;
+    // Routed by the member's claim, as relayed frames are (deliverByClaim):
+    // a socket here only if the claim names it.
+    if (member.serverId !== self) {
       deliveries.push({
         payload,
         toPeerId: member.id,
         serverId: member.serverId,
       });
+      continue;
+    }
+    const local = clients.get(member.id);
+    if (
+      local &&
+      isCurrentVerifiedSocket(clients, local) &&
+      local.data.socketGeneration === member.socketGeneration
+    )
+      deliveries.push({ payload, local });
   }
   return deliveries;
 };
@@ -477,7 +476,7 @@ export const createAnnounceRoomLeave =
       select: {
         peers: {
           where: { id: { not: peerId }, serverId: { not: null } },
-          select: { id: true, serverId: true },
+          select: { id: true, serverId: true, socketGeneration: true },
         },
       },
     });
@@ -523,7 +522,7 @@ export const createAnnounceOffline =
             id: true,
             peers: {
               where: { id: { not: peerId }, serverId: { not: null } },
-              select: { id: true, serverId: true },
+              select: { id: true, serverId: true, socketGeneration: true },
             },
           },
         },

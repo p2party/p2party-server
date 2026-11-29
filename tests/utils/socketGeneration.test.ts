@@ -10,6 +10,7 @@ import { createHandlePeerAcceptsConnection } from "../../src/utils/handlePeerAcc
 import { createHandlePeerConnection } from "../../src/utils/handlePeerConnection";
 
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
+import { sendToLocalClaims } from "./localClaims";
 
 const ROOM_ID = "00000000-0000-4000-8000-000000000001";
 const PEER_A_ID = "00000000-0000-4000-8000-000000000002";
@@ -113,10 +114,7 @@ describe("per-socket generation", () => {
       {
         clients,
         findRoomPeers: async () => true,
-        sendToPeer: async (peerId: string) => {
-          routed.push(peerId);
-          return true;
-        },
+        sendToPeer: sendToLocalClaims(clients, routed),
       },
     );
     await handle(PEER_A_ID, PEER_B_ID, ROOM_ID, acceptor as P2PartyWSClient);
@@ -159,7 +157,7 @@ describe("per-socket generation", () => {
       {
         clients,
         findRoomPeers: async () => true,
-        sendToPeer: async () => true,
+        sendToPeer: sendToLocalClaims(clients),
       },
     );
     await handle(
@@ -225,7 +223,7 @@ describe("per-socket generation", () => {
       {
         clients,
         findRoomPeers: async () => true,
-        sendToPeer: async () => true,
+        sendToPeer: sendToLocalClaims(clients),
       },
     );
     await handle(
@@ -279,7 +277,7 @@ describe("per-socket generation", () => {
       {
         clients,
         findRoomPeers: async () => true,
-        sendToPeer: async () => true,
+        sendToPeer: sendToLocalClaims(clients),
       },
     );
     await handle(PEER_A_ID, PEER_B_ID, ROOM_ID, acceptor as P2PartyWSClient);
@@ -338,7 +336,7 @@ describe("per-socket generation", () => {
       {
         clients,
         findRoomPeers: async () => true,
-        sendToPeer: async () => true,
+        sendToPeer: sendToLocalClaims(clients),
       },
     );
     await handle(

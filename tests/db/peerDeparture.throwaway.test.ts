@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 
-import { releasePeer } from "../../src/pubsub";
+import { releasePeer, SERVER_ID } from "../../src/pubsub";
 import {
   createAnnounceOffline,
   createAnnounceRoomLeave,
@@ -16,7 +16,8 @@ import {
 
 import type { P2PartyWSClient } from "../../src/wsServer";
 
-const WORKER_1 = "11111111-1111-4111-8111-111111111111";
+/** This process: the worker whose registry the test's sockets are in. */
+const WORKER_1 = SERVER_ID;
 const WORKER_2 = "22222222-2222-4222-8222-222222222222";
 
 const member = () => {
@@ -68,9 +69,10 @@ describeWithThrowawayPostgres(
       const remote = member();
       const offline = member();
       const leaverGeneration = randomUUID();
+      const localGeneration = randomUUID();
       const claims: [typeof leaver, string | null, string | null][] = [
         [leaver, WORKER_1, leaverGeneration],
-        [local, WORKER_1, randomUUID()],
+        [local, WORKER_1, localGeneration],
         [remote, WORKER_2, randomUUID()],
         [offline, null, null],
       ];
@@ -93,7 +95,7 @@ describeWithThrowawayPostgres(
         },
       });
 
-      const localSocket = socketOf(local, randomUUID());
+      const localSocket = socketOf(local, localGeneration);
       const leaverSocket = socketOf(leaver, leaverGeneration);
       const clients = new Map<string, P2PartyWSClient>([
         [local.id, localSocket.ws],

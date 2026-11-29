@@ -13,7 +13,6 @@ import type {
   WebSocketMessagePeerConnectionRequest,
   WebSocketMessagePeerConnectionResponse,
 } from "./interfaces";
-import { sendBounded } from "./socketSend";
 
 type HandlePeerConnectionPrisma = Pick<ProcessPrismaClient, "peer">;
 type FindRoomPeers = typeof findRoomPeers;
@@ -66,16 +65,10 @@ const handlePeerConnectionWithClient = async (
       protocolVersion: SIGNALING_PROTOCOL_VERSION,
     } as WebSocketMessagePeerConnectionResponse);
 
-    // Resolve after every await. A target that was current before the peer
-    // query may have been synchronously replaced while the query was pending.
-    const target = clients.get(msg.toPeerId);
-    if (target) {
-      if (isCurrentVerifiedSocket(clients, target))
-        sendBounded(target, request);
-      return;
-    }
-
-    // No local entry means the target may live on another worker.
+    // Resolved after every await, from the target's routing claim: to the
+    // socket here the claim names, or to the worker that holds it
+    // (sendToPeer). A socket here that another worker's session replaced,
+    // its eviction not yet drained, gets nothing.
     await send(msg.toPeerId, request);
   }
 };

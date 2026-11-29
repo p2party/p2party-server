@@ -103,18 +103,11 @@ const handlePeerAcceptsConnectionWithClient = async (
         protocolVersion: SIGNALING_PROTOCOL_VERSION,
       } as WebSocketMessagePeersResponse);
 
-      const peerWsClient = clients.get(toPeerId);
-      if (peerWsClient) {
-        // Same as handlePeers: the ping-to-pong window is not a liveness
-        // verdict, and this is the frame that starts the WebRTC exchange.
-        if (isCurrentVerifiedSocket(clients, peerWsClient))
-          sendBounded(peerWsClient, introduction);
-      } else {
-        // The introduction is what starts the WebRTC exchange. Dropping it
-        // because the peer's socket lives on another worker is why a room
-        // silently fails to form.
-        await send(toPeerId, introduction);
-      }
+      // The introduction is what starts the WebRTC exchange. It goes where
+      // the joiner's routing claim says its current socket is, here or on
+      // another worker (sendToPeer); dropping it because the socket lives
+      // elsewhere is why a room silently fails to form.
+      await send(toPeerId, introduction);
 
       return;
     } catch (error) {

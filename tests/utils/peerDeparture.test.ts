@@ -6,6 +6,8 @@ import * as peers from "../../src/utils/handlePeers";
 import * as limits from "../../src/utils/admission";
 import { createHandleLeaveRoom } from "./mockRoomHandlers";
 
+import { SERVER_ID } from "../../src/pubsub";
+
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
 
 const ROOM_ID = "00000000-0000-4000-8000-0000000000a1";
@@ -84,18 +86,24 @@ const peerLeft = (
 });
 
 /** Room-mates as the membership query returns them, with routing claims. */
+const LOCAL_GENERATION = "55555555-5555-4555-8555-555555555555";
 const MEMBERS = [
-  { id: LOCAL, serverId: "11111111-1111-4111-8111-111111111111" },
-  { id: REMOTE, serverId: OTHER_SERVER },
+  // Held here: its claim names this worker and its socket's generation.
+  { id: LOCAL, serverId: SERVER_ID, socketGeneration: LOCAL_GENERATION },
+  {
+    id: REMOTE,
+    serverId: OTHER_SERVER,
+    socketGeneration: "66666666-6666-4666-8666-666666666666",
+  },
   // The query asks for online members only; one that slips through anyway
   // has no socket anywhere and must get nothing.
-  { id: OFFLINE, serverId: null },
+  { id: OFFLINE, serverId: null, socketGeneration: null },
 ];
 
 describe("departure signalling: leave", () => {
   test("leaveRoom notifies members with reason left", async () => {
     const leaver = socket(LEAVER, LEAVER_GENERATION);
-    const local = socket(LOCAL, "55555555-5555-4555-8555-555555555555");
+    const local = socket(LOCAL, LOCAL_GENERATION);
     const clients = new Map<string, P2PartyWSClient>([
       [LEAVER, leaver],
       [LOCAL, local],
@@ -139,7 +147,7 @@ describe("departure signalling: leave", () => {
       select: {
         peers: {
           where: { id: { not: LEAVER }, serverId: { not: null } },
-          select: { id: true, serverId: true },
+          select: { id: true, serverId: true, socketGeneration: true },
         },
       },
     });
@@ -175,7 +183,7 @@ describe("departure signalling: leave", () => {
 
   test("the handler's own announcer tells local members once, and a repeated leave tells nobody", async () => {
     const leaver = socket(LEAVER, LEAVER_GENERATION);
-    const local = socket(LOCAL, "55555555-5555-4555-8555-555555555555");
+    const local = socket(LOCAL, LOCAL_GENERATION);
     const clients = new Map<string, P2PartyWSClient>([
       [LEAVER, leaver],
       [LOCAL, local],
@@ -277,7 +285,7 @@ const offlineFixture = (
   options: { claimedByReadTime?: string | null; rooms?: unknown[] } = {},
 ) => {
   const leaver = socket(LEAVER, LEAVER_GENERATION);
-  const local = socket(LOCAL, "55555555-5555-4555-8555-555555555555");
+  const local = socket(LOCAL, LOCAL_GENERATION);
   const clients = new Map<string, P2PartyWSClient>([
     [LEAVER, leaver],
     [LOCAL, local],
@@ -428,7 +436,7 @@ describe("departure signalling: cost", () => {
       { ...limits.admissionLimits, attemptsPerIpPerMinute: 10_000 },
       () => now,
     );
-    const local = socket(LOCAL, "55555555-5555-4555-8555-555555555555");
+    const local = socket(LOCAL, LOCAL_GENERATION);
     const announced: number[] = [];
     // One identity opening and closing sockets from a new address each time,
     // as fast as admission lets it: every close is its last socket.
@@ -596,7 +604,7 @@ describe("departure signalling: cost", () => {
     const lease = admission.reserve("198.51.100.9")!;
     expect(lease.authenticate("leaver")).toBe(true);
     leaver.data.admission = lease;
-    const local = socket(LOCAL, "55555555-5555-4555-8555-555555555555");
+    const local = socket(LOCAL, LOCAL_GENERATION);
     const clients = new Map<string, P2PartyWSClient>([
       [LEAVER, leaver],
       [LOCAL, local],
@@ -701,7 +709,7 @@ describe("departure signalling: ordering", () => {
     // generation with this one, so a stale departure after the return is
     // recognised (the SDK's peerLeft handling).
     const requester = socket(LEAVER, SUCCESSOR_GENERATION);
-    const member = socket(LOCAL, "55555555-5555-4555-8555-555555555555");
+    const member = socket(LOCAL, LOCAL_GENERATION);
     const clients = new Map<string, P2PartyWSClient>([
       [LEAVER, requester],
       [LOCAL, member],
@@ -718,8 +726,18 @@ describe("departure signalling: ordering", () => {
           findUnique: async () => ({
             id: ROOM_ID,
             peers: [
-              { id: LEAVER, publicKey: requester.data.publicKey },
-              { id: LOCAL, publicKey: member.data.publicKey },
+              {
+                id: LEAVER,
+                publicKey: requester.data.publicKey,
+                serverId: SERVER_ID,
+                socketGeneration: SUCCESSOR_GENERATION,
+              },
+              {
+                id: LOCAL,
+                publicKey: member.data.publicKey,
+                serverId: SERVER_ID,
+                socketGeneration: LOCAL_GENERATION,
+              },
             ],
           }),
         },

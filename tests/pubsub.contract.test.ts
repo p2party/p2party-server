@@ -108,7 +108,7 @@ describe("data ownership", () => {
   test("liveness is the lease alone: no LISTEN session is consulted, and expired workers are swept after each renewal", () => {
     // Behaviour: tests/db/workerLiveness.throwaway.test.ts.
     const init = /export const initPubSub[\s\S]*?\n\};/.exec(pubsub)?.[0] ?? "";
-    expect(init.indexOf("sweepStalePendingSignals()")).toBeGreaterThan(
+    expect(init.indexOf("runRoutingMaintenance(prisma)")).toBeGreaterThan(
       init.indexOf("startRoutingMaintenance(async"),
     );
     expect(pubsub).not.toContain("pg_stat_activity");

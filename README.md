@@ -627,16 +627,16 @@ different one fails closed rather than negotiating. `version` comes from
 `package.json` at compile time, so the binary reports what it actually is
 rather than what a config file claims.
 
-`serverId` is fresh per process. Supported production pins Caddy to one
-signaling process on port `3001`, so repeated calls should report that one
-process id until it restarts. The deploy probes the process directly and then
-checks the same exact version, protocol, and process id through public Caddy
-before succeeding.
+`serverId` is fresh per process. The reference production runs one worker on
+port `3001`, so repeated calls report that one process id until it restarts.
+The deploy probes each process directly and then checks the same exact
+version, protocol, and process id through public Caddy before succeeding.
 
-The cross-instance `LISTEN`/`NOTIFY` path remains available to self-hosters by
-configuring more than one `signaling_ports` entry. The deploy
-probes every configured process directly and rejects duplicate process
-ids before checking the public route.
+Several workers are supported: configure more than one `signaling_ports`
+entry, and the deploy probes every configured process directly and rejects
+duplicate process ids before checking the public route. See "Several
+workers" for what is shared and the routing the proxy must do, and "Worker
+liveness" for how a worker that stops is recovered from.
 
 Each signaling worker reads `connection_limit` from `DATABASE_URL` (1–256,
 default 10). Budget that many PostgreSQL connections for its Prisma pool, one
@@ -736,7 +736,9 @@ the earlier introduction-and-acceptance flow.
    member of that room, with the sender's peer id and proved key a member of
    the same room. It loads only the target's routing claim, never the room's
    membership; for a `description` or `candidate` that claim also routes the
-   frame to another worker without a second lookup. A frame that fails the
+   frame without a second lookup: to the socket here that the claim names,
+   or to the worker that holds the claim. A socket still registered here
+   that another worker's session replaced gets nothing. A frame that fails the
    check is dropped with no reply and the socket stays open, whether the room
    is missing, the target is missing, or either peer is not a member, so a
    sender cannot use a relay to learn whether a key ever registered. The
@@ -766,9 +768,10 @@ to anyone:
 
 The snapshot contains the room's complete membership except the requester,
 including offline members. It is not proof that a listed peer is online or
-accepted a connection. A member's optional `socketGeneration` is included only
-when this process holds its current verified socket with the matching public
-key. The server sends the snapshot immediately after its room lookup and
+accepted a connection. A member's optional `socketGeneration` is included
+exactly when its routing claim names a worker whose lease is live (see
+"Worker liveness"), on this worker or another, and it is the claim's
+generation. The server sends the snapshot immediately after its room lookup and
 ownership check, before awaiting introduction routing.
 
 `targetPeerIds` is an optional UUID array with at most 64 entries. Omit it to
@@ -836,8 +839,10 @@ offline, in one frame per room:
   socket that never authenticated, was refused admission, failed or lost its
   activation, or was replaced by a newer session (`1008` "Replaced by a newer
   session", on this process or by an eviction from another) announces nothing;
-  neither does an identity in no room, nor a shutdown, whose claims
-  `shutdownPubSub` clears first.
+  neither does an identity in no room. A shutdown or a fenced worker retires
+  its own claims, and a sweep an expired worker's, in the same statement that
+  queues one `peerLeft` with reason `offline` per remaining online member (see
+  "Worker liveness" and "Shutdown").
 
 Recipients are the room's other members whose rows hold a routing claim when
 the membership is read, which is how the server knows they are online. A
@@ -888,8 +893,8 @@ Worst sustained departure frames per minute per process, at the defaults:
 | One IPv6 /64     |            48,768 | Its source budget                                                                                                                                                               |
 | One IPv6 /48     |            97,536 | Its /48 budget, across all of its /64s; each /64 at most 48,768                                                                                                                 |
 
-Each worker process keeps its own counts, so with several workers these
-multiply by their number.
+Each worker keeps its own counts, so a source that reaches several workers
+gets these budgets once on each (see "Several workers").
 
 A source's budget is shared by every identity behind it: everyone behind one
 NAT address or in one /64 shares the source budget, and everyone in one /48
@@ -897,7 +902,7 @@ the /48 budget. One member there that uses it up, by leaving many rooms or by
 going offline repeatedly from rooms with many members, stops the others'
 departure pushes for the rest of that minute. What they lose is the advisory
 push only: their room-mates still see each departure in the next snapshot
-they request (a missing member; on one process, a missing socket generation)
+they request (a missing member, or a missing socket generation)
 and on their own edges, which close when a member really goes.
 
 A `peerLeft` frame is a report from the signaling server, which clients cannot
@@ -1184,6 +1189,20 @@ The three timings are environment variables, in milliseconds from 100 to
 600,000; `WORKER_HEARTBEAT_MS` < `WORKER_SELF_FENCE_MS` < `WORKER_LEASE_MS`
 must hold, or the worker refuses to start.
 
+### Shutdown
+
+On SIGTERM or SIGINT a worker stops renewing its lease, which makes it refuse
+every further frame and upgrade as a fenced worker does, and stops accepting
+connections. It closes its sockets with retryable code 1012 in 20 batches
+spread over `SHUTDOWN_STAGGER_MS` (half a second), so their clients do not
+reconnect to the other workers all at once. It then retires its own claims
+exactly as a sweep retires an expired worker's, announcing each identity
+offline to the room members on the other workers, deletes the rows queued for
+it and its `Worker` row, and exits. All of it is bounded by
+`SHUTDOWN_DEADLINE_MS` (5 seconds, within systemd's default stop timeout);
+a worker that cannot finish in time (PostgreSQL unreachable, say) exits
+anyway, and the survivors' sweep retires its claims once its lease expires.
+
 Every later frame must come from the current socket in its worker's registry.
 A bounded FIFO orders frames on each connection. A room join or leave also
 takes a row lock on the identity's matching server ID and socket generation,
@@ -1226,7 +1245,8 @@ of them except `Challenge`.
   stable peer id, `lastPing`, and the routing claim: `serverId`, which process
   currently holds the socket, and `socketGeneration`, which of its sockets
   does, or both null. A process that exits without shutting down leaves its
-  claims behind; the next process to start clears them (see `PendingSignal`). Created only after a valid socket-bound signature and before
+  claims behind until its lease expires; then any worker's sweep clears them
+  and announces the departures (see "Worker liveness"). Created only after a valid socket-bound signature and before
   routing activation. The peer id is a domain-separated UUID derived from the
   public key. Rows a server before 0.1.4 stored with random ids are re-keyed to
   the derived id once, by a migration, at the upgrade (see "Admission and
@@ -1312,12 +1332,12 @@ and ends the start the same way. The Prisma pool that serves requests keeps no
 connect or statement timeout, as before. A 0.1.4 binary has no such check; never
 start one on a database past `20261127000000_rekey_peers_to_derived_ids`.
 
-Production sets `signaling_ports: [3001]` — one process — for the
-membership-ordering reason above. Where several workers share a database, stop every worker of an
-older release before the first worker of this release starts, and run all
-workers under one database role: a worker counts as live only through its named
-PostgreSQL session, which older releases do not open, so a new worker would
-clear an older worker's routing claims. Caddy terminates TLS, proxies the WebSocket, sets HSTS and a
+Production sets `signaling_ports: [3001]`, one worker. Where several workers
+share a database, stop every worker of an older release before the first
+worker of this release starts, as the schema check requires anyway: the
+`20261128200000_worker_leases` migration gives every server id an older
+release left on a claim an expired lease, so the first sweep retires those
+claims and announces their departures. Caddy terminates TLS, proxies the WebSocket, sets HSTS and a
 content-security policy, and logs with client IPs masked to /24 and /48.
 Request URIs, headers and the duplicate raw `client_ip` field are removed from
 access logs and from Caddy's default logger, which records upstream errors, so
@@ -1413,9 +1433,8 @@ candidates it relays — which carry IP addresses — and the timing of all of i
 What room members learn from each other through the server: the membership
 and some online state from snapshots, which any member can request at any
 time (a snapshot lists offline members too, and names a member's
-`socketGeneration` exactly when this process holds that member's current
-socket, so on a one-process deployment a missing generation means offline and
-a missing member means it left); when a member asks for peers or accepts or
+`socketGeneration` exactly when that member's claim names a live worker, so a
+missing generation means offline and a missing member means it left); when a member asks for peers or accepts or
 dials (introductions, deltas, `connection`); and, through `peerLeft`, when a
 member leaves a room and when its last signaling socket closes. What
 `peerLeft` adds is a real-time push, unrequested, to every online member of

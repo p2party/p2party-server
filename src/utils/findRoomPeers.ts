@@ -13,6 +13,8 @@ type SocketRegistry = Map<string, P2PartyWSClient>;
 export interface RoomTarget {
   /** The process holding the target's socket, or null when it holds none. */
   serverId: string | null;
+  /** Which of that process's sockets holds it: the claim's owner token. */
+  socketGeneration: string | null;
 }
 
 /**
@@ -21,7 +23,8 @@ export interface RoomTarget {
  * One query, through the primary keys of Peer and `_PeerRooms`: the target's
  * row, returned only when the target is a member of the room and the sending
  * socket's identity (its peer id and the key it proved) is a member too. It
- * loads the target's routing claim and nothing of the room's membership.
+ * loads the target's routing claim (server and socket generation) and nothing
+ * of the room's membership.
  *
  * Every refusal is the same silent undefined: a sender cannot tell a missing
  * room from a missing target, or either from a target in another room, so it
@@ -54,7 +57,7 @@ const findRoomTargetWithClient = async (
           },
         },
       },
-      select: { serverId: true },
+      select: { serverId: true, socketGeneration: true },
     });
 
     return target && isCurrentSource() ? target : undefined;

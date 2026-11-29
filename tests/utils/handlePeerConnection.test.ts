@@ -5,6 +5,7 @@ import { createHandlePeerConnection } from "../../src/utils/handlePeerConnection
 import type { ProcessPrismaClient } from "../../src/prismaClient";
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
 import type { WebSocketMessagePeerConnectionRequest } from "../../src/utils/interfaces";
+import { sendToLocalClaims } from "./localClaims";
 
 const SOURCE_ID = "00000000-0000-4000-8000-000000000001";
 const TARGET_ID = "00000000-0000-4000-8000-000000000002";
@@ -74,10 +75,7 @@ describe("peer connection target fencing", () => {
     const handle = createHandlePeerConnection(prisma, {
       clients,
       findRoomPeers: async () => true,
-      sendToPeer: async (peerId) => {
-        routed.push(peerId);
-        return true;
-      },
+      sendToPeer: sendToLocalClaims(clients, routed),
     });
 
     const pending = handle(source.ws, message);

@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { createHandleCandidate } from "../../src/utils/handleCandidate";
 import { createHandleDescription } from "../../src/utils/handleDescription";
 import { createFindRoomTarget } from "../../src/utils/findRoomPeers";
-import { sendToPeerOnServer } from "../../src/pubsub";
+import { SERVER_ID, sendToPeerOnServer } from "../../src/pubsub";
 
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
 import type {
@@ -42,13 +42,14 @@ interface RoomFilter {
  * that passes is one those filters really allow.
  */
 const roomStore = () => {
-  const peers = new Map<string, { publicKey: string; serverId: string | null }>(
-    [
-      [SENDER_ID, { publicKey: SENDER_KEY, serverId: OTHER_SERVER_ID }],
-      [TARGET_ID, { publicKey: "bb".repeat(32), serverId: OTHER_SERVER_ID }],
-      [OUTSIDER_ID, { publicKey: "cc".repeat(32), serverId: OTHER_SERVER_ID }],
-    ],
-  );
+  const peers = new Map<
+    string,
+    { publicKey: string; serverId: string | null; socketGeneration?: string }
+  >([
+    [SENDER_ID, { publicKey: SENDER_KEY, serverId: OTHER_SERVER_ID }],
+    [TARGET_ID, { publicKey: "bb".repeat(32), serverId: OTHER_SERVER_ID }],
+    [OUTSIDER_ID, { publicKey: "cc".repeat(32), serverId: OTHER_SERVER_ID }],
+  ]);
   const rooms = new Map<string, Set<string>>([
     [ROOM_ID, new Set([SENDER_ID, TARGET_ID])],
     [OTHER_ROOM_ID, new Set([OUTSIDER_ID])],
@@ -95,16 +96,23 @@ const roomStore = () => {
     peer: {
       findFirst: async (query: {
         where: PeerFilter;
-        select: { serverId: true };
+        select: { serverId: true; socketGeneration: true };
       }) => {
         queries.push("peer.findFirst");
-        expect(query.select).toEqual({ serverId: true });
+        expect(query.select).toEqual({
+          serverId: true,
+          socketGeneration: true,
+        });
         const match = [...peers.keys()].find((id) =>
           peerMatches(id, query.where),
         );
         if (!match) return null;
         rowsLoaded += 1;
-        return { serverId: peers.get(match)!.serverId };
+        const row = peers.get(match)!;
+        return {
+          serverId: row.serverId,
+          socketGeneration: row.socketGeneration ?? null,
+        };
       },
       findUnique: async () => {
         queries.push("peer.findUnique");
@@ -134,6 +142,13 @@ const roomStore = () => {
     queries,
     rowsLoaded: () => rowsLoaded,
   };
+};
+
+/** Make `peerId`'s claim name this worker and the test socket's generation. */
+const claimHere = (store: ReturnType<typeof roomStore>, peerId: string) => {
+  const row = store.peers.get(peerId)!;
+  row.serverId = SERVER_ID;
+  row.socketGeneration = "generation-1";
 };
 
 const socket = (peerId: string, publicKey: string) => {
@@ -236,9 +251,10 @@ describe("candidate relay database work", () => {
   });
 
   test("candidate relay issues one targeted query", async () => {
-    // Same worker: the target's socket is here.
+    // Same worker: the target's socket is here, and its claim names it.
     {
       const store = roomStore();
+      claimHere(store, TARGET_ID);
       const source = socket(SENDER_ID, SENDER_KEY);
       const target = socket(TARGET_ID, "bb".repeat(32));
       const clients = new Map([
@@ -299,6 +315,7 @@ describe("candidate relay database work", () => {
 
   test("a description relay issues the same one targeted query", async () => {
     const store = roomStore();
+    claimHere(store, TARGET_ID);
     const source = socket(SENDER_ID, SENDER_KEY);
     const target = socket(TARGET_ID, "bb".repeat(32));
     const clients = new Map([
@@ -324,6 +341,40 @@ describe("candidate relay database work", () => {
       fromPeerId: SENDER_ID,
       fromPeerPublicKey: SENDER_KEY,
     });
+  });
+});
+
+describe("relays trust the target's claim, not the local registry", () => {
+  test("a socket here that another worker's session replaced gets nothing; the frame goes to that worker", async () => {
+    const store = roomStore();
+    // TARGET_ID's claim names OTHER_SERVER_ID, but its old socket is still
+    // registered here: its eviction has not been drained yet.
+    const source = socket(SENDER_ID, SENDER_KEY);
+    const stale = socket(TARGET_ID, "bb".repeat(32));
+    const clients = new Map([
+      [SENDER_ID, source.ws],
+      [TARGET_ID, stale.ws],
+    ]);
+    await relay(store, clients).candidate(
+      source.ws,
+      candidate(ROOM_ID, TARGET_ID),
+    );
+    expect(stale.sent).toEqual([]);
+    expect(store.queries).toEqual([
+      "peer.findFirst",
+      `queue(${OTHER_SERVER_ID}, ${TARGET_ID}) + pg_notify(server_${OTHER_SERVER_ID})`,
+    ]);
+
+    // Its claim names this worker but another socket: nobody here gets it.
+    const other = roomStore();
+    other.peers.get(TARGET_ID)!.serverId = SERVER_ID;
+    other.peers.get(TARGET_ID)!.socketGeneration = "generation-2";
+    await relay(other, clients).candidate(
+      source.ws,
+      candidate(ROOM_ID, TARGET_ID),
+    );
+    expect(stale.sent).toEqual([]);
+    expect(other.queries).toEqual(["peer.findFirst"]);
   });
 });
 

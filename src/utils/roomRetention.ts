@@ -3,6 +3,11 @@ import { prisma } from "../prismaClient";
 import type { ProcessPrismaClient } from "../prismaClient";
 
 import { admissionLimits } from "./admission";
+import {
+  MAINTENANCE_TASKS,
+  underMaintenanceLock,
+  type MaintenanceDatabase,
+} from "../db/maintenance";
 
 const EMPTY_ROOM_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Remove old empty rooms after rechecking concurrent membership changes. */
@@ -56,11 +61,23 @@ export const pruneExpiredMemberships = async (
   return count;
 };
 
+/**
+ * One retention tick over the shared tables, under the retention task's
+ * advisory lock (src/db/maintenance.ts): one worker does it, the others skip
+ * while it holds the lock. Returns whether this worker did it.
+ */
+export const runRoomRetention = (
+  db: MaintenanceDatabase = prisma,
+): Promise<boolean> =>
+  underMaintenanceLock(db, MAINTENANCE_TASKS.retention, async (tx) => {
+    await pruneExpiredMemberships(tx);
+    await pruneEmptyRooms(tx);
+  });
+
 export const startRoomRetention = (): ReturnType<typeof setInterval> => {
   const run = () => {
-    void Promise.all([pruneExpiredMemberships(), pruneEmptyRooms()]).catch(
-      (error: unknown) =>
-        console.error("Room retention failed", describeError(error)),
+    void runRoomRetention().catch((error: unknown) =>
+      console.error("Room retention failed", describeError(error)),
     );
   };
   run();

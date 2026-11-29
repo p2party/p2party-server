@@ -1,6 +1,11 @@
 import pg from "pg";
 import { retireWorker, WORKER_LEASE_MS } from "./db/workerLease";
 import { expireCreationWindows } from "./db/creationWindow";
+import {
+  MAINTENANCE_TASKS,
+  underMaintenanceLock,
+  type MaintenanceDatabase,
+} from "./db/maintenance";
 import databaseDeadlines from "./db/deadlines.json";
 
 import { postgresConnection } from "./db/ssl";
@@ -404,6 +409,20 @@ export const sweepStalePendingSignals = async (
   return deleted;
 };
 
+/**
+ * One tick of the fleet's routing maintenance: the age sweep of queued rows
+ * and the deletion of finished creation-window minutes, under the routing
+ * task's advisory lock (src/db/maintenance.ts). Returns whether this worker
+ * did it; false when another worker's tick held the lock.
+ */
+export const runRoutingMaintenance = (
+  db: MaintenanceDatabase = prisma,
+): Promise<boolean> =>
+  underMaintenanceLock(db, MAINTENANCE_TASKS.routing, async (tx) => {
+    await sweepStalePendingSignals(tx);
+    await expireCreationWindows(tx);
+  });
+
 /** Schedule cleanup immediately, then once per period. A delayed pass never overlaps its successor. */
 export const startRoutingMaintenance = (
   cleanup: () => Promise<void>,
@@ -572,10 +591,50 @@ export const initPubSub = async (): Promise<void> => {
   safetyPoll = setInterval(() => void drain(), SAFETY_POLL_MS);
 
   pendingSignalSweep = startRoutingMaintenance(async () => {
-    await sweepStalePendingSignals();
-    await expireCreationWindows(prisma);
+    await runRoutingMaintenance(prisma);
   });
   claimReconciliation = startClaimReconciliation();
+};
+
+/** A target's routing claim, as the database holds it. */
+export interface TargetClaim {
+  serverId: string | null;
+  socketGeneration: string | null;
+}
+
+/**
+ * Deliver `payload` to `toPeerId` where its routing claim, read from the
+ * database, says its current socket is: here only to the socket the claim
+ * names (this process and that socket's generation), through the owner's
+ * queue when another worker holds it, and to nobody when no one does.
+ *
+ * The local registry alone is not trusted: a socket replaced by a session on
+ * another worker stays registered here until its eviction row is drained
+ * (milliseconds, 5 s on a missed wake-up, 30 s through reconciliation), and
+ * frames meant for the identity's new session would reach it meanwhile.
+ * Returns whether the frame was sent or queued.
+ */
+export const deliverByClaim = async (
+  toPeerId: string,
+  claim: TargetClaim,
+  payload: string,
+  clients: Map<string, P2PartyWSClient> = wsClients,
+  send: (
+    toPeerId: string,
+    serverId: string,
+    payload: string,
+  ) => Promise<boolean> = sendToPeerOnServer,
+  self: string = SERVER_ID,
+): Promise<boolean> => {
+  if (!claim.serverId) return false;
+  if (claim.serverId !== self) return send(toPeerId, claim.serverId, payload);
+  const local = clients.get(toPeerId);
+  return (
+    local !== undefined &&
+    isCurrentVerifiedSocket(clients, local) &&
+    local.data.socketGeneration === claim.socketGeneration &&
+    sendBounded(local, payload)
+  );
 };
 
 /**
@@ -590,13 +649,6 @@ export const sendToPeer = async (
   toPeerId: string,
   payload: string,
 ): Promise<boolean> => {
-  const local = wsClients.get(toPeerId);
-  if (local) {
-    return (
-      isCurrentVerifiedSocket(wsClients, local) && sendBounded(local, payload)
-    );
-  }
-
   // Deliberately never throws. Callers are signalling handlers whose own catch
   // blocks disconnect the peer, and a routing problem — the database being
   // briefly unreachable, or this process not yet initialised — must not tear
@@ -611,12 +663,11 @@ export const sendToPeer = async (
   try {
     const peer = await prisma.peer.findUnique({
       where: { id: toPeerId },
-      select: { serverId: true },
+      select: { serverId: true, socketGeneration: true },
     });
     // No row, or no owner: the peer is not connected to any instance.
-    if (!peer?.serverId) return false;
-
-    return await sendToPeerOnServer(toPeerId, peer.serverId, payload);
+    if (!peer) return false;
+    return await deliverByClaim(toPeerId, peer, payload);
   } catch (error) {
     console.error(
       "p2party: failed to route signal to peer",

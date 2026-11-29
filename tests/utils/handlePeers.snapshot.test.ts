@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { SERVER_ID } from "../../src/pubsub";
 import { createHandlePeers } from "../../src/utils/handlePeers";
 import type { P2PartyWSClient, P2PartyWSData } from "../../src/wsServer";
 
@@ -11,9 +12,17 @@ const members = ids.map((id, n) => ({
   publicKey: (n + 1).toString().repeat(64),
 }));
 const requestId = "11111111-1111-4111-8111-111111111111";
+/** A member's row as the room read returns it: its claim names its socket here. */
+const row = (
+  member: (typeof members)[number] & { serverId?: string | null },
+) => ({
+  serverId: SERVER_ID,
+  socketGeneration: requestId,
+  ...member,
+});
 
 const fixture = () => {
-  let roster = [...members];
+  let roster = members.map(row);
   const frames: Record<string, unknown>[][] = [[], [], []];
   const clients = new Map<string, P2PartyWSClient>();
   const sockets = members.map((member, n) => {
@@ -58,7 +67,7 @@ const fixture = () => {
     clients,
     frames,
     roster: (next: typeof members) => {
-      roster = next;
+      roster = next.map(row);
     },
     database,
   };
@@ -165,7 +174,7 @@ describe("explicit membership snapshots", () => {
     let reads = 0;
     f.database.room.findUnique = async () => {
       reads++;
-      return { id: roomId, peers: members };
+      return { id: roomId, peers: members.map(row) };
     };
     f.sockets[0].data.admission = {
       rosterSnapshot: () => true,
@@ -221,7 +230,7 @@ describe("explicit membership snapshots", () => {
     const f = fixture();
     f.database.room.findUnique = async () => {
       f.clients.delete(ids[0]);
-      return { id: roomId, peers: members };
+      return { id: roomId, peers: members.map(row) };
     };
     await f.handler(ids[0], f.sockets[0], roomId, requestId);
     expect(f.frames).toEqual([[], [], []]);

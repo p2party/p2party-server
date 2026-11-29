@@ -447,6 +447,7 @@ describeWithThrowawayPostgres("routing claims against PostgreSQL", () => {
 
     expect(await find(senderSocket, room, sender!.id, target!.id)).toEqual({
       serverId: WORKER_2,
+      socketGeneration: null,
     });
     for (const [roomId, toPeerId] of [
       [room, outsider!.id],
