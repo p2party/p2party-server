@@ -82,6 +82,7 @@ describeWithThrowawayPostgres("re-running a migration after a failure", () => {
       "20261128200000_worker_leases",
       "20261128201500_creation_windows",
       "20261128203000_order_pending_signals",
+      "20261129100000_last_socket_generation",
     ]);
     for (const migration of added) {
       const before = migrationNames.slice(0, migrationNames.indexOf(migration));

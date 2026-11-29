@@ -65,12 +65,13 @@ async function retire(tx: Query, id: string) {
       ORDER BY id LIMIT ${SWEEP_PEERS} FOR UPDATE
     ), cleared AS (
       UPDATE "Peer" p SET "serverId"=NULL, "socketGeneration"=NULL,
+        "lastSocketGeneration"=d."socketGeneration",
         "updatedAt"=now() AT TIME ZONE 'UTC'
       FROM departing d WHERE p.id=d.id AND p."serverId"=${id}
       RETURNING p.id, d."socketGeneration" AS generation
     ), frames AS (
-      INSERT INTO "PendingSignal"(id,"targetServerId","targetPeerId",kind,payload)
-      SELECT gen_random_uuid(), recipient."serverId", recipient.id, 'frame',
+      INSERT INTO "PendingSignal"(id,"createdAt","targetServerId","targetPeerId",kind,payload)
+      SELECT gen_random_uuid(), now() AT TIME ZONE 'UTC', recipient."serverId", recipient.id, 'frame',
              json_build_object('type','peerLeft','roomId',members."B",'peerId',c.id,'reason','offline',
                                'socketGeneration',c.generation,'protocolVersion',${SIGNALING_PROTOCOL_VERSION}::integer)::text
       FROM cleared c JOIN "_PeerRooms" members ON members."A"=c.id

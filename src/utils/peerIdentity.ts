@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
 import { chargeCreation } from "../db/creationWindow";
 import { requireLiveWorker } from "../db/workerLease";
+import { PENDING_SIGNAL_MAX_AGE_MS } from "../pubsub";
 import { createIntervalReport } from "./logCounters";
 import { SERVER_ID } from "../serverId";
 import { admissionLimits } from "./admission";
@@ -126,7 +127,12 @@ const reportReplacedIdentities = createIntervalReport(
  *   clock ("updatedAt" is bumped on authentication, claim and release, and
  *   holds UTC, as Prisma writes it), so every identity of a worker that just
  *   restarted has time to come back;
- * - in no room, and with no frame queued for it.
+ * - in no room, and with no frame queued for it younger than the rows'
+ *   expiry, PENDING_SIGNAL_MAX_AGE_MS (120 s): an older one is waiting only
+ *   for the age sweep (src/pubsub.ts) and protects nothing. An idle
+ *   member's memberships are themselves removed after MEMBERSHIP_RETENTION_MS
+ *   offline (roomRetention.ts), so membership holds a slot for an hour, not
+ *   for ever.
  *
  * Its challenges go with it (a cascade), in the caller's transaction. When
  * no identity qualifies nothing is removed, and the caller refuses the
@@ -143,7 +149,11 @@ export const replaceInactiveIdentities = async (
       WHERE p."serverId" IS NULL
         AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${MINIMUM_OFFLINE_MS} * interval '1 millisecond'
         AND NOT EXISTS (SELECT 1 FROM "_PeerRooms" m WHERE m."A" = p.id)
-        AND NOT EXISTS (SELECT 1 FROM "PendingSignal" s WHERE s."targetPeerId" = p.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM "PendingSignal" s
+          WHERE s."targetPeerId" = p.id
+            AND s."createdAt" >= (now() AT TIME ZONE 'UTC') - ${PENDING_SIGNAL_MAX_AGE_MS} * interval '1 millisecond'
+        )
       ORDER BY p."lastPing", p.id
       LIMIT ${count}
     ), removed AS (

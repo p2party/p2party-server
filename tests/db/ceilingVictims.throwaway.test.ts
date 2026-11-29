@@ -158,6 +158,28 @@ describeWithThrowawayPostgres("who a newcomer at the ceiling replaces", () => {
     expect(await db.prisma.peer.count()).toBe(3);
   }, 30_000);
 
+  test("a queued row past its own expiry protects nothing", async () => {
+    database = await freshDatabase();
+    const db = database;
+    const room = (
+      await db.prisma.room.create({
+        data: { identifier: randomBytes(64).toString("hex") },
+      })
+    ).id;
+    // Older than PENDING_SIGNAL_MAX_AGE_MS (120 s): only the age sweep's.
+    const stale = await offlineIdentity(db, 1, "1 hour");
+    await db.client.query(
+      `INSERT INTO "PendingSignal" (id, "createdAt", "targetServerId", "targetPeerId", payload)
+       VALUES (gen_random_uuid(), (now() AT TIME ZONE 'UTC') - interval '5 minutes', $1, $2, 'old')`,
+      [randomUUID(), stale],
+    );
+    await offlineIdentity(db, 2, "1 hour", room);
+    expect(
+      await persistAt(db, 2)(provedSocket(randomBytes(32).toString("hex"))),
+    ).toMatchObject({ created: true });
+    expect(await exists(db, stale)).toBe(false);
+  }, 30_000);
+
   test("two workers racing at the ceiling never replace more identities than they admit", async () => {
     database = await freshDatabase();
     const db = database;

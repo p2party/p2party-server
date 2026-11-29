@@ -442,8 +442,8 @@ rows of `MAX_PERSISTENT_IDENTITIES`, the same transaction first deletes up to
 ten minutes ago is spared). If the table is still full, the newcomer replaces
 the identity with the oldest last login among those that are offline (no
 routing claim), have been for at least ten minutes by the database's clock,
-belong to no room and have no frame queued for them, in the same
-transaction. Only when no identity qualifies is the newcomer refused, with
+belong to no room and have no frame queued for them younger than the queue's
+120-second expiry, in the same transaction. Only when no identity qualifies is the newcomer refused, with
 the overload close code 1013. A removed identity registers again at its next
 login, as a new identity; a returning identity can always authenticate with
 its same key. Capacity pruning and replacement log counts only.
@@ -461,11 +461,29 @@ What an attacker at the ceiling can and cannot do to honest identities:
   minute across the fleet. Such an identity loses nothing it had on the
   server: it has no rooms and no queued frames, and it registers again at
   its next login.
-- It can keep new identities out: identities that join a room (8 rooms at
-  once for a new identity) cannot be replaced, so an attacker that fills the
-  table with members makes every newcomer wait for retention, as before this
-  rule. Filling the table costs it 100,000 identities, at least 83 minutes at
-  the fleet backstop.
+- It cannot pin the ceiling for long with members. An identity offline for
+  longer than `MEMBERSHIP_RETENTION_MS` (one hour, by the database's clock)
+  loses its room memberships: every minute, one worker's retention tick (any
+  worker's; two at once remove each membership once) deletes them and queues
+  for each room's online members the `peerLeft` an ordinary leave sends,
+  reason `left`, naming the identity's last socket. It is then memberless and
+  can be replaced. At the fleet's 1,200 new identities a minute, a party keeps
+  at most 1,200 × 60 = 72,000 offline identities in rooms at once, below the
+  100,000 ceiling; one address at its 6 a minute keeps 360, one /16 or /32 at
+  its 60 keeps 3,600. Creating identities alone, it can therefore fill the
+  table (about 83 minutes at the backstop) but not keep it full: an hour
+  after it stops refreshing an identity, that slot can go to a newcomer.
+- What it can still do: log its identities in again, which restarts their
+  offline clocks. Keeping 100,000 identities' memberships needs 100,000
+  logins an hour, about 1,700 a minute, bounded only by the connection
+  attempt limits (60 a minute per address, 600 per /24, 3,000 per /16, per
+  worker). Meanwhile honest newcomers are refused with the overload close
+  code 1013 (`Identity admission capacity reached`) and retry with backoff,
+  as after every 1013; identities already stored keep logging in.
+
+An honest member offline for more than an hour loses its memberships too;
+its client rejoins its rooms when it reconnects, as it does after every
+reconnect, and its room-mates see it leave and rejoin.
 
 Sockets that close without ever becoming current, and frames the message
 handler refuses, are counted rather than logged one line each: each kind is
@@ -474,7 +492,8 @@ identifiers ([`src/utils/logCounters.ts`](src/utils/logCounters.ts)), and the
 first event after a quiet minute is reported at once. 200 sockets that each
 sent one malformed frame make two lines, not 400.
 
-Offline identities and all their memberships expire after `MEMBERSHIP_TTL_DAYS`
+Room memberships of an identity offline for more than an hour are removed
+before that (`MEMBERSHIP_RETENTION_MS`, above). Offline identities and all their memberships expire after `MEMBERSHIP_TTL_DAYS`
 days since their last successful authentication (default 90). Cleanup runs at
 startup and every minute, up to 1,000 identities per pass. Removing an identity
 also removes its obsolete authentication challenges. Messages and files live
@@ -1314,7 +1333,8 @@ of them except `Challenge`.
 - **`Peer`** — one row per Ed25519 identity public key, holding that key, a
   stable peer id, `lastPing`, and the routing claim: `serverId`, which process
   currently holds the socket, and `socketGeneration`, which of its sockets
-  does, or both null. A process that exits without shutting down leaves its
+  does, or both null; `lastSocketGeneration` keeps the generation of its last
+  socket after the claim is released, for membership retention's departures. A process that exits without shutting down leaves its
   claims behind until its lease expires; then any worker's sweep clears them
   and announces the departures (see "Worker liveness"). Created only after a valid socket-bound signature and before
   routing activation. The peer id is a domain-separated UUID derived from the

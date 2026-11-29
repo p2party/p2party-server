@@ -147,8 +147,8 @@ const queueForServer = async (
 ): Promise<boolean> => {
   const rows = await store.$queryRaw<{ queued: bigint }[]>`
     WITH queued AS (
-      INSERT INTO "PendingSignal" (id, "targetServerId", "targetPeerId", kind, payload)
-      SELECT gen_random_uuid(), ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload}
+      INSERT INTO "PendingSignal" (id, "createdAt", "targetServerId", "targetPeerId", kind, payload)
+      SELECT gen_random_uuid(), now() AT TIME ZONE 'UTC', ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload}
       WHERE EXISTS (SELECT 1 FROM "Worker" WHERE "serverId"=${serverId}
         AND "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond' FOR SHARE)
       RETURNING 1
@@ -851,7 +851,11 @@ export const releasePeer = async (
   try {
     const { count } = await store.peer.updateMany({
       where: { id: peerId, serverId: self, socketGeneration },
-      data: { serverId: null, socketGeneration: null },
+      data: {
+        serverId: null,
+        socketGeneration: null,
+        lastSocketGeneration: socketGeneration,
+      },
     });
     return count > 0;
   } catch (error) {

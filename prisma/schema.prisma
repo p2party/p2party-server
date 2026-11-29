@@ -37,6 +37,10 @@ model Peer {
   /// Together with serverId it is the claim's owner token, so a socket can
   /// release or restore only a claim it wrote itself.
   socketGeneration String? @db.VarChar(36)
+  /// The generation of the identity's last socket, kept when its claim is
+  /// released: membership retention names it when it removes an idle
+  /// identity's memberships (src/utils/roomRetention.ts).
+  lastSocketGeneration String? @db.VarChar(36)
 
   challenges Challenge[]
   rooms      Room[]      @relation("PeerRooms")
