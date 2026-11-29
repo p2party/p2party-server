@@ -267,11 +267,14 @@ export const admissionLimits = Object.freeze({
    * Bytes of inbound frames all of this worker's sockets may have queued
    * together, beside each socket's own MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET
    * (768 KiB): 128 MiB, about 170 sockets' full queues. When the database
-   * stalls, frames queue behind the handler waiting on it; a socket whose
-   * frame passes this total stops being read (TCP backpressure on its
-   * client) until the total is back to half, and one still stopped after 10
-   * seconds is closed with 1013 (socketMessageQueue.ts). The memory bound in
-   * MAX_CONNECTIONS does not rely on it: it counts every socket's own queue.
+   * stalls, frames queue behind the handler waiting on it; past this total,
+   * every socket holding more than the fair share (this total divided by the
+   * sockets with frames queued) stops being read, TCP backpressure on its
+   * client, until the total is back to half, and one still over its share
+   * when its 10-second grace ends is closed with 1013. A socket at or below
+   * its share is never stopped or closed by it (socketMessageQueue.ts,
+   * createInboundBudget). The memory bound in MAX_CONNECTIONS does not rely
+   * on it: it counts every socket's own queue.
    */
   queuedInboundBytes: integer(
     "MAX_QUEUED_INBOUND_BYTES",

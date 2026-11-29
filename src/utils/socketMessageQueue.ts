@@ -64,13 +64,34 @@ export interface InboundTimers {
 
 /**
  * The process-wide budget of queued inbound bytes, beside the per-socket
- * bound: every socket's queued frames together. A frame that brings the
- * total past `limit` is still queued (its bytes are already in memory), but
- * its socket stops being read, so its client meets TCP backpressure and
- * sends no more into this process. Once the total is back to half the
- * limit, every stopped socket is read again, oldest stop first. A socket
- * still stopped after INBOUND_PAUSE_GRACE_MS is closed with 1013, which the
- * client retries.
+ * bound: every socket's queued frames together.
+ *
+ * Who is stopped is decided by who holds the bytes, not by whose frame
+ * happened to cross the limit. While the total is over `limit`, the fair
+ * share is `limit` divided by the number of sockets with bytes queued, and
+ * every socket holding more than that share stops being read: its client
+ * meets TCP backpressure and sends no more into this process. A socket at or
+ * below its share is never stopped or closed by this budget (its own
+ * MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET still applies). Every stopped socket
+ * is read again once the total is back to half the limit. When a stopped
+ * socket's INBOUND_PAUSE_GRACE_MS ends, it is closed with 1013, which the
+ * client retries, only if the total is still over the limit and the socket
+ * still over its share; otherwise it is read again.
+ *
+ * With n sockets holding bytes the share is limit / n, so a socket under it
+ * holds under 1/n of the budget: 8 flooders that fill a 128 MiB budget are
+ * stopped at 16 MiB each, and an honest socket with a few KiB queued beside
+ * them is not. What one source can hold is bounded by how many sockets it
+ * may open, MAX_CONNECTIONS_PER_IP (32 an address), and the shares of
+ * MAX_SHARE_PERCENT_PER_AGGREGATE and MAX_SHARE_PERCENT_PER_COARSE_PREFIX
+ * (85 and 255 sockets an origin pool): at most that many sockets at 768 KiB
+ * each, 24 MiB from one address, 64 MiB from one /24 or /48 and 191 MiB from
+ * one /16 or /32, of which everything over each socket's share is stopped
+ * and, past the grace, closed. The cost to honest sockets: with every socket
+ * of a full table holding bytes the share is 128 MiB / 1700, 77 KiB, so an
+ * honest socket that queued more than that in a stall (a large description)
+ * may be stopped too, and is closed only if it is still over its share when
+ * its grace ends.
  */
 export const createInboundBudget = (
   limit: number,
@@ -82,13 +103,42 @@ export const createInboundBudget = (
   },
 ) => {
   let total = 0;
+  /** Bytes queued by each socket that has any. */
+  const holders = new Map<QueuedSocket, number>();
   /** Stopped sockets, in the order they were stopped, with their grace timers. */
   const paused = new Map<QueuedSocket, unknown>();
+  const share = () => limit / Math.max(1, holders.size);
+  const overShare = (ws: QueuedSocket) =>
+    total > limit && (holders.get(ws) ?? 0) > share();
   const release = (ws: QueuedSocket) => {
-    const timer = paused.get(ws);
-    if (timer === undefined && !paused.has(ws)) return;
-    timers.clearTimeout(timer);
+    if (!paused.has(ws)) return;
+    timers.clearTimeout(paused.get(ws));
     paused.delete(ws);
+  };
+  const resume = (ws: QueuedSocket) => {
+    release(ws);
+    if (ws.readyState === 1) ws.resume?.();
+  };
+  /** Stop every socket over its share that is not stopped already. */
+  const stopOverShare = () => {
+    if (total <= limit) return;
+    for (const ws of holders.keys()) {
+      if (paused.has(ws) || !ws.pause || !overShare(ws)) continue;
+      ws.pause();
+      paused.set(
+        ws,
+        timers.setTimeout(() => {
+          if (!paused.has(ws)) return;
+          if (!overShare(ws)) {
+            resume(ws);
+            return;
+          }
+          release(ws);
+          closeSocketMessageQueue(ws, budget);
+          ws.close(1013, INBOUND_OVERLOAD_CLOSE_REASON);
+        }, INBOUND_PAUSE_GRACE_MS),
+      );
+    }
   };
   const budget = {
     get total() {
@@ -98,33 +148,28 @@ export const createInboundBudget = (
       return paused.size;
     },
     limit,
-    /** Count a queued frame; stop reading its socket if the total passes the limit. */
+    /** Count a queued frame of `ws`; stop the sockets over their share if the total passes the limit. */
     add(ws: QueuedSocket, bytes: number) {
       total += bytes;
-      if (total <= limit || paused.has(ws) || !ws.pause) return;
-      ws.pause();
-      paused.set(
-        ws,
-        timers.setTimeout(() => {
-          if (!paused.has(ws)) return;
-          paused.delete(ws);
-          closeSocketMessageQueue(ws, budget);
-          ws.close(1013, INBOUND_OVERLOAD_CLOSE_REASON);
-        }, INBOUND_PAUSE_GRACE_MS),
-      );
+      holders.set(ws, (holders.get(ws) ?? 0) + bytes);
+      stopOverShare();
     },
-    /** A queued frame was handled or dropped; read stopped sockets again once there is room. */
-    remove(bytes: number) {
-      total = Math.max(0, total - bytes);
+    /** A queued frame of `ws` was handled or dropped; read stopped sockets again once there is room. */
+    remove(ws: QueuedSocket, bytes: number) {
+      const held = Math.min(holders.get(ws) ?? 0, bytes);
+      total = Math.max(0, total - held);
+      if ((holders.get(ws) ?? 0) - held > 0)
+        holders.set(ws, holders.get(ws)! - held);
+      else holders.delete(ws);
       if (total > limit / 2) return;
-      for (const ws of [...paused.keys()]) {
-        release(ws);
-        if (ws.readyState === 1) ws.resume?.();
-      }
+      for (const stopped of [...paused.keys()]) resume(stopped);
     },
     /** A socket's queue was closed: it is no longer stopped or counted. */
     forget(ws: QueuedSocket) {
       release(ws);
+      const held = holders.get(ws) ?? 0;
+      total = Math.max(0, total - held);
+      holders.delete(ws);
     },
   };
   return budget;
@@ -143,7 +188,6 @@ export const closeSocketMessageQueue = (
 ): void => {
   ws.data.messageQueueClosed = true;
   ws.data.messageQueue?.splice(0);
-  budget.remove(ws.data.messageQueueBytes ?? 0);
   budget.forget(ws);
   ws.data.messageQueueBytes = 0;
 };
@@ -196,7 +240,7 @@ export const enqueueSocketMessage = <Socket extends QueuedSocket>(
             0,
             (ws.data.messageQueueBytes ?? 0) - bytes,
           );
-          budget.remove(bytes);
+          budget.remove(ws, bytes);
         }
         if (ws.readyState !== 1) {
           closeSocketMessageQueue(ws, budget);
