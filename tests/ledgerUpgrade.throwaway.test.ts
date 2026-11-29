@@ -183,10 +183,11 @@ check(
   60000,
 );
 
-const original = process.env.P2PARTY_TEST_PUBLIC_RECEIPTS;
-test.skipIf(
-  !original || !throwawayServerUrl || !verifier || !executable || !sha256,
-)(
+const original = new URL(
+  "./fixtures/ledger-testnet1-height-3.json",
+  import.meta.url,
+);
+check(
   "replay the public Testnet 1 prefix exactly across its height-four activation",
   async () => {
     const db = await freshDatabase([]);
@@ -202,7 +203,7 @@ test.skipIf(
     const store = new LedgerStore(config, db.url);
     try {
       await store.initialize();
-      const receipts = JSON.parse(readFileSync(original!, "utf8"));
+      const receipts = JSON.parse(readFileSync(original, "utf8"));
       for (let h = 1; h <= 3; h++) {
         const item = receipts.find((v: { id: number }) => v.id === h).result;
         expect(await store.submit(raw(item.wire))).toBe(item.id);
