@@ -9,7 +9,7 @@ speak signaling protocol 5.
 
 ## [Unreleased]
 
-## [0.3.0] — 2026-11-28
+## [0.3.0] — 2026-11-29
 
 Signaling protocol 5 is unchanged, and SDK 0.15 clients keep working within the
 limits below. [Admission and database security](README.md#admission-and-database-security)
@@ -34,7 +34,7 @@ limits below. [Admission and database security](README.md#admission-and-database
 
 ### Breaking
 
-- Schema migrations `20261128200000_worker_leases`, `20261128201500_creation_windows` and `20261128203000_order_pending_signals`. Stop every worker of an older release before migrating; claims an older release left behind get an expired lease and are retired, with their departures announced, by the first sweep.
+- Four migrations add worker leases, shared creation windows, durable signal ordering and the last socket generation on each peer. Stop all older workers before migrating. The first sweep retires expired claims and announces their departures. [Migration files](prisma/migrations)
 - Liveness is a lease in PostgreSQL. Each worker renews its `Worker` row every `WORKER_HEARTBEAT_MS` (10 s), stamped with the database's clock, and is expired `WORKER_LEASE_MS` (30 s) after its last renewal. A worker whose last successful renewal it requested more than `WORKER_SELF_FENCE_MS` (20 s) ago closes its sockets with 1012, refuses upgrades with 503 and serves again only after a renewal, as a fresh worker. After every renewal each worker sweeps the expired ones: their claims are cleared, and each departure is queued for the members on live workers, in one statement, exactly once. `pg_stat_activity` is no longer consulted, and a worker's start no longer clears anyone's claims. [Worker liveness](README.md#worker-liveness)
 - `NEW_IDENTITIES_PER_MINUTE` and `NEW_MEMBERSHIPS_PER_MINUTE` are counted across the fleet in PostgreSQL, per UTC minute, in the transaction that creates the identity or membership; the per-process backstops are gone. Every other admission limit is per worker, as the README's limits table now says for each; the proxy must route by a hash of the source address for the per-source limits to hold as stated. [Several workers](README.md#several-workers)
 - `connection_limit` in `DATABASE_URL` sets the size of the Prisma pool (1 to 256, default 10).

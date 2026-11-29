@@ -167,6 +167,16 @@ esac
   return { stub, calls };
 }
 
+// Bun installed from npm names the binary bun.exe, including on macOS.
+// Give the isolated shell the same executable the test runner is using.
+function testBunPath(sandbox: string): string {
+  const dir = join(sandbox, "test-bun");
+  mkdirSync(dir, { recursive: true });
+  const binary = join(dir, "bun");
+  if (!existsSync(binary)) symlinkSync(process.execPath, binary);
+  return dir;
+}
+
 /**
  * Runs a run.sh with the limactl stub, a work directory that run.sh must not
  * create before its checks pass, and a PATH with this test's bun first. The
@@ -185,7 +195,7 @@ function runRehearsal(
     cmd: ["bash", script, ...args],
     cwd: options.cwd ?? sandbox,
     env: {
-      PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      PATH: `${testBunPath(sandbox)}:/usr/bin:/bin:/usr/sbin:/sbin`,
       HOME: sandbox,
       LIMACTL: stub,
       LIMA_HOME: join(sandbox, "lima"),
@@ -1590,7 +1600,7 @@ describe("release rehearsal contract", () => {
           ],
           cwd: sandbox,
           env: {
-            PATH: `${probes}:${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+            PATH: `${probes}:${testBunPath(sandbox)}:/usr/bin:/bin:/usr/sbin:/sbin`,
             HOME: sandbox,
             TMPDIR: tmpdir(),
             LIMACTL: stub,
