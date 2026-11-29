@@ -132,7 +132,12 @@ other origins and upgrades without `Origin` alike. Traffic from an untrusted
 origin can never spend the pool a trusted origin's client draws from. Native
 and server-side clients send no `Origin`, and anything outside a browser can
 send any, so the pools stop only browser-borne traffic; the socket table's
-fairness rules stop the rest. Set `SIGNALING_TRUSTED_ORIGINS` to the origin of
+fairness rules stop the rest. Such a client can draw on both pools, so its
+per-source budgets are twice the configured ones; the socket table, its
+shares and the fleet's creation backstops are shared by both pools. The pools
+are kept apart deliberately: counting a source once across both would let any
+page a visitor opens spend that visitor's address's sockets and attempts for
+the trusted app, which is what the trusted pool exists to prevent. Set `SIGNALING_TRUSTED_ORIGINS` to the origin of
 your own web app. The hosted service leaves `SIGNALING_ALLOWED_ORIGINS` unset,
 open to any origin, so third-party sites that use the SDK keep working.
 
@@ -230,14 +235,28 @@ therefore shares the address column, and everyone inside one /24, /48, /16 or
 /32 shares that level's column. That shared fate stops at the level: since a
 refused request charges nothing, one address spends at most its own column of
 its aggregate's and coarse prefix's budgets, and one aggregate at most its own
-of its coarse prefix's. Using up one coarse prefix's budget takes at least:
+of its coarse prefix's, on average. The per-minute columns are fixed windows
+that start at each bucket's own first use, so a finer level's window does not
+line up with its parent's: across the boundary of two of its own windows, one
+address can charge its aggregate up to twice its column within one of the
+aggregate's windows (119 attempts against 60, measured). The creation columns
+are refilling buckets that hold a minute's worth, so in any 60 seconds a
+source can take its full bucket and a minute's refill, twice its column too.
+The windows are not aligned with their parents' on purpose: a parent's roll
+would then reset every finer level at once, and a level's decision would
+depend on another level's clock. Using up one coarse prefix's budget takes at
+least, on average and in the worst single window:
 
-| Resource         | Addresses | in aggregates | Arithmetic           |
-| ---------------- | --------: | ------------: | -------------------- |
-| Upgrade attempts |        50 |             5 | 3,000 / 60 and / 600 |
-| Open sockets     |         8 |             3 | 255 / 32 and / 85    |
-| New identities   |        10 |             5 | 60 / 6 and / 12      |
-| New memberships  |        10 |             5 | 300 / 30 and / 60    |
+| Resource         | On average             | Worst single window  | Arithmetic                              |
+| ---------------- | ---------------------- | -------------------- | --------------------------------------- |
+| Upgrade attempts | 50 addresses in 5 /24s | 25 addresses in 3    | 3,000 / 60 and / 600; / 120 and / 1,200 |
+| Open sockets     | 8 addresses in 3 /24s  | the same (no window) | 255 / 32 and / 85                       |
+| New identities   | 10 addresses in 5 /24s | 5 addresses in 3     | 60 / 6 and / 12; / 12 and / 24          |
+| New memberships  | 10 addresses in 5 /24s | 5 addresses in 3     | 300 / 30 and / 60; / 60 and / 120       |
+
+Every column is per origin pool (see "Origins"): a client outside a browser
+can send either pool's `Origin`, so it holds two of each, and every number of
+sources above halves for it.
 
 The sources then refused are that prefix's own; every other prefix keeps its
 budget. The overflow bucket (below) has the same column and is used up by the
@@ -375,12 +394,14 @@ by the next coarser one.
 
 - **Address table full.** An address it cannot take is counted on its
   aggregate and coarse prefix alone. Keeping it full takes at least 17 coarse
-  prefixes (100,000 / 6,000) cycling fresh keys at their full attempt rate;
+  prefixes (100,000 / 6,000) cycling fresh keys at their full attempt rate,
+  or 9 when each also sends the other pool's `Origin` (100,000 / 12,000);
   new addresses inside a tracked aggregate then share that aggregate's
   column instead of having one of their own.
 - **Aggregate table full.** An aggregate it cannot take, and its addresses,
   are counted on the coarse prefix alone. That too takes at least 17 coarse
-  prefixes; new aggregates inside a tracked coarse prefix share its column.
+  prefixes, 9 using both pools; new aggregates inside a tracked coarse prefix
+  share its column.
 - **All three full.** A source no table holds at any level is counted on its
   origin pool's overflow bucket, which has a coarse prefix's column. Keeping
   the coarse table full takes 150,000 distinct coarse prefixes inside one

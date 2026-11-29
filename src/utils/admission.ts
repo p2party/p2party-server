@@ -31,13 +31,24 @@ const integer = (
  * Each level's budget is shared by everyone inside it; that shared fate
  * stops at the level. A refused request charges no level, so one address
  * can spend at most its own column of its aggregate's and coarse prefix's
- * budgets, and one aggregate at most its own of its coarse prefix's. To use
- * up one coarse prefix's budget therefore takes, at least:
+ * budgets, and one aggregate at most its own of its coarse prefix's, on
+ * average. The windows are fixed per bucket, from each bucket's first use,
+ * and not aligned with their parents' (a parent's roll would otherwise reset
+ * every finer level at once), so in the worst single window of a parent one
+ * address can charge it twice its column: the end of one of its own windows
+ * and the start of the next. The creation columns are buckets holding a
+ * minute's worth, so in any 60 s a source can take twice its rate too. To
+ * use up one coarse prefix's budget therefore takes, at least, on average
+ * and in the worst single window:
  *
- *   attempts         50 addresses in 5 aggregates (3,000 / 60, / 600)
- *   open sockets      8 addresses in 3 aggregates (255 / 32, / 85)
- *   new identities   10 addresses in 5 aggregates (60 / 6, / 12)
- *   new memberships  10 addresses in 5 aggregates (300 / 30, / 60)
+ *   attempts         50 addresses in 5 aggregates, 25 in 3 (3,000 / 60, / 600)
+ *   open sockets      8 addresses in 3 aggregates, no window (255 / 32, / 85)
+ *   new identities   10 addresses in 5 aggregates, 5 in 3 (60 / 6, / 12)
+ *   new memberships  10 addresses in 5 aggregates, 5 in 3 (300 / 30, / 60)
+ *
+ * Every column is per origin pool. A client outside a browser can send
+ * either pool's Origin and hold two of each, which halves every number of
+ * sources here for it.
  *
  * and the sources it then refuses are that prefix's own; every other prefix
  * keeps its budget. The overflow bucket, which counts the sources of coarse
@@ -160,8 +171,9 @@ export const admissionLimits = Object.freeze({
    * about 300 bytes each: 30 MB per table at the default. A full source or
    * aggregate table whose least recently used idle entry was used within
    * the last minute takes no new key, and nothing is evicted; a source it
-   * cannot take is counted on its aggregate, an aggregate on the process
-   * limits, and still served (AdmissionController.reserve).
+   * cannot take is counted on its aggregate, an aggregate on its coarse
+   * prefix, a coarse prefix on its pool's overflow bucket, and still served
+   * (AdmissionController.reserve).
    */
   trackedAddresses: integer("MAX_TRACKED_ADDRESSES", 100000, 10000000),
   /**
@@ -752,6 +764,21 @@ class BucketTable {
     return bucket;
   }
 
+  /**
+   * Mark a bucket the caller already holds as used now, as `use` would: a
+   * creation was just charged to it, so it holds counts for the next minute
+   * and must not be the next one evicted. Nothing happens if the table no
+   * longer holds this very bucket.
+   */
+  touch(key: string, bucket: Bucket, now: number): void {
+    if (this.buckets.get(key) !== bucket) return;
+    bucket.used = now;
+    if (bucket.active === 0) {
+      this.idle.delete(key);
+      this.idle.set(key, bucket);
+    }
+  }
+
   open(key: string, bucket: Bucket): void {
     if (bucket.active++ === 0) this.idle.delete(key);
   }
@@ -969,7 +996,7 @@ export class AdmissionController {
    * lastRefusal).
    *
    * The source's own budgets are checked first: attempts a minute and sockets
-   * per address and per aggregate. Only then, when the socket table is full or
+   * per address, per aggregate and per coarse prefix. Only then, when the socket table is full or
    * the unauthenticated share is taken, is a socket evicted to make room
    * (socketTable.ts); the upgrade is refused for capacity only when none is
    * evictable.
@@ -1004,8 +1031,10 @@ export class AdmissionController {
     // 4. Only then create the missing entries and count the attempt at every
     //    level.
     //
-    // Entries are created only for admitted attempts, and an admitted attempt
-    // is counted at every coarser level, so in one window an aggregate gains
+    // Entries are created here only for admitted attempts (departureFrames
+    // also recreates the entries of an admitted socket whose own were
+    // evicted after it closed), and an admitted attempt is counted at every
+    // coarser level, so in one window an aggregate gains
     // at most its admitted attempts (600) in fresh address entries, and a
     // coarse prefix or the overflow bucket at most theirs (3000) in fresh
     // aggregate entries. An entry is kept from eviction for a minute after
@@ -1088,6 +1117,18 @@ export class AdmissionController {
     this.connections++;
     this.unauthenticated++;
     let released = false;
+    /** Set once the socket closed, even while it lingers on its seat. */
+    let socketClosed = false;
+    /**
+     * A creation was charged to the socket's levels: they hold counts for a
+     * minute, so they are marked used and are not the next ones evicted,
+     * even after the socket closes.
+     */
+    const markCharged = (now: number) => {
+      if (address) this.ips.touch(sources.key, address, now);
+      if (aggregate) this.aggregates.touch(sources.aggregate, aggregate, now);
+      if (coarseEntry) this.coarse.touch(sources.coarse, coarseEntry, now);
+    };
     /** The source's socket counts, held past release by a lingering eviction. */
     let sourceHeld = false;
     let sourceReleased = false;
@@ -1140,6 +1181,7 @@ export class AdmissionController {
       },
       closed: (holdsBytes) => {
         if (released) return;
+        socketClosed = true;
         if (!holdsBytes) {
           lease.release();
           return;
@@ -1166,8 +1208,11 @@ export class AdmissionController {
         this.unauthenticated--;
         this.table.authenticated(entry, identity);
       },
+      // A join that completes after the socket closed (lingering on its
+      // seat) does not put it back in the room index.
       joinedRoom: (roomId) => {
-        if (!released && current) this.table.joined(entry, roomId);
+        if (!released && current && !socketClosed)
+          this.table.joined(entry, roomId);
       },
       leftRoom: (roomId) => {
         if (!released) this.table.left(entry, roomId);
@@ -1201,10 +1246,12 @@ export class AdmissionController {
         // is replaced by a new one under the same key. A level the tables
         // cannot hold is replaced by the next coarser one, the overflow
         // bucket last, as in reserve.
+        // Each level on its own, as in reserve: a tracked address or
+        // aggregate is charged whether or not its coarse prefix is.
         const wide = this.coarse.use(sources.coarse, now);
         const top = wide ?? roll(this.overflow[pool], now);
-        const prefix = wide && this.aggregates.use(sources.aggregate, now);
-        const source = prefix && this.ips.use(sources.key, now);
+        const prefix = this.aggregates.use(sources.aggregate, now);
+        const source = this.ips.use(sources.key, now);
         if (
           (source &&
             source.departures + frames >
@@ -1280,6 +1327,7 @@ export class AdmissionController {
         });
         if (!takeAll(charges, now)) return false;
         identityCharge = charges;
+        markCharged(now);
         return true;
       },
       refundIdentity: () => {
@@ -1306,7 +1354,9 @@ export class AdmissionController {
           { address, aggregate, coarse },
           { identity, createdAt },
         );
-        return takeAll(charges, now);
+        if (!takeAll(charges, now)) return false;
+        markCharged(now);
+        return true;
       },
     };
     return lease;
