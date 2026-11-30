@@ -6,14 +6,14 @@ This testnet package connects an ethers `BrowserProvider` or a viem `custom` tra
 
 ## Install and connect
 
-Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.1.0-testnet.0.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.1.0-testnet.0.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
+Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
 
 ```sh
-shasum -a 256 -c p2party-ledger-client-0.1.0-testnet.0.tgz.sha256
-npm install ./p2party-ledger-client-0.1.0-testnet.0.tgz
+shasum -a 256 -c p2party-ledger-client-0.2.0-testnet.2.tgz.sha256
+npm install ./p2party-ledger-client-0.2.0-testnet.2.tgz
 ```
 
-The [source archive](https://p2party.com/downloads/testnet-1/ledger-client-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/ledger-client-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
+The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
 
 The public, valueless testnet manifest is [genesis.json](https://p2party.com/downloads/testnet-1/genesis.json) ([SHA-256](https://p2party.com/downloads/testnet-1/genesis.json.sha256)). Its RPC URL is `https://signaling.p2party.com/rpc`, native chain ID is `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760`, and numeric provider ID is `1345474644` (`0x50325054`). Wallets should pin this pair before signing. Request a valueless unit from the public testnet operator using the steps below.
 
@@ -58,54 +58,106 @@ Run the following once in a Node ESM file from your wallet project. It creates a
 ```js
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { receiveOwner } from "@p2party/ledger-client";
+import { receiveOwnerV2, testnet1Upgrade } from "@p2party/ledger-client";
 import { nodeSigner } from "@p2party/ledger-client/node";
 
 const dir = "./testnet-wallet";
 mkdirSync(dir, { mode: 0o700 });
 const { privateKey } = generateKeyPairSync("ml-dsa-65");
 const nonce = randomBytes(32);
-const descriptor = receiveOwner(nodeSigner(privateKey), nonce);
+const recipient = receiveOwnerV2(
+  testnet1Upgrade.chainId,
+  nodeSigner(privateKey),
+  nonce,
+);
 writeFileSync(
   `${dir}/key.pk8`,
   privateKey.export({ type: "pkcs8", format: "der" }),
   { mode: 0o600, flag: "wx" },
 );
 writeFileSync(`${dir}/nonce`, nonce, { mode: 0o600, flag: "wx" });
-console.log(JSON.stringify(descriptor));
+console.log(
+  JSON.stringify({
+    type: "p2party.payment-request",
+    version: 2,
+    chainId: testnet1Upgrade.chainId,
+    genesis:
+      "0x38d42d50a5a6d5ceb43fd6f63235e542716b1df5ccff59161c5fd7810aed17c6",
+    weight: "0x1",
+    recipient,
+  }),
+);
 ```
 
-Open a [public testnet unit request](https://github.com/p2party/p2party-js/issues/new?title=Testnet%20unit%20request) with only the suite number and full receive commitment. The operator returns the native output unit ID. Look it up with `demos_getUnit` and compare the suite, commitment and weight before spending. The [public guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) describes the wider testnet workflow.
+Give the payer the public JSON request. Its `genesis` field is the SHA-256 of the published genesis file. The RPC's `genesisHash` is the distinct fingerprint of its canonical contents. For an operator grant, attach only the public request to a testnet unit request. Keep the key and nonce on your device. [Request a test unit](https://github.com/p2party/p2party-js/issues/new?title=Testnet%20unit%20request) · [Open the browser wallet](https://p2party.com/wallet/)
 
-## Sign a transfer locally
+## Upgrade or spend a unit
 
-The wallet supplies the private key and the original 32-byte receive nonce corresponding to its unspent input. Suite 1 uses ML-DSA-65 and suite 2 uses SLH-DSA-SHA2-192s. A recipient creates a fresh cryptographically random nonce, calls `receiveOwner(signer, nonce)` and gives the sender only the resulting `{suite, commitment}`. It must retain the key and nonce to spend the received unit later. The native validator carries the whole original weight into the sole output and enforces commitment freshness atomically.
+The owner uses the private key and original 32-byte receive nonce. Read the public rules and compare all four fields with the pins in the package. Read the selected input and next height from the same network. The following examples use the ethers and viem clients above.
 
 ```ts
-import { receiveOwner, signTransfer, type Unit } from "@p2party/ledger-client";
+import {
+  ledgerTransferIds,
+  signOwnershipClaim,
+  signPaymentV2,
+  testnet1Upgrade,
+  type Unit,
+} from "@p2party/ledger-client";
 import { nodeSigner } from "@p2party/ledger-client/node";
 
-const local = nodeSigner(myPrivateKey); // Caller-owned Node KeyObject.
+const policy = await ethers.send("demos_getProtocol", []);
+if (!Object.entries(testnet1Upgrade).every(([k, v]) => policy?.[k] === v))
+  throw new Error("Unexpected Testnet 1 upgrade rules");
 const input: Unit | null = await ethers.send("demos_getUnit", [myUnitId]);
-if (!input) throw new Error("Unknown unit");
-const wire = await signTransfer(
-  {
-    chainId,
-    input,
-    recipient: recipientDescriptor,
-    expiryHeight: lastAcceptableHeight,
-  },
-  local,
+if (!input || input.spentHeight !== null)
+  throw new Error("Choose an unspent unit");
+const signer = nodeSigner(myPrivateKey);
+const height = BigInt((await ethers.send("demos_getHead", [])).height) + 1n;
+```
+
+For an input created below height 4, prepare an ownership proof. The network derives the destination from the same key and receive nonce. A claim has zero fee, keeps the unit in the same wallet and creates a new output ID.
+
+```ts
+const wire = await signOwnershipClaim(
+  testnet1Upgrade,
+  input,
+  height,
+  signer,
   originalReceiveNonce,
 );
+```
+
+To pay a recipient, use a format-2 input and a fresh public payment request. Review its network, one-unit amount and recipient commitment. Read the current head when preparing each payment. This example allows 128 further accepted records before expiry. The permitted window is the accepting height through 86,400 subsequent heights.
+
+```ts
+const wire = await signPaymentV2(
+  testnet1Upgrade,
+  input,
+  recipientDescriptor,
+  height,
+  height + 128n,
+  signer,
+  originalReceiveNonce,
+);
+```
+
+After approval, submit the chosen signed record and compare its receipt with the identifiers computed locally. A browser or hardware signer must apply the supplied signature context as well as the digest. The Node adapter forwards both to OpenSSL.
+
+```ts
+const ids = ledgerTransferIds(wire, testnet1Upgrade.chainId);
 const moveId = await ethers.send("demos_sendRawTransfer", [wire]);
 const receipt = await viem.request({
   method: "demos_getTransfer",
   params: [moveId],
 });
+if (
+  moveId !== ids.id ||
+  !receipt ||
+  receipt.inputId !== ids.inputId ||
+  receipt.outputId !== ids.outputId
+)
+  throw new Error("Unexpected transfer receipt");
 ```
-
-Viem can also submit `await viem.request({method: 'demos_sendRawTransfer', params: [wire]})`. Ethers can retrieve `await ethers.send('demos_getTransfer', [moveId])`. For browser or hardware wallets, `signTransfer` accepts a `LocalSigner` with its suite, raw public key, and a local `sign(digest)` callback. The callback must apply the suite's pure signature to the supplied domain-separated 64-byte digest with the empty context. `expiryHeight` is inclusive, and `0n` selects no expiry. Choose it before signing.
 
 Only an accepted post-quantum signature spends a native unit. The Ethereum `Wallet`, `signer.sendTransaction`, `broadcastTransaction`, gas, contracts and conventional 32-byte EVM receipts have no mapping in this transport. A local wallet can query units and construct post-quantum transactions using either client's normal JSON-RPC extension mechanism.
 
@@ -116,11 +168,12 @@ Only an accepted post-quantum signature spends a native unit. The Ethereum `Wall
 | `eth_chainId`, `eth_blockNumber`                 | Configured numeric network ID and latest committed native log height.                          |
 | `eth_getBalance`                                 | Native unit weight for a public read handle at `latest`, `earliest` or a committed hex height. |
 | `demos_chainId`, `demos_getHead`                 | Native signed chain ID, or ID and committed height.                                            |
+| `demos_getProtocol`                              | Pinned chain ID, canonical genesis fingerprint, activation height and rules digest.            |
 | `demos_getUnit`, `demos_listUnspent`             | A unit by its full ID, or live units for a full descriptor.                                    |
 | `demos_sendRawTransfer`                          | Submit exact signed native bytes and return the 64-byte native move ID after commit.           |
 | `demos_getTransfer`, `demos_getTransferByHeight` | Native receipt `{id, height, inputId, outputId, wire}`, or `null` for an unknown transfer.     |
 
-The transport recomputes move and output IDs from the signed bytes. The height comes from the selected validator's committed log. The receipt carries no consensus or finality proof. To recover from a timed-out submission, keep the original signed bytes. `transferIds(wire, chainId).id` gives the full lookup ID before submission. Query that ID or submit the exact same bytes again, including after reconnecting. Signing again can produce different bytes and a competing spend of the same input.
+The transport recomputes move and output IDs from the signed bytes. The height comes from the selected validator's committed log. The receipt carries no consensus or finality proof. To recover from a timed-out submission, keep the original signed bytes. `ledgerTransferIds(wire, chainId).id` gives the full lookup ID before submission. Query that ID or submit the exact same bytes again, including after reconnecting. Signing again can produce different bytes and a competing spend of the same input.
 
 ## Verify
 
@@ -136,11 +189,11 @@ The current validator provides a committed local transfer log and one-unit trans
 
 The **P2PARTY** ticker denotes whole native units (zero decimal places). The wallet exports `nativeCurrency` for chain configuration. The [coin icon](https://p2party.com/logo-cat.svg) is also the web client favicon. Testnet units have no monetary value.
 
-| Suite ID | Signing key        | Signed transfer size | Network availability             |
-| -------- | ------------------ | -------------------: | -------------------------------- |
-| 1        | ML-DSA-65          |          5,505 bytes | Public Testnet 1                 |
-| 2        | SLH-DSA-SHA2-192s  |         16,516 bytes | Public Testnet 1                 |
-| 3        | ML-DSA-87          |          7,463 bytes | Explicitly enabled local genesis |
-| 4        | SLH-DSA-SHAKE-256s |         30,100 bytes | Explicitly enabled local genesis |
+| Suite ID | Signing key        | Legacy / v2 payment size | Network availability             |
+| -------- | ------------------ | -----------------------: | -------------------------------- |
+| 1        | ML-DSA-65          |      5,505 / 5,520 bytes | Public Testnet 1                 |
+| 2        | SLH-DSA-SHA2-192s  |    16,516 / 16,531 bytes | Public Testnet 1                 |
+| 3        | ML-DSA-87          |      7,463 / 7,478 bytes | Explicitly enabled local genesis |
+| 4        | SLH-DSA-SHAKE-256s |    30,100 / 30,115 bytes | Explicitly enabled local genesis |
 
 Select the algorithm when generating a key, then pass that key to `nodeSigner`. A transfer that changes suites uses a fresh recipient commitment. The current owner must still sign using the suite that owns the input.

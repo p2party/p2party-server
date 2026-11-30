@@ -11,6 +11,8 @@ speak signaling protocol 5.
 
 The signaling host and public validator deployed 0.4.0 on 30 November. The public RPC returned the original chain ID, genesis and byte-identical signed receipts at heights 1–3. The head was 3 and the validator advertised the published height-4 rules digest. A holder can now create the first format-2 receipt by signing an ownership upgrade. [Testnet explorer](https://p2party.com/explorer/testnet/) · [Upgrade and wallet instructions](https://p2party.com/protocol/#testnet-1-upgrade-at-height-4)
 
+The operator grant command now takes the wallet’s version-2 public payment request. It upgrades the chosen genesis unit to the operator’s own commitment, then pays the recipient. If either reply is lost, the command finds the original receipt. A local test verified both signatures and a retry after the recipient had spent the unit. The 0.2.0-testnet.2 client download updates the installation and signing examples. [Operator grants](deploy/testnet/README.md#operator-grants) · [Client examples](clients/evm/README.md)
+
 A code-only rollout can verify the existing PostgreSQL TLS chain and the application’s migration history from each signaling host. Database provisioning remains available for certificate renewal or pending Prisma migrations. [Deployment options](deploy/README.md#database-trust)
 
 Testnet 1 activates owner-signed upgrades and native payments at height 4. The original genesis, all three earlier receipts and 128 whole units carry forward. Both the writer and replaying replicas enforce the same boundary. A persisted PostgreSQL rule also prevents a previous writer from extending the legacy chain after activation. [Network rules and RPC](src/ledger/v2/TESTNET1.md)

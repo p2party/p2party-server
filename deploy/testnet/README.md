@@ -11,18 +11,20 @@ This is a public development network for experimenting with native post-quantum 
 | Genesis SHA-256          | `38d42d50a5a6d5ceb43fd6f63235e542716b1df5ccff59161c5fd7810aed17c6`   |
 | Signing suites           | 1 = ML-DSA-65, 2 = SLH-DSA-SHA2-192s                                 |
 
-Every receive commitment is single-use. Generate a fresh wallet key and nonce locally. To request one test unit, open a public issue titled **Testnet unit request** on the public p2party-js issue tracker with the suite number and full 64-byte receive commitment. Keep the private key and nonce in your wallet. An operator can grant one of the remaining unspent genesis units and return its output ID. Use that ID to verify the result and spend it. [Public testnet guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Request a test unit](https://github.com/p2party/p2party-js/issues/new) · [Public genesis](https://p2party.com/downloads/testnet-1/genesis.json) · [Genesis checksum](https://p2party.com/downloads/testnet-1/genesis.json.sha256)
+Every receive commitment is single-use. Generate a fresh wallet key and nonce locally. To request one test unit, open a public issue titled **Testnet unit request** on the public p2party-js issue tracker with the version-2 **public payment request** exported by the wallet. Keep the private key and nonce in your wallet. The operator first upgrades the selected genesis unit to its own format-2 commitment, then pays the public request and returns the final output ID. Use that ID to verify the result and spend it. [Public testnet guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Request a test unit](https://github.com/p2party/p2party-js/issues/new) · [Public genesis](https://p2party.com/downloads/testnet-1/genesis.json) · [Genesis checksum](https://p2party.com/downloads/testnet-1/genesis.json.sha256)
 
-Download the npm package or its source archive from the P2Party website. Each file has a companion SHA-256 checksum. [Wallet package](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.1.0-testnet.0.tgz) · [Package checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.1.0-testnet.0.tgz.sha256) · [Client source](https://p2party.com/downloads/testnet-1/ledger-client-source.tar.gz) · [Source checksum](https://p2party.com/downloads/testnet-1/ledger-client-source.tar.gz.sha256)
+Download the npm package or its source archive from the P2Party website. Each file has a companion SHA-256 checksum. [Wallet package](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2.tgz) · [Package checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2.tgz.sha256) · [Client source](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2-source.tar.gz) · [Source checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2-source.tar.gz.sha256)
 
 ## Operator grants
 
-Build the wallet library from its lockfile in `clients/evm` using `npm ci && npm run build`. On the operator's controller select one unspent input from the public genesis. Pipe the decrypted custody file to the grant command. Only the resulting public receipt belongs in the issue. Submitting the same grant again returns its existing receipt, even if the recipient has since spent the unit.
+Build the wallet library from its lockfile in `clients/evm` using `npm ci && npm run build`. On the operator's controller select one unspent input from the public genesis. Pipe the decrypted custody file to the grant command. Save the recipient’s format-2 public request as a JSON file. The command checks the live chain and upgrade rules before signing. An interruption between the ownership upgrade and the payment can be recovered by running the same command for the same input and request. It returns the confirmed receipt, including after a later spend. The old suite-and-commitment command can retrieve a historical grant. Put only the public receipt in the issue.
 
 ```sh
 ansible-vault view --vault-password-file "$VAULT_PASSWORD_HELPER" "$TESTNET_CUSTODY_VAULT" |
-  node deploy/testnet/grant-unit.mjs "$GENESIS_UNIT_ID" "$RECEIVE_SUITE" "$RECEIVE_COMMITMENT"
+  node deploy/testnet/grant-unit.mjs "$GENESIS_UNIT_ID" "$PUBLIC_REQUEST_FILE"
 ```
+
+To exercise the grant without opening a vault or contacting the public validator, run `npm --prefix clients/evm run build` and `node --test deploy/testnet/grant-unit.test.mjs` from the repository root. The fixtures check both signatures, recovery after lost replies and a retry after the recipient spends the unit.
 
 ## Roadmap
 
