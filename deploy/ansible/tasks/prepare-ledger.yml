@@ -84,6 +84,37 @@
         mode: "0444",
       }
 
+- name: Stage the published signature retirement schedule
+  when: ledger_suite_policy_src is defined or ledger_suite_policy_sha256 is defined
+  block:
+    - name: Check the source and hash of the signature schedule
+      ansible.builtin.assert:
+        that:
+          - ledger_suite_policy_src | default('') is match('^/')
+          - ledger_suite_policy_sha256 | default('') is match('^[0-9a-f]{64}$')
+    - name: Read the schedule checksum before installing it
+      ansible.builtin.stat:
+        path: "{{ ledger_suite_policy_src }}"
+        follow: false
+        checksum_algorithm: sha256
+      register: ledger_suite_policy_local
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+    - name: Require the published schedule bytes
+      ansible.builtin.assert:
+        that:
+          - ledger_suite_policy_local.stat.isreg | default(false)
+          - ledger_suite_policy_local.stat.checksum | default('') == ledger_suite_policy_sha256
+    - name: Install the content-addressed signature schedule
+      ansible.builtin.copy:
+        src: "{{ ledger_suite_policy_src }}"
+        dest: "/opt/p2party-ledger/genesis/suites-{{ ledger_suite_policy_sha256 }}.json"
+        owner: root
+        group: root
+        mode: "0444"
+
 - name: Verify the installed native ledger artifact bytes and ownership
   ansible.builtin.stat:
     path: "{{ item.path }}"

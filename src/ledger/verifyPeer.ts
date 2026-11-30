@@ -94,6 +94,29 @@ export async function verifyPeer(
     identity !== "0x" + store.config.genesisHash
   )
     throw new Error("Peer chain or genesis does not match local configuration");
+  if (store.config.suiteRetirements?.length) {
+    const policy = object(await ask("demos_getSuitePolicy"));
+    const expected = store.config.suiteRetirements;
+    const remote = policy.retirements;
+    if (
+      policy.chainId !== head.chainId ||
+      policy.genesisHash !== identity ||
+      !Array.isArray(remote) ||
+      remote.length !== expected.length ||
+      !expected.every((rule) =>
+        remote.some(
+          (r: Record<string, unknown>) =>
+            r &&
+            r.suite === rule.suite &&
+            r.stopReceivingAt === rule.stopReceivingAt &&
+            r.stopSpendingAt === rule.stopSpendingAt,
+        ),
+      )
+    )
+      throw new Error(
+        "Peer suite retirements differ from the locally pinned policy",
+      );
+  }
   const peerHeight = quantity(head.height);
   const previous = quantity((await store.head()).height);
   if (peerHeight < previous)

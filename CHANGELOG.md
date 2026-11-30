@@ -4,7 +4,7 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.7.1
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.0
 speak signaling protocol 5.
 
 ## Unreleased
@@ -13,6 +13,11 @@ speak signaling protocol 5.
 
 - The local stake committee retains its latest completed libdemos sparse tree and verifies current wallet proofs directly against the full checkpoint root. Four validators reached 185.23 wallet-verified payments/s in 256-payment bursts, with 1.007 s p95 receipts. Retrieving and verifying one unit in a 1,024-recipient payout took a median 6.36 ms, down from 891.80 ms. Historical checkpoints still use their immutable claims. [Paired studies and native source](tools/ordering/component-timings.md)
 - The opt-in benchmark measures admission, signatures, SQLite commits, availability, DAG ordering, state execution, RPC delivery and wallet verification in separate processes. It also reports setup separately and records per-stage counts and tails. [Profiling commands](tools/ordering/component-timings.md#run-the-measurements)
+
+## [0.8.0] — 2026-11-30
+
+- Hazel publishes its effective signing suites at `demos_getSuitePolicy`. A genesis-bound, checksum-pinned schedule can retire receiving before spending. PostgreSQL enforces cutoffs for every input and output across writers. Earlier receipts keep their historical interpretation. Both current suites remain available. [Operator policy](src/ledger/README.md#signature-suite-retirement)
+- The native ethers and viem adapter exports the suite registry and reads the policy. [Client](clients/evm/README.md)
 
 ## [0.7.1] — 2026-11-30
 

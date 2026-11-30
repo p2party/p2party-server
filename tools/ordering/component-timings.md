@@ -76,6 +76,14 @@ The 140-fold improvement is in retrieving the individual output. All 1,024 credi
 - Reusing only prior transaction decisions while rebuilding the native tree saved little. The isolated 16-payment extension still took 537.63 ms versus 596.79 ms cold. Reusing the actual native tree cut the same extension to 27.53 ms before the lower-level leaf change.
 - The alternative that reused the epoch funding snapshot and serialized overlapping extensions reached 186.81 payments/s at 256, with 1.277 s p95 versus 1.007 s for the selected build. The selected build favors the shorter receipt tail. At 64 the alternative reached 102.24/s with 0.683 s p95, versus 98.88/s with 0.616 s p95. [All variants and per-payment timings](commitment-trials.jsonl)
 
+## Revalidating peer certificate inventories
+
+Each validator polls its peers for certificates it might have missed. We tested caching the encoded inventory at the sender and making a conditional HTTP GET with an ETag. A peer could reuse the last response after a 304 and still retry any certificates missing locally.
+
+Four loopback validators on one M2 Max each used the retained native state tree and the occupied-leaf cache. Each run submitted 256 separately signed payments and independently verified every receipt. Six alternating pairs used the same 70 ms round interval. Median throughput was **185.84 payments/s** with ordinary polling and **179.84 payments/s** with conditional GET. Median per-burst p95 receipt time was **0.915 s** and **0.949 s**, respectively. The ranges overlap. Production source retains ordinary polling. These runs leave the effect on a bandwidth-limited wide-area network open. [Raw per-payment records](experiments/inventory-revalidation.jsonl) · [Exact candidate patch](experiments/inventory-revalidation.patch) · [R. Fielding, M. Nottingham and J. Reschke, HTTP Semantics, RFC 9110 §13.1.2 (2022)](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)
+
+To reproduce, build the peer and benchmark below in a clean checkout, then apply the candidate patch in a second checkout and rebuild its peer. Alternate the two bundles with the same native binaries and workload, using `256 1 1 4` for one burst per invocation.
+
 ## Run the measurements
 
 Build the native binaries using the pinned source and CMake instructions in the native replay and throughput guides. For a paired leaf comparison, use two otherwise identical native directories with libdemos at `03615e6aeb54b3233e011504db636cee9fb689cc` and `2e2dcfc9ec19197d3994b11f7f73fa4f0af074dc`. Build this checkout’s binding against each library. Keep the reference CLI available for independent root and witness checks. The benchmark creates its own keys and journals on loopback. Profiling is opt-in and adds no service endpoint. [Native build](native-replay.md#run-locally) · [Binding and compiler instructions](native-throughput.md#reproduce)

@@ -2,6 +2,16 @@ import { nativeKeccak } from "../../clients/evm/native/wallet.mjs";
 import { validateUpgrade } from "./v2/upgrade";
 import { validatePayout } from "./payout";
 import {
+  signatureSuites,
+  suiteMasksAtHeight,
+  type Suite,
+  type SuiteRetirement,
+} from "../../clients/evm/src/suites";
+import {
+  pinSuiteRetirements,
+  preflightSuiteRetirements,
+} from "./suiteRetirements";
+import {
   MAX_PAYOUT_WIRE_BYTES,
   PAYOUT_BYTE_BUDGET,
 } from "../../clients/evm/src/payout";
@@ -113,9 +123,14 @@ export class LedgerStore {
           "Ledger role must be able to access and migrate the existing ledger tables",
         );
       const { rows } = await c.query(
-        "SELECT chain_id,genesis_hash FROM p2party_ledger.chain WHERE singleton",
+        "SELECT chain_id,genesis_hash,height FROM p2party_ledger.chain WHERE singleton",
       );
       this.checkIdentity(rows[0]);
+      await preflightSuiteRetirements(
+        c,
+        this.config.suiteRetirements ?? [],
+        BigInt(rows[0].height),
+      );
     });
   }
   async initialize(role: "writer" | "replica" = "writer") {
@@ -217,6 +232,7 @@ export class LedgerStore {
           [BigInt(payoutHeight).toString()],
         );
       }
+      await pinSuiteRetirements(c, cfg.suiteRetirements ?? []);
       const existing = await c.query<{
         chain_id: Buffer;
         genesis_hash: Buffer;
@@ -321,6 +337,47 @@ export class LedgerStore {
     );
     return rows[0] ? unitView(rows[0]) : null;
   }
+  async suitePolicy() {
+    const { rows } = await this.pool.query<{
+      height: string;
+      suite: Suite | null;
+      receive_from: string | null;
+      spend_from: string | null;
+    }>(`SELECT c.height,r.suite,r.receive_from,r.spend_from FROM p2party_ledger.chain c
+        LEFT JOIN p2party_ledger.suite_retirements r ON true WHERE c.singleton ORDER BY r.suite`);
+    const height = BigInt(rows[0]!.height) + 1n;
+    const retirements: SuiteRetirement[] = rows.flatMap((r) =>
+      r.suite === null
+        ? []
+        : [
+            {
+              suite: r.suite,
+              stopReceivingAt: hexQuantity(r.receive_from!),
+              ...(r.spend_from !== null && {
+                stopSpendingAt: hexQuantity(r.spend_from),
+              }),
+            },
+          ],
+    );
+    const masks = suiteMasksAtHeight(
+      this.config.spendMask,
+      this.config.receiveMask,
+      retirements,
+      height,
+    );
+    const enabled = (mask: number) =>
+      signatureSuites
+        .filter(({ id }) => mask & (1 << (id - 1)))
+        .map(({ id }) => id);
+    return {
+      chainId: this.config.chainId,
+      genesisHash: "0x" + this.config.genesisHash,
+      forHeight: hexQuantity(height),
+      spendSuites: enabled(masks.spendMask),
+      receiveSuites: enabled(masks.receiveMask),
+      retirements,
+    };
+  }
   async unspent(
     suite: number,
     commitment: Buffer,
@@ -405,10 +462,22 @@ export class LedgerStore {
       )
         throw rejected();
       let move;
+      const retirements = this.config.suiteRetirements;
+      const rules = retirements?.length
+        ? {
+            ...this.config,
+            ...suiteMasksAtHeight(
+              this.config.spendMask,
+              this.config.receiveMask,
+              retirements,
+              height,
+            ),
+          }
+        : this.config;
       if (payout) {
         if (!policy?.payoutHeight || !this.worker) throw rejected();
         move = await validatePayout(
-          this.config,
+          rules,
           { ...policy, payoutHeight: policy.payoutHeight },
           this.worker,
           height,
@@ -419,14 +488,14 @@ export class LedgerStore {
         const single =
           upgraded && policy && this.worker
             ? await validateUpgrade(
-                this.config,
+                rules,
                 policy,
                 this.worker,
                 height,
                 input,
                 wire,
               )
-            : await validateTransfer(this.config, height, input, wire, signal);
+            : await validateTransfer(rules, height, input, wire, signal);
         move = {
           id: single.id,
           outputs: [{ ...single, weight: input.weight }],
@@ -483,6 +552,7 @@ export class LedgerStore {
         if (committed) return hex(id);
       } catch (e) {
         if (e && typeof e === "object" && "code" in e) {
+          if (e.code === "P2501") throw rejected();
           if (e.code === "23505") throw rejected();
           if (
             e.code === "55P03" ||

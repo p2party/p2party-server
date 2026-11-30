@@ -106,3 +106,13 @@ To check that one certified tree extends another, verify each certificate agains
 ### Exercising the four-suite configuration
 
 Point `P2PARTY_TEST_LEDGER_VERIFIER`, `P2PARTY_TEST_LEDGER_FIXTURE` and `P2PARTY_TEST_LEDGER_LOG` at the three executables built from the native suite-extension revision `fc67c0c` on the `p2party/libdemos` branch `feat/ledger-sparse-state`. Use a disposable PostgreSQL server on loopback for `P2PARTY_TEST_POSTGRES_URL`. Set `P2PARTY_TEST_EXTENDED_LEDGER=1` and run `bun run check` and `npm run test:validator --prefix clients/evm`. The original two-suite genesis and its receipts remain valid. New local networks may opt into 3 and 4 in their genesis. Existing public Testnet 1 stays on its original two-suite policy.
+
+## Signature suite retirement
+
+The genesis pins the initial spending and receiving masks. A new, read-only JSON-RPC call, `demos_getSuitePolicy` with empty parameters, returns the chain ID, canonical genesis hash, next ledger height, enabled `receiveSuites` and `spendSuites` and the scheduled retirements. Hazel initially permits ML-DSA-65 and SLH-DSA-SHA2-192s in both roles.
+
+To announce a retirement, distribute the same reviewed JSON bytes to every writer and replica. The document has `version: 1`, the exact `chainId` and `genesisHash` from `demos_getProtocol` and a `retirements` array. Each entry contains the numeric suite and `stopReceivingAt` as a positive canonical hex height. Optional `stopSpendingAt` must be at or beyond that height. The configured file and SHA-256 must match. Ansible accepts `ledger_suite_policy_src` and `ledger_suite_policy_sha256`, or a node can set `LEDGER_SUITE_POLICY_FILE` and `LEDGER_SUITE_POLICY_SHA256` directly. No file on an unconfigured database means no retirements.
+
+Preflight checks the schedule before replacement. A transaction pins it against the current head. Published cutoffs cannot move or disappear. A future spending cutoff may be added to a receiving-only rule. The native verifier checks the height-specific masks. A PostgreSQL guard on scheduled networks also blocks stale writers and covers every payout output. Previously accepted identical wire bytes still resolve to their original receipt. The live chain remains single-operator. A future multi-operator chain needs a certified decision about policy changes.
+
+Holders can migrate from an affected suite up to the spending cutoff while the signature remains trustworthy. After practical forgery, that signature alone cannot resolve ownership. [R. Housley, RFC 7696 (2015)](https://www.rfc-editor.org/rfc/rfc7696) · [E. Barker et al., NIST CSWP 39, updated June 2026](https://csrc.nist.gov/pubs/cswp/39/upd1/considerations-for-achieving-crypto-agility/final)

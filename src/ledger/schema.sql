@@ -82,3 +82,9 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER enforce_payout_height BEFORE INSERT ON p2party_ledger.transfers
   FOR EACH ROW EXECUTE FUNCTION p2party_ledger.check_payout_height();
+
+CREATE TABLE IF NOT EXISTS p2party_ledger.suite_retirements (
+  suite smallint PRIMARY KEY CHECK (suite IN (1,2,3,4)),
+  receive_from bigint NOT NULL CHECK (receive_from > 0),
+  spend_from bigint CHECK (spend_from >= receive_from)
+);

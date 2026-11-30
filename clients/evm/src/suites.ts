@@ -8,6 +8,31 @@ export const signatureSuites = [
 
 export type Suite = (typeof signatureSuites)[number]["id"];
 
+/** The first ledger height at which new outputs or signatures are refused. */
+export interface SuiteRetirement {
+  suite: Suite;
+  stopReceivingAt: `0x${string}`;
+  stopSpendingAt?: `0x${string}`;
+}
+
+export function suiteMasksAtHeight(
+  spendMask: number,
+  receiveMask: number,
+  retirements: readonly SuiteRetirement[],
+  height: bigint,
+) {
+  for (const rule of retirements) {
+    const bit = 1 << (rule.suite - 1);
+    if (height >= BigInt(rule.stopReceivingAt)) receiveMask &= ~bit;
+    if (
+      rule.stopSpendingAt !== undefined &&
+      height >= BigInt(rule.stopSpendingAt)
+    )
+      spendMask &= ~bit;
+  }
+  return { spendMask, receiveMask };
+}
+
 export function isSuite(id: unknown): id is Suite {
   return signatureSuites.some((suite) => suite.id === id);
 }

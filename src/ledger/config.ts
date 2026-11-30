@@ -1,4 +1,8 @@
-import { isSuite, signatureSuites } from "../../clients/evm/src/suites.ts";
+import {
+  isSuite,
+  signatureSuites,
+  type SuiteRetirement,
+} from "../../clients/evm/src/suites.ts";
 import { PAYOUT_BYTE_BUDGET } from "../../clients/evm/src/payout";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -40,7 +44,7 @@ export function quantity(value: unknown, maximum = (1n << 63n) - 1n): bigint {
 }
 export const hex = (buffer: Buffer) => "0x" + buffer.toString("hex");
 export const hexQuantity = (n: string | number | bigint) =>
-  "0x" + BigInt(n).toString(16);
+  `0x${BigInt(n).toString(16)}` as const;
 export type GenesisUnit = {
   id: string;
   weight: string;
@@ -52,6 +56,7 @@ export type LedgerConfig = {
   rpcChainId: number;
   spendMask: number;
   receiveMask: number;
+  suiteRetirements?: readonly SuiteRetirement[];
   units: GenesisUnit[];
   payoutWireBytes?: number;
   genesisHash: string;
@@ -122,13 +127,13 @@ function suiteMask(suites: unknown): number {
     throw new Error("Invalid ledger suite policy");
   return suites.reduce((mask, suite) => mask | (1 << (suite - 1)), 0);
 }
-function readGenesis(path: string) {
+function readLedgerFile(path: string, digest?: string) {
   const fd = openSync(path, "r");
   try {
     const limit = 1024 * 1024;
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > limit)
-      throw new Error("Invalid ledger genesis file");
+      throw new Error("Invalid ledger configuration file");
     const buffer = Buffer.alloc(stat.size + 1);
     let used = 0;
     while (used < buffer.length) {
@@ -137,11 +142,64 @@ function readGenesis(path: string) {
       used += read;
     }
     if (used !== stat.size)
-      throw new Error("Ledger genesis changed while reading");
-    return JSON.parse(buffer.subarray(0, used).toString("utf8"));
+      throw new Error("Ledger configuration changed while reading");
+    const raw = buffer.subarray(0, used);
+    if (digest && createHash("sha256").update(raw).digest("hex") !== digest)
+      throw new Error("Ledger suite policy file differs from its SHA-256 pin");
+    return JSON.parse(raw.toString("utf8"));
   } finally {
     closeSync(fd);
   }
+}
+
+function readSuiteRetirements(
+  env: NodeJS.ProcessEnv,
+  chainId: string,
+  genesisHash: string,
+  mask: number,
+): SuiteRetirement[] {
+  const path = env.LEDGER_SUITE_POLICY_FILE,
+    digest = env.LEDGER_SUITE_POLICY_SHA256;
+  if (path === undefined && digest === undefined) return [];
+  if (!path || !isAbsolute(path) || !digest || !/^[a-f0-9]{64}$/.test(digest))
+    throw new Error("Supply an absolute suite policy path and its SHA-256 pin");
+  const doc = readLedgerFile(path, digest);
+  if (
+    doc?.version !== 1 ||
+    doc.chainId !== chainId ||
+    doc.genesisHash !== "0x" + genesisHash ||
+    Object.keys(doc).length !== 4 ||
+    !Array.isArray(doc.retirements) ||
+    doc.retirements.length > signatureSuites.length
+  )
+    throw new Error("Invalid or foreign ledger suite policy");
+  const seen = new Set<number>();
+  return doc.retirements
+    .map((rule: SuiteRetirement) => {
+      if (
+        !rule ||
+        !isSuite(rule.suite) ||
+        !(mask & (1 << (rule.suite - 1))) ||
+        seen.has(rule.suite) ||
+        Object.keys(rule).some(
+          (key) =>
+            !["suite", "stopReceivingAt", "stopSpendingAt"].includes(key),
+        )
+      )
+        throw new Error("Invalid or duplicate ledger suite retirement");
+      const receive = quantity(rule.stopReceivingAt);
+      if (
+        receive === 0n ||
+        (rule.stopSpendingAt !== undefined &&
+          quantity(rule.stopSpendingAt) < receive)
+      )
+        throw new Error(
+          "Spending must retire at or after a positive receiving cutoff",
+        );
+      seen.add(rule.suite);
+      return rule;
+    })
+    .sort((a: SuiteRetirement, b: SuiteRetirement) => a.suite - b.suite);
 }
 export function ledgerCorsOrigins(value: string | undefined): string[] {
   if (!value) return [];
@@ -180,7 +238,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       "Enabling the ledger requires absolute LEDGER_GENESIS_FILE and LEDGER_VERIFIER paths",
     );
   bytes(chainId, 32);
-  const g = readGenesis(file);
+  const g = readLedgerFile(file);
   const keys = (v: object, allowed: string[]) =>
     Object.keys(v).every((k) => allowed.includes(k));
   if (
@@ -250,6 +308,12 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
     }),
   };
   const genesisHash = genesisFingerprint(config);
+  const suiteRetirements = readSuiteRetirements(
+    env,
+    config.chainId,
+    genesisHash,
+    spendMask | receiveMask,
+  );
   let upgrade: LedgerConfig["upgrade"];
   const payoutPin = env.LEDGER_PAYOUT_GENESIS_SHA256;
   if (
@@ -304,6 +368,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
   return {
     ...config,
     genesisHash,
+    suiteRetirements,
     verifier,
     ...(upgrade && { upgrade }),
     corsOrigins: ledgerCorsOrigins(env.LEDGER_CORS_ORIGINS),

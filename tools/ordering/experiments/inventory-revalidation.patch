@@ -1,0 +1,117 @@
+diff --git a/tools/ordering/peer.mjs b/tools/ordering/peer.mjs
+index 450d14b..e7dba0b 100644
+--- a/tools/ordering/peer.mjs
++++ b/tools/ordering/peer.mjs
+@@ -1,7 +1,7 @@
+ import { timed, timedAsync, startProfile, finishProfile } from "./profile.ts";
+ // Bounded loopback experiment. Each process has its own signing journal and
+ // learns certified data from other peers before executing it against genesis.
+-import { createPrivateKey } from "node:crypto";
++import { createHash, createPrivateKey } from "node:crypto";
+ import { readFileSync } from "node:fs";
+ import { createServer } from "node:http";
+ import { join, resolve } from "node:path";
+@@ -163,20 +163,44 @@ async function json(stream, limit = maxBytes) {
+     JSON.parse(Buffer.concat(chunks).toString("utf8")),
+   );
+ }
+-async function request(i, route, data, signal = shutdown.signal) {
++async function request(
++  i,
++  route,
++  data,
++  signal = shutdown.signal,
++  inventoryCache,
++) {
+   const res = await fetch(origin(i) + route, {
+     method: data ? "POST" : "GET",
++    headers: inventoryCache?.tag
++      ? { "If-None-Match": inventoryCache.tag }
++      : undefined,
+     body: data
+       ? timed("http.encodePeerRequest", () => JSON.stringify(data))
+       : undefined,
+     redirect: "error",
+     signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+   });
++  if (
++    res.status === 304 &&
++    inventoryCache?.tag &&
++    res.headers.get("etag") === inventoryCache.tag
++  )
++    return inventoryCache.rows;
+   if (!res.ok) {
+     await res.body?.cancel();
+     throw Error("Peer unavailable");
+   }
+-  return json(Readable.fromWeb(res.body));
++  const rows = await json(Readable.fromWeb(res.body));
++  if (
++    inventoryCache &&
++    Array.isArray(rows) &&
++    rows.length <= ports.length * roundLimit
++  ) {
++    inventoryCache.tag = res.headers.get("etag");
++    inventoryCache.rows = rows;
++  }
++  return rows;
+ }
+ function add(cert) {
+   const { round, author } = cert.proposal.header;
+@@ -279,7 +303,7 @@ async function route(req) {
+   if (req.method !== "GET") throw Error("Unsupported method");
+   if (req.url === "/mempool")
+     return { committeeId: committee.committeeId, ids: pendingIds() };
+-  if (req.url === "/inventory") return [...known.values()];
++  if (req.url === "/inventory") return inventory();
+   if (req.url === "/status")
+     return {
+       index,
+@@ -358,11 +382,32 @@ async function syncPending(i) {
+     if (!stopping) await sleep(180);
+   }
+ }
++// Entries are immutable after admission. The body digest also changes if a
++// restarted peer has a different inventory with the same number of entries.
++let encodedInventory;
++function inventory() {
++  if (encodedInventory?.size !== known.size) {
++    const body = JSON.stringify([...known.values()]);
++    const tag = '"' + createHash("sha256").update(body).digest("hex") + '"';
++    encodedInventory = { size: known.size, body, tag };
++  }
++  return encodedInventory;
++}
+ const server = createServer(
+   { requestTimeout: 5000, headersTimeout: 4000 },
+   async (req, res) => {
+     try {
+       const result = await route(req);
++      if (result && result === encodedInventory) {
++        const unchanged = req.headers["if-none-match"] === result.tag;
++        res.writeHead(unchanged ? 304 : 200, {
++          "Content-Type": "application/json",
++          "Cache-Control": "private, no-cache",
++          ETag: result.tag,
++        });
++        res.end(unchanged ? undefined : result.body);
++        return;
++      }
+       res.writeHead(result === undefined ? 204 : result === null ? 404 : 200, {
+         "Content-Type": "application/json",
+         "Cache-Control": "no-store",
+@@ -379,10 +424,13 @@ server.listen(ports[index], "127.0.0.1");
+ // Each source gets its own two certificate fetches. A slow source can only
+ // consume its own slots. It cannot delay another poller or the voting loop.
+ async function syncPeer(i) {
++  // Revisit cached rows after a 304. A certificate or its missing parents
++  // might still need retrying even when this peer has nothing newer.
++  const cache = { tag: null, rows: [] };
+   while (!stopping) {
+     try {
+       const inventory = await timedAsync("gossip.inventory", () =>
+-        request(i, "/inventory"),
++        request(i, "/inventory", undefined, shutdown.signal, cache),
+       );
+       if (
+         !Array.isArray(inventory) ||

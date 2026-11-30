@@ -52,3 +52,5 @@ Nine warmed batches on Apple M2 Max, macOS arm64, Bun 1.4.5. Times are median mi
 The two layout rows do different work. The wallet can read fixed fields by borrowing a view of the input buffer. Libdemos walks and bounds-checks the native structure, including the witness, before the validator can accept it.
 
 Hazel takes its name from the rabbit who leads the group in Richard Adams’s _Watership Down_ (1972). Fiver is reserved for a future network that requires its own genesis. [Public roadmap](https://p2party.com/roadmap/#after-the-height-four-upgrade) · [Publisher’s synopsis](https://www.penguin.co.uk/books/5749/watership-down-by-adams-richard/9780241953235)
+
+The independent signature-suite schedule applies at the candidate receipt height across claim, direct spend and payout formats. Read `demos_getSuitePolicy` to see which keys a new output may use and which inputs may still be spent. [Operator settings and historical replay](../README.md#signature-suite-retirement)

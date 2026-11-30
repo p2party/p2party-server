@@ -120,6 +120,7 @@ export const RPC_CONFIGURATION_METHODS: readonly string[] = [
 ];
 /** Methods that use the store or the verifier: `call` below. */
 const STORE_METHODS = new Set([
+  "demos_getSuitePolicy",
   "eth_blockNumber",
   "eth_getBalance",
   "demos_getHead",
@@ -503,6 +504,9 @@ async function call(
   signal: AbortSignal,
 ) {
   switch (method) {
+    case "demos_getSuitePolicy":
+      argumentsOf(params, 0);
+      return store.suitePolicy();
     case "demos_getProtocol": {
       argumentsOf(params, 0);
       const policy = store.config.upgrade;

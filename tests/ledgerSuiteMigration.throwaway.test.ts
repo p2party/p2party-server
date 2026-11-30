@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import {
 } from "./db/throwawayPostgres";
 import { bytes, ledgerConfig } from "../src/ledger/config";
 import { ledgerRpc } from "../src/ledger/rpc";
+import type { SuiteRetirement } from "../clients/evm/src/suites";
 import { LedgerStore } from "../src/ledger/store";
 import { verifyPeer } from "../src/ledger/verifyPeer";
 
@@ -59,6 +61,176 @@ function fixtureGenesis(dir: string, expanded: boolean) {
   })!;
   return { data, settings };
 }
+
+databaseTest(
+  "height-pinned suite retirement preserves history, migration and all writer paths",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "p2party-suite-policy-"));
+    const databases: ThrowawayDatabase[] = [];
+    const stores: LedgerStore[] = [];
+    try {
+      const { data, settings } = fixtureGenesis(dir, false);
+      const policyFile = join(dir, "suite-policy.json");
+      const loadPolicy = (rule: unknown, hash?: string) => {
+        const raw = JSON.stringify({
+          version: 1,
+          chainId: settings.chainId,
+          genesisHash: "0x" + settings.genesisHash,
+          retirements: [rule],
+        });
+        writeFileSync(policyFile, raw);
+        return ledgerConfig({
+          LEDGER_ENABLED: "true",
+          LEDGER_VERIFIER: verifier,
+          LEDGER_CHAIN_ID: settings.chainId,
+          LEDGER_GENESIS_FILE: join(dir, "genesis.json"),
+          LEDGER_SUITE_POLICY_FILE: policyFile,
+          LEDGER_SUITE_POLICY_SHA256:
+            hash ?? createHash("sha256").update(raw).digest("hex"),
+        })!;
+      };
+      expect(() =>
+        loadPolicy({ suite: 1, stopReceivingAt: "0x2" }, "0".repeat(64)),
+      ).toThrow("SHA-256");
+      expect(() =>
+        loadPolicy({ suite: 1, stopReceivingAt: "0x2", stopSpendingAt: "0x1" }),
+      ).toThrow();
+      expect(() => loadPolicy({ suite: 3, stopReceivingAt: "0x2" })).toThrow();
+      // The native fixture moves suite 1 to 2 at height one, then 2 back to 1.
+      for (const scenario of ["receiving", "spending", "migration"]) {
+        const db = await freshDatabase([]);
+        databases.push(db);
+        const old = new LedgerStore(settings, db.url);
+        stores.push(old);
+        await old.initialize();
+        const first = await old.submit(wire(data.first));
+        const before = await old.transfer(1n);
+        const rule: SuiteRetirement = {
+          suite: scenario === "receiving" ? 1 : 2,
+          stopReceivingAt: "0x2",
+          ...(scenario !== "receiving" && {
+            stopSpendingAt: scenario === "spending" ? "0x2" : "0x3",
+          }),
+        };
+        const cfg = loadPolicy(rule);
+        const updated = new LedgerStore(cfg, db.url);
+        stores.push(updated);
+        await updated.initialize();
+        const reported = await updated.suitePolicy();
+        expect(reported.forHeight).toBe("0x2");
+        expect(reported.retirements).toEqual([rule]);
+        expect(reported.spendSuites).toEqual(
+          scenario === "spending" ? [1] : [1, 2],
+        );
+        expect(reported.receiveSuites).toEqual(
+          scenario === "receiving" ? [2] : [1],
+        );
+        expect(await updated.submit(wire(data.first))).toBe(first);
+        expect(await updated.transfer(1n)).toEqual(before);
+        await expect(old.initialize()).rejects.toThrow("pinned ledger rules");
+        if (scenario === "migration") {
+          await updated.submit(wire(data.second));
+          expect((await updated.suitePolicy()).spendSuites).toEqual([1]);
+          expect((await updated.transfer(2n))!.wire).toBe(data.second);
+        } else {
+          await expect(updated.submit(wire(data.second))).rejects.toThrow(
+            "Transfer rejected",
+          );
+          await expect(old.submit(wire(data.second))).rejects.toThrow(
+            "Transfer rejected",
+          );
+          expect((await updated.head()).height).toBe("0x1");
+        }
+        const rollback = new LedgerStore(
+          loadPolicy({ ...rule, stopReceivingAt: "0x1" }),
+          db.url,
+        );
+        stores.push(rollback);
+        await expect(rollback.initialize()).rejects.toThrow(
+          "pinned ledger rules",
+        );
+        const replicaDb = await freshDatabase([]);
+        databases.push(replicaDb);
+        const replica = new LedgerStore(cfg, replicaDb.url);
+        stores.push(replica);
+        await replica.initialize("replica");
+        await replica.submit(wire(data.first));
+        expect(await replica.transfer(1n)).toEqual(before);
+      }
+      const db = await freshDatabase([]);
+      databases.push(db);
+      const existing = new LedgerStore(settings, db.url);
+      stores.push(existing);
+      await existing.initialize();
+      await existing.submit(wire(data.first));
+      const past = new LedgerStore(
+        loadPolicy({ suite: 1, stopReceivingAt: "0x1" }),
+        db.url,
+      );
+      stores.push(past);
+      await expect(past.preflight()).rejects.toThrow("retroactively");
+      await expect(past.initialize()).rejects.toThrow("retroactively");
+      const receiving = new LedgerStore(
+        loadPolicy({ suite: 1, stopReceivingAt: "0x2" }),
+        db.url,
+      );
+      stores.push(receiving);
+      await receiving.preflight();
+      await receiving.initialize();
+      const full = new LedgerStore(
+        loadPolicy({ suite: 1, stopReceivingAt: "0x2", stopSpendingAt: "0x4" }),
+        db.url,
+      );
+      stores.push(full);
+      await full.preflight();
+      await full.initialize();
+      const rpc = ledgerRpc(full);
+      const readPolicy = async (params: unknown[]) =>
+        (
+          await rpc(
+            new Request("http://localhost/rpc", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 7,
+                method: "demos_getSuitePolicy",
+                params,
+              }),
+            }),
+          )
+        ).json();
+      expect(await readPolicy([])).toMatchObject({
+        id: 7,
+        result: {
+          forHeight: "0x2",
+          receiveSuites: [2],
+          spendSuites: [1, 2],
+          retirements: [
+            { suite: 1, stopReceivingAt: "0x2", stopSpendingAt: "0x4" },
+          ],
+        },
+      });
+      expect(await readPolicy([1])).toMatchObject({ error: { code: -32602 } });
+      const retroactive = new LedgerStore(
+        loadPolicy({ suite: 1, stopReceivingAt: "0x1" }),
+        db.url,
+      );
+      stores.push(retroactive);
+      await expect(retroactive.preflight()).rejects.toThrow(
+        "pinned ledger rules",
+      );
+      await expect(retroactive.initialize()).rejects.toThrow(
+        "pinned ledger rules",
+      );
+    } finally {
+      await Promise.all(stores.map((store) => store.close()));
+      await Promise.all(databases.map((db) => db.drop()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  60000,
+);
 
 databaseTest(
   "pre-upgrade database preserves both legacy signed receipts and validates the new constraints exactly once",

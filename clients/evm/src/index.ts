@@ -1,4 +1,6 @@
-import type { Suite } from "./suites.js";
+import { isSuite, signatureSuites, type Suite } from "./suites.js";
+export { signatureSuites };
+export type { SuiteRetirement } from "./suites.js";
 import { ledgerTransferIds } from "./upgrade.js";
 export * from "./upgrade.js";
 export * from "./payout.js";
@@ -29,6 +31,18 @@ export {
 } from "./wire.js";
 
 export type NativeRpcSchema = [
+  {
+    Method: "demos_getSuitePolicy";
+    Parameters: [];
+    ReturnType: {
+      chainId: Hex;
+      genesisHash: Hex;
+      forHeight: Hex;
+      spendSuites: Suite[];
+      receiveSuites: Suite[];
+      retirements: import("./suites.js").SuiteRetirement[];
+    };
+  },
   {
     Method: "demos_getProtocol";
     Parameters: [];
@@ -174,6 +188,40 @@ export async function createLedgerTransport(options: {
       case "demos_listUnspent":
       case "demos_getProtocol":
         return rpc(method, params);
+      case "demos_getSuitePolicy": {
+        paramsOf(params, 0);
+        const policy = await rpc(method, params);
+        if (policy?.chainId !== chainId)
+          throw new Error("Ledger endpoint chain identity mismatch");
+        bytes(policy.genesisHash, 32);
+        if (
+          quantity(policy.forHeight) < 1n ||
+          !Array.isArray(policy.retirements) ||
+          policy.retirements.length > signatureSuites.length
+        )
+          throw Error("Invalid ledger suite policy");
+        for (const set of [policy.spendSuites, policy.receiveSuites])
+          if (
+            !Array.isArray(set) ||
+            !set.every(isSuite) ||
+            new Set(set).size !== set.length
+          )
+            throw Error("Invalid ledger suite IDs");
+        const seen = new Set<Suite>();
+        for (const rule of policy.retirements) {
+          if (
+            !rule ||
+            !isSuite(rule.suite) ||
+            seen.has(rule.suite) ||
+            quantity(rule.stopReceivingAt) < 1n ||
+            (rule.stopSpendingAt !== undefined &&
+              quantity(rule.stopSpendingAt) < quantity(rule.stopReceivingAt))
+          )
+            throw Error("Invalid ledger suite retirement");
+          seen.add(rule.suite);
+        }
+        return policy;
+      }
       case "demos_sendRawTransfer": {
         paramsOf(params, 1);
         const { id } = ledgerTransferIds(params[0], chainId);
