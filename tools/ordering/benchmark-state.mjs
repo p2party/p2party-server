@@ -43,7 +43,7 @@ for (let pair = 1; pair <= 6; pair++) {
       console.log(
         JSON.stringify({
           pair,
-          variant: index ? "leaf-cache" : "reference",
+          variant: index ? "candidate" : "reference",
           before,
           count,
           elapsedMs,

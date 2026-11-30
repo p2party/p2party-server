@@ -4,12 +4,12 @@ The local ordering experiment accepts the existing ML-DSA and SLH-DSA transfer w
 
 ## Run locally
 
-Build the libdemos ledger with CMake 3.28 or later, a C17 compiler, OpenSSL 3.5 or later, pkg-config and libsodium. From this server checkout, the commands below place the pinned native source and binaries in a temporary directory. The directory in `P2PARTY_NATIVE_BIN` must contain `demos-ledger-verify`, `demos-ledger-fixture`, `demos-ledger-state` and `demos-ledger-log`. Only the test uses the signing fixture. [Native source](https://github.com/p2party/libdemos/tree/2e2dcfc9ec19197d3994b11f7f73fa4f0af074dc/ledger)
+Build the libdemos ledger with CMake 3.28 or later, a C17 compiler, OpenSSL 3.5 or later, pkg-config and libsodium. From this server checkout, the commands below place the pinned native source and binaries in a temporary directory. The directory in `P2PARTY_NATIVE_BIN` must contain `demos-ledger-verify`, `demos-ledger-fixture`, `demos-ledger-state` and `demos-ledger-log`. Only the test uses the signing fixture. [Native source](https://github.com/p2party/libdemos/tree/ffaf0451509e8dad6adf500f9d91d1e7ab423cf7/ledger)
 
 ```sh
 LIBDEMOS=$(mktemp -d)/libdemos
 git clone --branch feat/ledger-sparse-state --single-branch https://github.com/p2party/libdemos.git "$LIBDEMOS"
-git -C "$LIBDEMOS" checkout --detach 2e2dcfc9ec19197d3994b11f7f73fa4f0af074dc
+git -C "$LIBDEMOS" checkout --detach ffaf0451509e8dad6adf500f9d91d1e7ab423cf7
 cmake -S "$LIBDEMOS/ledger" -B "$LIBDEMOS/build/ledger" -DBUILD_TESTING=ON
 cmake --build "$LIBDEMOS/build/ledger" --parallel
 ctest --test-dir "$LIBDEMOS/build/ledger" --output-on-failure

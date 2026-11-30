@@ -1,6 +1,21 @@
 # Where a signed payment spends its time
 
-On 30 November 2026 four local stake-weighted validators processed **185.23 independently signed payments/s** in 256-payment bursts. Each wallet checked its payment ID, a quorum of execution signatures and its receipt path. The p95 time from sending one payment to verifying its receipt was **1.007 s**. The public Hazel service has one operator. These measurements describe the four-process experiment on one Apple M2 Max.
+In the earlier leaf-cache study on 30 November 2026, four local stake-weighted validators processed **185.23 independently signed payments/s** in 256-payment bursts. Each wallet checked its payment ID, a quorum of execution signatures and its receipt path. The p95 time from sending one payment to verifying its receipt was **1.007 s**. The public Hazel service has one operator. These measurements describe the four-process experiment on one Apple M2 Max.
+
+## Hashing the sparse commitment with the native provider
+
+Six matched pairs compared the same validator and wallet programs with two native SHA-512 implementations on one Apple M2 Max. Each pair started four fresh validators and submitted 256 different ML-DSA-65 payments per run. Every wallet verified its payment ID, quorum certificate and inclusion proof. The validators kept their 70 ms round, durable SQLite writes and existing consensus rules.
+
+| Measurement                                      | Previous native backend | OpenSSL SHA-512 |
+| ------------------------------------------------ | ----------------------: | --------------: |
+| Append 64 claims to a tree of 273, median        |                16.91 ms |         8.98 ms |
+| Append 1,024 claims to a tree of 593, median     |               270.91 ms |       142.75 ms |
+| Wallet-verified payments/s, median of six bursts |                  166.37 |          204.44 |
+| Submission to verified receipt, pooled p95       |                 1.125 s |         0.934 s |
+
+The component workload checked every intermediate root against the previous native executable. The payment experiment alternated which build ran first. Individual burst throughput ranged from 121.27 to 194.26 payments/s on the reference and from 194.46 to 221.76 on the candidate. This spread is why the earlier 185.23/s figure is retained with its own baseline below. Sustained arrivals and independently hosted peers remain to be measured. [Raw component and payment timings](provider-timings.jsonl) · [Native implementation](https://github.com/p2party/libdemos/blob/ffaf0451509e8dad6adf500f9d91d1e7ab423cf7/ledger/state.c) · [OpenSSL Project, _EVP message digests_](https://docs.openssl.org/3.5/man3/EVP_DigestInit/)
+
+To repeat, build the native addon and CLI at `2e2dcfc` and `ffaf045` using the build instructions in [native replay](native-replay.md) and [native throughput](native-throughput.md). Run `node tools/ordering/benchmark-state.mjs REFERENCE_DIR CANDIDATE_DIR`. Use the same bundled peer and wallet driver for both payment runs, alternating `P2PARTY_NATIVE_BIN` between those directories and giving the driver `256 1 1 4`.
 
 ## Changes measured separately
 

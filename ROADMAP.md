@@ -1,5 +1,7 @@
 # Operating evidence and roadmap
 
+The local four-validator benchmark now measures native sparse hashing and full wallet verification separately. Next measure continuous arrivals and independent hosts, including queueing and tail latency. [Six paired 256-payment runs](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)
+
 ## Messaging
 
 The public 0.2.0 deployment passed a two-browser file transfer over a direct WebRTC connection and another with relay-only ICE. Checking both paths exercises different infrastructure. A healthy signaling endpoint can authenticate peers while a broken TURN listener still prevents a transfer on restrictive networks. Keep both paths in the release checks. [P2Party](https://p2party.com) · [WebRTC SDK](https://github.com/p2party/p2party-js) · [Relay operations](deploy/README.md#relay-capacity)

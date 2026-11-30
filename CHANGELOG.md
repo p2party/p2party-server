@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.0
 speak signaling protocol 5.
 
+## Local validator timing, 30 November 2026
+
+The pinned sparse-state implementation uses native OpenSSL SHA-512. A 1,024-claim append took a median 142.75 ms, down from 270.91 ms. Four validators verified 204.44 payments/s at the median in the paired wallet study. [Methods and results](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)
+
 ## Unreleased
 
 - Ordering validators index execution certificates by height when they open a journal. With 4,096 stored checkpoints, reading and decoding the latest certificate took a median 0.017 ms per call, down from 14.083 ms. [Method and raw timing records](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)

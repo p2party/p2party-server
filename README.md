@@ -1,6 +1,8 @@
 # p2party-server
 
-Four stake validators on one M2 Max reached **185.23 wallet-verified payments/s** in 256-payment bursts after retaining the native state tree and reusing SHA-512 paths. The p95 receipt time was **1.007 s**. For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit fell from **891.80 ms to 6.36 ms**. The public Hazel service runs one validator. [Stage timings, alternatives, raw data and reproduction](tools/ordering/component-timings.md)
+Four local validators reached a median **204.44 wallet-verified payments/s** in 256-payment bursts on an M2 Max after moving sparse branch hashing to OpenSSL. Six paired reference runs measured 166.37/s. All 3,072 payments verified. The public Hazel service has one operator. [Measurements, raw timings and native source](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)
+
+For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit previously fell from **891.80 ms to 6.36 ms**. [Wallet proof study](tools/ordering/component-timings.md#receiving-a-payment-to-1024-recipients)
 
 A funded ledger can settle 4,096 recipients in three signed payments. A network that pins a 128 KiB wire budget fits 1,697 recipients in one ML-DSA-65 payment. Local stake validators certify the payment, and a returning wallet can verify its own credit at a fresh checkpoint. Public Hazel has 128 indivisible units and one active validator. [Payout series, certified throughput and reproduction](tools/ordering/payout-scale.md)
 
