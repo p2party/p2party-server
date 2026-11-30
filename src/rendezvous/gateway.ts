@@ -120,9 +120,16 @@ export function gateway(
       if (
         request.method === "POST" &&
         store === 0 &&
-        url.pathname === "/service/activate"
-      )
-        return json(await bookings.activate(getBearer(request)));
+        (url.pathname === "/service/activate" ||
+          url.pathname === "/service/meet")
+      ) {
+        const seat = getBearer(request);
+        return json(
+          url.pathname === "/service/meet"
+            ? await bookings.activate(seat, true)
+            : await bookings.activate(seat),
+        );
+      }
       const descriptor =
         request.method === "GET" && url.pathname === descriptorPath;
       if (

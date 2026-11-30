@@ -65,6 +65,35 @@ local(
       await expect(first.reserve(key(), 0, 0)).rejects.toMatchObject({
         status: 429,
       });
+      const pending = await first.activate(seats.host, true);
+      expect(pending).toMatchObject({ waiting: true });
+      expect(await second.activate(seats.host, true)).toEqual(pending);
+      const unsent = await db.client.query(
+        "SELECT used, ends_at FROM p2party_rendezvous.bookings JOIN p2party_rendezvous.seats ON booking=p2party_rendezvous.bookings.id",
+      );
+      expect(unsent.rows).toEqual([
+        { used: false, ends_at: null },
+        { used: false, ends_at: null },
+      ]);
+      // Closing the first tab leaves a stale heartbeat. Arriving alone must
+      // still preserve the reservation until a second live tab checks in.
+      await db.client.query(
+        "UPDATE p2party_rendezvous.seats SET ready_at=now()-interval '30 seconds' WHERE ready_at IS NOT NULL",
+      );
+      expect(await second.activate(seats.guest, true)).toMatchObject({
+        waiting: true,
+      });
+      const [hostAccess, guestAccess] = await Promise.all([
+        first.activate(seats.host, true),
+        second.activate(seats.guest, true),
+      ]);
+      expect(hostAccess).toHaveProperty("endsAt");
+      const reunited = await first.activate(seats.guest, true);
+      if (!("endsAt" in hostAccess) || !("endsAt" in reunited))
+        throw Error("Pair failed to activate");
+      expect(reunited.endsAt).toBe(hostAccess.endsAt);
+      expect(reunited.tickets).not.toEqual(hostAccess.tickets);
+      if ("endsAt" in guestAccess) expect(guestAccess).toEqual(reunited);
       const duplicates = await Promise.all([
         first.activate(seats.host),
         second.activate(seats.host),

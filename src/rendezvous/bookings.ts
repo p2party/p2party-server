@@ -52,6 +52,8 @@ type Offer = {
   used: boolean;
   counted_today: boolean;
 };
+type StoreAccess = { endsAt: number; tickets: [string, string] };
+type Waiting = { waiting: true; startBy: number };
 type Grant = { host: string; guest: string };
 type BookingResult = {
   price: number;
@@ -315,22 +317,82 @@ export class Bookings {
       };
     });
   }
-  async activate(seat: string) {
+  async activate(seat: string): Promise<StoreAccess>;
+  async activate(seat: string, together: true): Promise<StoreAccess | Waiting>;
+  async activate(
+    seat: string,
+    together = false,
+  ): Promise<StoreAccess | Waiting> {
     if (!validBearer(seat))
       throw new ServiceError(401, "Invalid invitation pass.");
-    const q = await this.pool.query(
-      `WITH active AS (UPDATE p2party_rendezvous.seats SET ends_at=COALESCE(ends_at,now()+$2*interval '1 second') WHERE id=$1 AND COALESCE(ends_at,start_by)>now() RETURNING booking,ends_at), used AS (UPDATE p2party_rendezvous.bookings b SET used=true FROM active a WHERE b.id=a.booking AND NOT b.used) SELECT ends_at FROM active`,
-      [digest(seat), pilot.seconds],
-    );
-    if (!q.rowCount)
-      throw new ServiceError(
+    const id = digest(seat);
+    const expired = () =>
+      new ServiceError(
         410,
         "This invitation's time has ended. Ask for a new invitation.",
       );
-    return {
-      endsAt: q.rows[0].ends_at.getTime(),
-      tickets: [ticket(seat, 0), ticket(seat, 1)],
-    };
+    return this.transaction(async (db) => {
+      // Serialize admission for this booking across gateway processes. Read the
+      // seats in a subsequent statement so a concurrent commit is visible.
+      const booking = await db.query(
+        `SELECT b.id FROM p2party_rendezvous.bookings b
+           JOIN p2party_rendezvous.seats s ON s.booking=b.id
+          WHERE s.id=$1 FOR UPDATE OF b`,
+        [id],
+      );
+      if (!booking.rowCount) throw expired();
+      const bookingId = booking.rows[0].id;
+      const seats = await db.query<{
+        own: boolean;
+        live: boolean;
+        ready: boolean;
+        start_by: Date;
+        ends_at: Date | null;
+      }>(
+        `SELECT id=$2 AS own, COALESCE(ends_at,start_by)>statement_timestamp() AS live,
+                ready_at>statement_timestamp()-interval '10 seconds' AS ready, start_by, ends_at
+           FROM p2party_rendezvous.seats WHERE booking=$1 FOR UPDATE`,
+        [bookingId, id],
+      );
+      const own = seats.rows.find((s) => s.own);
+      const other = seats.rows.find((s) => !s.own);
+      if (!own?.live) throw expired();
+      let ends = own.ends_at;
+      if (!ends) {
+        if (together) {
+          if (!other?.live) throw expired();
+          if (!other.ends_at && !other.ready) {
+            await db.query(
+              "UPDATE p2party_rendezvous.seats SET ready_at=statement_timestamp() WHERE id=$1",
+              [id],
+            );
+            return { waiting: true, startBy: own.start_by.getTime() };
+          }
+        }
+        // Older clients activate one seat. A newer client joining an active
+        // seat can use only its remaining time. Retries never extend a grant.
+        const active = await db.query<{ ends_at: Date }>(
+          `UPDATE p2party_rendezvous.seats
+              SET ends_at=COALESCE(ends_at,$4::timestamptz,statement_timestamp()+$3*interval '1 second')
+            WHERE booking=$1 AND ($2::bytea IS NULL OR id=$2) RETURNING ends_at`,
+          [
+            bookingId,
+            together ? null : id,
+            pilot.seconds,
+            together ? other?.ends_at : null,
+          ],
+        );
+        ends = active.rows[0].ends_at;
+        await db.query(
+          "UPDATE p2party_rendezvous.bookings SET used=true WHERE id=$1 AND NOT used",
+          [bookingId],
+        );
+      }
+      return {
+        endsAt: ends.getTime(),
+        tickets: [ticket(seat, 0), ticket(seat, 1)],
+      };
+    });
   }
   /** Atomically debit a bounded block before a gateway serves it. On restart
    * unused reserved bytes are discarded. Replica caches cannot overspend. */

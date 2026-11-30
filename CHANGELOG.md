@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.1
 speak signaling protocol 5.
 
+## Hosted introduction timing
+
+The hosted pair starts one shared minute when both browsers check in. Waiting alone uses no store traffic. PostgreSQL gives both gateways the same expiry, including after a reconnect. [Admission and limits](deploy/rendezvous/README.md)
+
 ## Ledger client 0.7.0-testnet.1
 
 Wallet developers can import the compiled receipt proof verifier in browsers and Node. [Package, source and usage](clients/evm/README.md)

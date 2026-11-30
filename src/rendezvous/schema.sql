@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.seats (
   ends_at timestamptz,
   CHECK(octet_length(id)=32)
 );
+ALTER TABLE p2party_rendezvous.seats ADD COLUMN IF NOT EXISTS ready_at timestamptz;
 CREATE INDEX IF NOT EXISTS seats_start_by ON p2party_rendezvous.seats(start_by);
 CREATE TABLE IF NOT EXISTS p2party_rendezvous.tickets (
   id bytea PRIMARY KEY CHECK(octet_length(id)=32),
