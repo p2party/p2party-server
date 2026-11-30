@@ -82,13 +82,17 @@ The signed transfers stay with the original test wallet. The two receipt files i
 
 ### JSON-RPC for wallets
 
+The grouped methods take one array argument, for example `params: [[id1, id2]]`. Pin the committee and pass the original requested IDs and reply to `verifyCertifiedTransfers`. It checks each wire and inclusion against the same authenticated checkpoint. [Wallet verification source](certified-transfer.ts) · [Measured capacity and error cases](payment-capacity.md)
+
 Use `POST /rpc` with `Content-Type: application/json` on a configured loopback port. A client can compare `demos_chainId([])` and `demos_getGenesisHash([])` against its local pins before submitting.
 
-| Method                       | Parameter          | Result                                                                                                                                                                                                   |
-| ---------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `demos_submitTransfer`       | Signed native wire | A move ID and submission status. A duplicate refers to the same move.                                                                                                                                    |
-| `demos_getTransferStatus`    | Native move ID     | `unknown`, `queued`, `awaiting-certificate` or `finalized`.                                                                                                                                              |
-| `demos_getCertifiedTransfer` | Native move ID     | A historical receipt bundle, or `null` when this validator has no accepted move to prove. Error `-32005` means that local execution found the payment and a quorum certificate is currently unavailable. |
+| Method                        | Parameter                          | Result                                                                                                                                                                                                   |
+| ----------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `demos_submitTransfer`        | Signed native wire                 | A move ID and submission status. A duplicate refers to the same move.                                                                                                                                    |
+| `demos_getTransferStatus`     | Native move ID                     | `unknown`, `queued`, `awaiting-certificate` or `finalized`.                                                                                                                                              |
+| `demos_getCertifiedTransfer`  | Native move ID                     | A historical receipt bundle, or `null` when this validator has no accepted move to prove. Error `-32005` means that local execution found the payment and a quorum certificate is currently unavailable. |
+| `demos_submitTransfers`       | Array of 1–8 distinct signed wires | An ordered list of acknowledgements. New entries share one durable queue transaction.                                                                                                                    |
+| `demos_getCertifiedTransfers` | Array of 1–16 distinct move IDs    | One quorum certificate and a positional array of receipt/inclusion pairs. A missing ID has a null entry. The whole result is null if none has a certified receipt.                                       |
 
 Use a one-element positional array for the wire or move ID. A wallet can verify the returned bundle with `verifyCertifiedTransfer(committee, expectedMoveId, bundle)`. Derive the expected ID from the payment and obtain the committee from the pinned stake registry. [Receipt verifier](certified-transfer.ts) · [Wallet state proofs](native-replay.md)
 
