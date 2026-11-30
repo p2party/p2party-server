@@ -18,6 +18,10 @@ import { createLocalNetwork } from "./local-network.mjs";
 import { collectExecution } from "./execution.mjs";
 import { newChallenge, readFreshTip, verifyFreshTip } from "./fresh-tip.mjs";
 import { verifyCertifiedTransfer } from "./certified-transfer.ts";
+import {
+  openOfflineInvoices,
+  prepareOfflineFunding,
+} from "./offline-invoice.mjs";
 
 test(
   "live transfers survive a restart, receive stake-backed receipts and fund a second payment",
@@ -35,11 +39,33 @@ test(
       id: "0x" + randomBytes(64).toString("hex"),
       weight: "0x8",
     };
+    const { genesis, network, epoch, ops, owners, bonds, manifest, ports } =
+      await createLocalNetwork(dir, bin, chainId, [unit], {
+        epoch: 1,
+        activeThroughRound: 10,
+        exitDelayRounds: 6,
+      });
+    const merchant = nodeSigner(generateKeyPairSync("ml-dsa-65").privateKey);
+    const bookPath = join(dir, "counter.sqlite");
+    let book = openOfflineInvoices(bookPath);
+    t.after(() => book.close());
+    const invoice = book.issue(epoch.committee, merchant, unit.weight);
+    const otherInvoice = book.issue(epoch.committee, spender, unit.weight);
+    const funding = prepareOfflineFunding(epoch.committee, invoice);
+    assert.throws(
+      () =>
+        prepareOfflineFunding(epoch.committee, {
+          ...invoice,
+          chainId: "other",
+        }),
+      /pinned/,
+    );
+    assert.equal(funding.weight, unit.weight);
     const first = await signTransfer(
       {
         chainId,
         input: { ...unit, createdHeight: "0x0", spentHeight: null },
-        recipient: recipients[1],
+        recipient: funding.recipient,
         expiryHeight: 0n,
       },
       spender,
@@ -57,12 +83,6 @@ test(
       nonces[0],
     );
     const conflictId = transferIds(conflict, chainId).id;
-    const { genesis, network, epoch, ops, owners, bonds, manifest, ports } =
-      await createLocalNetwork(dir, bin, chainId, [unit], {
-        epoch: 1,
-        activeThroughRound: 10,
-        exitDelayRounds: 6,
-      });
     const children = new Map(),
       logs = [];
     t.after(async () => {
@@ -347,23 +367,84 @@ test(
       readFreshTip(epoch.committee, read, saved.pin),
       /quorum|timed out/,
     );
-    const second = await signTransfer(
-      {
-        chainId,
-        input: {
-          ...recipients[1],
-          id: received.outputId,
-          weight: unit.weight,
-          createdHeight: "0x" + (BigInt(received.index) + 1n).toString(16),
-          spentHeight: null,
-        },
-        recipient: recipients[2],
-        expiryHeight: 0n,
-      },
-      spender,
-      nonces[1],
+    await Promise.all([stop(0), stop(1)]);
+    const handoff = { funding: firstProof, opening: funding.opening };
+    const mismatchedTill = openOfflineInvoices(
+      join(dir, "amount-check.sqlite"),
     );
+    try {
+      const tooLarge = mismatchedTill.issue(epoch.committee, merchant, "0x10");
+      assert.throws(
+        () => mismatchedTill.accept(epoch.committee, tooLarge.id, handoff),
+        /differs from the invoice/,
+      );
+    } finally {
+      mismatchedTill.close();
+    }
+    assert.throws(
+      () => book.accept(epoch.committee, otherInvoice.id, handoff),
+      /differs from the invoice/,
+    );
+    assert.throws(
+      () =>
+        book.accept(epoch.committee, invoice.id, {
+          ...handoff,
+          opening: "0x" + "00".repeat(32),
+        }),
+      /differs from the invoice/,
+    );
+    const incomplete = structuredClone(handoff);
+    incomplete.funding.certificate.votes.splice(1);
+    assert.throws(
+      () => book.accept(epoch.committee, invoice.id, incomplete),
+      /quorum/i,
+    );
+    assert.throws(
+      () =>
+        book.accept(
+          { ...epoch.committee, bondedOutputs: [received.outputId] },
+          invoice.id,
+          handoff,
+        ),
+      /differs from the invoice/,
+    );
+    assert.throws(
+      () =>
+        book.accept(
+          { ...epoch.committee, genesisHash: "other" },
+          invoice.id,
+          handoff,
+        ),
+      /pinned/,
+    );
+    assert.throws(() => book.payment(invoice.id), /no accepted funding/);
+    assert.equal(
+      book.accept(epoch.committee, invoice.id, handoff).status,
+      "accepted",
+    );
+    book.close();
+    book = openOfflineInvoices(bookPath);
+    assert.equal(
+      book.accept(epoch.committee, invoice.id, handoff).status,
+      "already-accepted",
+    );
+    const { input, nonce: opening } = book.payment(invoice.id);
+    assert.equal(input.id, received.outputId);
+    const redeem = {
+      chainId,
+      input,
+      recipient: recipients[2],
+      expiryHeight: 0n,
+    };
+    await assert.rejects(signTransfer(redeem, spender, opening), /Signing key/);
+    const second = await signTransfer(redeem, merchant, opening);
     const secondId = transferIds(second, chainId).id;
+    start(0, false);
+    start(1, false);
+    await until(
+      async () =>
+        (await get(0, "/status")).ready && (await get(1, "/status")).ready,
+    );
     assert.deepEqual(await rpc(1, "demos_submitTransfer", second), {
       moveId: secondId,
       status: "queued",

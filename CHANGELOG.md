@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.5.0
 speak signaling protocol 5.
 
+## Unreleased
+
+- Exercise recipient-bound offline payments on the local stake-backed network. A single-use invoice records certified funding once and can be spent by the shop after reconnection. The four-process benchmark records time through wallet receipt verification. [Offline experiment](tools/ordering/offline-payments.md) · [Timings and reproduction](tools/ordering/payment-bursts.md)
+
 ## [0.5.0] — 2026-11-30
 
 Hazel (previously Testnet 1) accepts an ordinary signed payment from any unspent unit from height 4. Existing wallet backups, old public receive requests, genesis and history carry forward. The ledger client 0.3.0-testnet.1 and the operator grant command use a single payment. Tests cover both commitment derivations, live HTTP clients, lost replies and older self-claims. [Protocol rules, prior art and reproduction](src/ledger/v2/TESTNET1.md)
