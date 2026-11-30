@@ -1,10 +1,9 @@
-// An operator selects one genesis unit. Its claim and payment are individually resumable.
+// An operator selects one genesis unit. Retrying recovers its confirmed payment.
 import { createHash, createPrivateKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   createLedgerTransport,
   receiveOwnerV2,
-  signOwnershipClaim,
   signPaymentV2,
   testnet1Upgrade,
 } from "../../clients/evm/dist/index.js";
@@ -29,7 +28,7 @@ export function readPaymentRequest(text) {
     Object.keys(data ?? {}).length !== 6 ||
     Object.keys(data.recipient ?? {}).length !== 2 ||
     data.type !== "p2party.payment-request" ||
-    data.version !== 2 ||
+    ![1, 2].includes(data.version) ||
     data.chainId !== testnet1Upgrade.chainId ||
     data.genesis !== genesisFileHash ||
     data.weight !== "0x1" ||
@@ -38,7 +37,7 @@ export function readPaymentRequest(text) {
     !fullId.test(data.recipient.commitment)
   ) {
     throw new Error(
-      "Use the format-2 one-unit public request exported by the Testnet 1 wallet",
+      "Use a one-unit public request exported by the Ciclostile wallet",
     );
   }
   return data.recipient;
@@ -133,10 +132,10 @@ export async function grantTestUnit({
   }
   const nextHeight = async () =>
     BigInt((await rpc("demos_getHead")).height) + 1n;
-  let claim = await spendOf(input);
-  if (claim && !claim.move.wire.startsWith("0x504302")) return result(claim);
+  const prior = await spendOf(input);
+  if (prior && !prior.move.wire.startsWith("0x504302")) return result(prior);
   if (historicalOnly)
-    throw new Error("Use a format-2 payment request file for a new grant");
+    throw new Error("Use a public payment request file for a new grant");
   const protocol = await rpc("demos_getProtocol");
   if (
     !Object.entries(testnet1Upgrade).every(
@@ -144,40 +143,32 @@ export async function grantTestUnit({
     )
   )
     throw new Error(
-      "The validator does not advertise the pinned Testnet 1 upgrade",
+      "The validator does not advertise the pinned Ciclostile upgrade",
     );
   const { signer, nonce } = await loadKey(entry.id);
-  const owner = receiveOwnerV2(testnet1Upgrade.chainId, signer, nonce);
-  if (!claim) {
-    const wire = await signOwnershipClaim(
-      testnet1Upgrade,
-      input,
-      await nextHeight(),
-      signer,
-      nonce,
-    );
-    claim = await submit(input, wire);
-  }
+  // Older operators could have committed a self-claim before losing the reply.
   if (
-    !claim.move.wire.startsWith("0x504302") ||
-    !sameUnitOwner(claim.output, owner)
+    prior &&
+    !sameUnitOwner(
+      prior.output,
+      receiveOwnerV2(testnet1Upgrade.chainId, signer, nonce),
+    )
   )
-    throw new Error(
-      "The signed ownership upgrade does not return this unit to its genesis owner",
-    );
-  let payment = await spendOf(claim.output);
+    throw new Error("The existing claim output belongs to a different owner");
+  const source = prior?.output ?? input;
+  let payment = await spendOf(source);
   if (!payment) {
     const height = await nextHeight();
     const wire = await signPaymentV2(
       testnet1Upgrade,
-      claim.output,
+      source,
       recipient,
       height,
       height + 128n,
       signer,
       nonce,
     );
-    payment = await submit(claim.output, wire);
+    payment = await submit(source, wire);
   }
   return result(payment);
 }

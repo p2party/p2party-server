@@ -101,9 +101,11 @@ def inputs(argv):
             raise PreflightError("Unexpected positional Terraform arguments.")
         plan = terraform_json(prefix, ["show", "-json", positional[0]])
         variables = plan["variables"]
-        if variables["manage_frontend_www_redirect"]["value"] is False:
+        # A saved plan retains CLI -var input as a string before Terraform's bool conversion.
+        managed = variables["manage_frontend_www_redirect"]["value"]
+        if managed is False or managed == "false":
             return None
-        if variables["manage_frontend_www_redirect"]["value"] is not True:
+        if managed is not True and managed != "true":
             raise PreflightError("Cannot determine whether the saved plan manages redirects.")
         zone, token = [variables[k]["value"] for k in ("cloudflare_zone_id_p2party", "cloudflare_api_token")]
         state = plan.get("prior_state", {})

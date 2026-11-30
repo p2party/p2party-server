@@ -78,7 +78,9 @@ export async function validateUpgrade(
             id: input.id.toString("hex"),
             amount: input.weight,
             suite: input.suite,
-            commitment: input.commitment.toString("hex"),
+            // checkUpgradeInput opened the actual stored commitment with these
+            // same witness bytes. The native statement uses the v2 derivation.
+            commitment: move.source.commitment.slice(2),
             public_key: "",
             consensus_suite: 0,
             consensus_public_key: "",

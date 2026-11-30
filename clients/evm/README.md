@@ -1,19 +1,19 @@
 # Native ledger client for ethers and viem
 
-Testnet 1 supports the same ethers and viem JSON-RPC transports across the height-four upgrade. Call `demos_getProtocol`, use `signOwnershipClaim` with a legacy unit, or `signPaymentV2` with an upgraded unit and a new recipient commitment. Submit the result with `demos_sendRawTransfer` and retrieve its receipt by ID. The offline signing input includes the canonical genesis fingerprint, full native chain ID and activation height from `testnet1Upgrade`. [Protocol and reproducible measurements](../../src/ledger/v2/TESTNET1.md) · [Native crypto providers](native/README.md)
+Ciclostile (formerly Testnet 1) supports native transfers in ethers and viem. From height 4, call `signPaymentV2` for an unspent input of any age and either generation of public receive request. The signature proves control of the stored input and authorizes the recipient in one transaction. [Consensus rules and upgrade references](https://p2party.com/protocol/#testnet-1-upgrade-at-height-4)
 
 This testnet package connects an ethers `BrowserProvider` or a viem `custom` transport to the validator's HTTPS `/rpc` endpoint. A balance is the integer weight of a whole native unit. The owner supplies a signature suite and a full 64-byte commitment. Each receive commitment can hold one unit once over its lifetime.
 
 ## Install and connect
 
-Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
+Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.3.0-testnet.0.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.3.0-testnet.0.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
 
 ```sh
-shasum -a 256 -c p2party-ledger-client-0.2.0-testnet.2.tgz.sha256
-npm install ./p2party-ledger-client-0.2.0-testnet.2.tgz
+shasum -a 256 -c p2party-ledger-client-0.3.0-testnet.0.tgz.sha256
+npm install ./p2party-ledger-client-0.3.0-testnet.0.tgz
 ```
 
-The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.2.0-testnet.2-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
+The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.3.0-testnet.0-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.3.0-testnet.0-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
 
 The public, valueless testnet manifest is [genesis.json](https://p2party.com/downloads/testnet-1/genesis.json) ([SHA-256](https://p2party.com/downloads/testnet-1/genesis.json.sha256)). Its RPC URL is `https://signaling.p2party.com/rpc`, native chain ID is `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760`, and numeric provider ID is `1345474644` (`0x50325054`). Wallets should pin this pair before signing. Request a valueless unit from the public testnet operator using the steps below.
 
@@ -93,12 +93,11 @@ Give the payer the public JSON request. Its `genesis` field is the SHA-256 of th
 
 ## Upgrade or spend a unit
 
-The owner uses the private key and original 32-byte receive nonce. Read the public rules and compare all four fields with the pins in the package. Read the selected input and next height from the same network. The following examples use the ethers and viem clients above.
+The owner uses the private key and original 32-byte receive nonce. Read the public rules and compare every field with the pins in the package. Read the selected input and next height from the same network. The following examples use the ethers and viem clients above.
 
 ```ts
 import {
   ledgerTransferIds,
-  signOwnershipClaim,
   signPaymentV2,
   testnet1Upgrade,
   type Unit,
@@ -115,19 +114,7 @@ const signer = nodeSigner(myPrivateKey);
 const height = BigInt((await ethers.send("demos_getHead", [])).height) + 1n;
 ```
 
-For an input created below height 4, prepare an ownership proof. The network derives the destination from the same key and receive nonce. A claim has zero fee, keeps the unit in the same wallet and creates a new output ID.
-
-```ts
-const wire = await signOwnershipClaim(
-  testnet1Upgrade,
-  input,
-  height,
-  signer,
-  originalReceiveNonce,
-);
-```
-
-To pay a recipient, use a format-2 input and a fresh public payment request. Review its network, one-unit amount and recipient commitment. Read the current head when preparing each payment. This example allows 128 further accepted records before expiry. The permitted window is the accepting height through 86,400 subsequent heights.
+Use the recipient’s unused public request, including one created before activation. Review its network, one-unit amount and recipient commitment. Read the current head when preparing each payment. This example allows 128 further accepted records before expiry. The permitted window is the accepting height through 86,400 subsequent heights.
 
 ```ts
 const wire = await signPaymentV2(
@@ -168,7 +155,7 @@ Only an accepted post-quantum signature spends a native unit. The Ethereum `Wall
 | `eth_chainId`, `eth_blockNumber`                 | Configured numeric network ID and latest committed native log height.                          |
 | `eth_getBalance`                                 | Native unit weight for a public read handle at `latest`, `earliest` or a committed hex height. |
 | `demos_chainId`, `demos_getHead`                 | Native signed chain ID, or ID and committed height.                                            |
-| `demos_getProtocol`                              | Pinned chain ID, canonical genesis fingerprint, activation height and rules digest.            |
+| `demos_getProtocol`                              | Pinned chain ID, canonical genesis fingerprint, activation heights and native rules digest.    |
 | `demos_getUnit`, `demos_listUnspent`             | A unit by its full ID, or live units for a full descriptor.                                    |
 | `demos_sendRawTransfer`                          | Submit exact signed native bytes and return the 64-byte native move ID after commit.           |
 | `demos_getTransfer`, `demos_getTransferByHeight` | Native receipt `{id, height, inputId, outputId, wire}`, or `null` for an unknown transfer.     |

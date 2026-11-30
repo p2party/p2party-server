@@ -23,6 +23,7 @@ export const testnet1Upgrade = {
   genesisHash:
     "0x6bd2366c1034c93827cb1a79118f3cd18d403a35865e4baed5f2d3b3f6adab21",
   activationHeight: "0x4",
+  directSpendHeight: "0x4",
   rulesDigest:
     "0x8da203c0ec75da7f6279683f2449abe69affd8b4634855ec217d0a12989fef66fe8e38fac7930fd1942a49c3e95479ba41661da2962fb9a49b6802e80a322b1d",
 } as const;
@@ -30,6 +31,7 @@ export type UpgradeNetwork = {
   chainId: Hex;
   genesisHash: Hex;
   activationHeight: Hex;
+  directSpendHeight?: Hex;
 };
 const claimTag = "p2party/ledger/v2/claim";
 const moveTag = "p2party/ledger/v2/move";
@@ -156,6 +158,7 @@ export function parseUpgrade(wire: Uint8Array, chainId: Hex) {
     weight: view.getBigUint64(claim ? 140 : end + 66),
     expiry,
     publicKey,
+    nonceHash,
     signature: wire.subarray(bodyEnd),
     message,
     context: utf8ToBytes(claim ? claimTag : moveTag),
@@ -174,18 +177,37 @@ export function checkUpgradeInput(
 ) {
   const fork = quantity(network.activationHeight);
   const legacy = quantity(input.createdHeight) < fork;
+  const direct =
+    network.directSpendHeight !== undefined &&
+    height >= quantity(network.directSpendHeight);
   if (
     height < fork ||
-    (move.kind === "claim") !== legacy ||
+    (move.kind === "claim" && !legacy) ||
+    (move.kind === "payment" && legacy && !direct) ||
     input.spentHeight !== null ||
     move.inputId !== input.id ||
     move.source.suite !== input.suite ||
-    move.source.commitment !== input.commitment ||
     move.weight !== quantity(input.weight) ||
     move.weight !== 1n ||
     move.destination.commitment === input.commitment
   )
     throw new Error("Move does not open this unspent unit");
+  // The stored commitment is authoritative. Earlier receive requests can also
+  // be funded after activation, so their format cannot be inferred from height.
+  if (
+    move.kind === "payment" &&
+    direct &&
+    (legacy || move.source.commitment !== input.commitment)
+  ) {
+    const opening = receiveOwnerFromNonceHash(
+      { suite: move.source.suite, publicKey: move.publicKey },
+      move.nonceHash,
+    );
+    if (opening.commitment !== input.commitment)
+      throw new Error("Payment does not open the stored owner commitment");
+  } else if (move.source.commitment !== input.commitment) {
+    throw new Error("Move does not open this unspent unit");
+  }
   if (move.kind === "claim") {
     if (
       move.genesisHash !== network.genesisHash ||
@@ -195,6 +217,7 @@ export function checkUpgradeInput(
   } else {
     const now = heightTime(height);
     if (
+      move.destination.commitment === move.source.commitment ||
       move.expiry < now ||
       move.expiry - now > 86400000n ||
       move.expiry % 1000n !== 0n

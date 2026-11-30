@@ -73,6 +73,13 @@ check(
       upgrade: { ...network, executable: executable!, sha256: sha256! },
     };
     const old = new LedgerStore(config, db.url),
+      priorRelease = new LedgerStore(
+        {
+          ...active,
+          upgrade: { ...active.upgrade, directSpendHeight: undefined },
+        },
+        db.url,
+      ),
       writer = new LedgerStore(active, db.url),
       follower = new LedgerStore(active, replica.url);
     try {
@@ -97,7 +104,12 @@ check(
           createdHeight: ("0x" + h) as Hex,
         };
       }
+      await priorRelease.initialize();
       await writer.initialize();
+      await writer.initialize();
+      await expect(priorRelease.initialize()).rejects.toThrow(
+        "direct payment height",
+      );
       await follower.initialize("replica");
       for (const item of prefix) {
         expect(await writer.transfer(BigInt(item.height))).toEqual(item);
@@ -176,7 +188,12 @@ check(
     } finally {
       key.lock();
       other.lock();
-      await Promise.all([old.close(), writer.close(), follower.close()]);
+      await Promise.all([
+        old.close(),
+        priorRelease.close(),
+        writer.close(),
+        follower.close(),
+      ]);
       await Promise.all([db.drop(), replica.drop()]);
     }
   },

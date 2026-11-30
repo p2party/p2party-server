@@ -4,8 +4,14 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.4.0
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.5.0
 speak signaling protocol 5.
+
+## [0.5.0] — 2026-11-30
+
+Ciclostile (previously Testnet 1) accepts an ordinary signed payment from any unspent unit from height 4. Existing wallet backups, old public receive requests, genesis and history carry forward. The ledger client 0.3.0-testnet.0 and the operator grant command use a single payment. Tests cover both commitment derivations, live HTTP clients, lost replies and older self-claims. [Protocol rules, prior art and reproduction](src/ledger/v2/TESTNET1.md)
+
+The website redirect preflight accepts Terraform’s canonical string and boolean representations of the two activation flags. Production HTTP and www requests redirect to the HTTPS apex with paths and queries preserved.
 
 ## [0.4.0] — 2026-11-30
 

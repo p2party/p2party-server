@@ -59,10 +59,19 @@ class RedirectPreflight(unittest.TestCase):
         with patch.object(guard, "terraform_json", return_value=plan) as tf:
             self.assertEqual(guard.inputs(["apply", "-input=false", "deploy.plan"]), (ZONE, "test", RULESET))
             tf.assert_called_once_with([], ["show", "-json", "deploy.plan"])
+            variables["manage_frontend_www_redirect"]["value"] = "true"
+            self.assertEqual(guard.inputs(["apply", "deploy.plan"]), (ZONE, "test", RULESET))
+            for unknown in (None, 0, 1, "unknown"):
+                variables["manage_frontend_www_redirect"]["value"] = unknown
+                with self.assertRaises(guard.PreflightError):
+                    guard.inputs(["apply", "deploy.plan"])
+            variables["manage_frontend_www_redirect"]["value"] = True
             ownership["values"]["zone_id"] = "3" * 32
             with self.assertRaises(guard.PreflightError):
                 guard.inputs(["apply", "deploy.plan"])
             variables["manage_frontend_www_redirect"]["value"] = False
+            self.assertIsNone(guard.inputs(["apply", "deploy.plan"]))
+            variables["manage_frontend_www_redirect"]["value"] = "false"
             self.assertIsNone(guard.inputs(["apply", "deploy.plan"]))
 
     @unittest.skipUnless(shutil.which("terraform"), "Terraform CLI is required for the input-precedence test")

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import pg from "pg";
 
@@ -11,7 +11,6 @@ import {
   migrationNames,
   prismaMigrate,
   repositoryRoot,
-  type ThrowawayDatabase,
 } from "./throwawayPostgres";
 
 /** The migrations 0.1.4 shipped; they are pinned byte for byte elsewhere. */
@@ -67,11 +66,6 @@ const fingerprint = async (client: pg.Client) => ({
   ).rows,
 });
 
-const databases: ThrowawayDatabase[] = [];
-afterEach(async () => {
-  for (const database of databases.splice(0)) await database.drop();
-});
-
 describeWithThrowawayPostgres("re-running a migration after a failure", () => {
   test("each new migration runs again cleanly after a failure at every statement boundary", async () => {
     expect(added).toEqual([
@@ -91,50 +85,59 @@ describeWithThrowawayPostgres("re-running a migration after a failure", () => {
 
       // What a clean deploy from the same starting point produces.
       const reference = await freshDatabase(before);
-      databases.push(reference);
-      await seed(reference.client, row);
-      const clean = await prismaMigrate(reference.url, migrationNames);
-      expect(clean.exitCode, clean.output).toBe(0);
-      const expected = await fingerprint(reference.client);
+      let expected: Awaited<ReturnType<typeof fingerprint>>;
+      try {
+        await seed(reference.client, row);
+        const clean = await prismaMigrate(reference.url, migrationNames);
+        expect(clean.exitCode, clean.output).toBe(0);
+        expected = await fingerprint(reference.client);
+      } finally {
+        await reference.drop();
+      }
 
       // A failure after the first `committed` statements: those took effect,
       // Prisma recorded the migration as started and never finished.
       for (let committed = 0; committed <= parts.length; committed++) {
         const label = `${migration} after ${String(committed)} of ${String(parts.length)} statement(s)`;
         const database = await freshDatabase(before);
-        databases.push(database);
-        await seed(database.client, row);
-        for (const statement of parts.slice(0, committed))
-          await database.client.query(statement);
-        // An interrupted migration session rolls back its open transaction.
-        if (parts[0] === "BEGIN" && committed > 0 && committed < parts.length)
-          await database.client.query("ROLLBACK");
-        await database.client.query(
-          `INSERT INTO "_prisma_migrations" (id, checksum, migration_name, started_at, applied_steps_count, logs)
+        try {
+          await seed(database.client, row);
+          for (const statement of parts.slice(0, committed))
+            await database.client.query(statement);
+          // An interrupted migration session rolls back its open transaction.
+          if (parts[0] === "BEGIN" && committed > 0 && committed < parts.length)
+            await database.client.query("ROLLBACK");
+          await database.client.query(
+            `INSERT INTO "_prisma_migrations" (id, checksum, migration_name, started_at, applied_steps_count, logs)
            VALUES ($1, 'interrupted', $2, now(), 0, 'simulated failure')`,
-          [randomUUID(), migration],
-        );
+            [randomUUID(), migration],
+          );
 
-        // Identify the failed name as an operator would, even when later
-        // migrations have yet to run.
-        const unresolved = await database.client.query<{
-          migration_name: string;
-        }>(recoveryQuery);
-        expect(unresolved.rows, label).toEqual([{ migration_name: migration }]);
-        const resolve = await prismaMigrate(database.url, migrationNames, [
-          "migrate",
-          "resolve",
-          "--rolled-back",
-          unresolved.rows[0]!.migration_name,
-        ]);
-        expect(resolve.exitCode, `${label}: ${resolve.output}`).toBe(0);
-        const redeploy = await prismaMigrate(database.url, migrationNames);
-        expect(redeploy.exitCode, `${label}: ${redeploy.output}`).toBe(0);
-        expect(
-          (await database.client.query(recoveryQuery)).rows,
-          label,
-        ).toEqual([]);
-        expect(await fingerprint(database.client), label).toEqual(expected);
+          // Identify the failed name as an operator would, even when later
+          // migrations have yet to run.
+          const unresolved = await database.client.query<{
+            migration_name: string;
+          }>(recoveryQuery);
+          expect(unresolved.rows, label).toEqual([
+            { migration_name: migration },
+          ]);
+          const resolve = await prismaMigrate(database.url, migrationNames, [
+            "migrate",
+            "resolve",
+            "--rolled-back",
+            unresolved.rows[0]!.migration_name,
+          ]);
+          expect(resolve.exitCode, `${label}: ${resolve.output}`).toBe(0);
+          const redeploy = await prismaMigrate(database.url, migrationNames);
+          expect(redeploy.exitCode, `${label}: ${redeploy.output}`).toBe(0);
+          expect(
+            (await database.client.query(recoveryQuery)).rows,
+            label,
+          ).toEqual([]);
+          expect(await fingerprint(database.client), label).toEqual(expected);
+        } finally {
+          await database.drop();
+        }
       }
     }
   }, 300_000);

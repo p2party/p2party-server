@@ -35,6 +35,7 @@ export type NativeRpcSchema = [
       chainId: Hex;
       genesisHash: Hex;
       activationHeight: Hex | null;
+      directSpendHeight?: Hex | null;
       rulesDigest: Hex | null;
     };
   },

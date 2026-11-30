@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS p2party_ledger.protocol_upgrade (
   height bigint NOT NULL CHECK (height>0),
   rules bytea NOT NULL CHECK (octet_length(rules)=64)
 );
+ALTER TABLE p2party_ledger.protocol_upgrade ADD COLUMN IF NOT EXISTS direct_spend_height bigint
+  CHECK (direct_spend_height >= height);
 DO $$
 BEGIN
   IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='p2party_ledger.transfers'::regclass AND conname='transfers_known_size_v2') THEN

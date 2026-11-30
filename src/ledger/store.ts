@@ -135,7 +135,7 @@ export class LedgerStore {
         );
       await c.query(schema);
       const pinned = await c.query(
-        "SELECT height,rules FROM p2party_ledger.protocol_upgrade WHERE singleton",
+        "SELECT height,rules,direct_spend_height FROM p2party_ledger.protocol_upgrade WHERE singleton",
       );
       const upgrade = cfg.upgrade;
       if (pinned.rowCount) {
@@ -162,6 +162,24 @@ export class LedgerStore {
             BigInt(upgrade.activationHeight).toString(),
             bytes(upgrade.rulesDigest, 64),
           ],
+        );
+      }
+      const directHeight = upgrade?.directSpendHeight;
+      const storedDirect = pinned.rows[0]?.direct_spend_height;
+      if (storedDirect != null) {
+        if (!directHeight || BigInt(storedDirect) !== BigInt(directHeight))
+          throw new Error(
+            "Configured direct payment height differs from the stored ledger upgrade",
+          );
+      } else if (directHeight) {
+        const head = await c.query(
+          "SELECT height FROM p2party_ledger.chain WHERE singleton FOR UPDATE",
+        );
+        if (head.rows[0] && BigInt(head.rows[0].height) >= BigInt(directHeight))
+          throw new Error("Cannot activate direct payments retroactively");
+        await c.query(
+          "UPDATE p2party_ledger.protocol_upgrade SET direct_spend_height=$1 WHERE singleton",
+          [BigInt(directHeight).toString()],
         );
       }
       if (role === "replica" && !identity.initialized)

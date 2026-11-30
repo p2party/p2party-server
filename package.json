@@ -1,6 +1,6 @@
 {
   "name": "p2party-server",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Protocol-v5 signaling server for p2party WebRTC room meshes",
   "private": true,
   "license": "Apache-2.0",

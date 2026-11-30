@@ -497,6 +497,7 @@ async function call(
         chainId: store.config.chainId,
         genesisHash: "0x" + store.config.genesisHash,
         activationHeight: policy?.activationHeight ?? null,
+        directSpendHeight: policy?.directSpendHeight ?? null,
         rulesDigest: policy?.rulesDigest ?? null,
       };
     }

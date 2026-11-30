@@ -19,7 +19,6 @@ import {
   readHandle,
   receiveOwner,
   receiveOwnerV2,
-  signOwnershipClaim,
   signPaymentV2,
   signTransfer,
   testnet1Upgrade,
@@ -117,41 +116,61 @@ test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
       });
       expect(await ethers.send("demos_getProtocol", [])).toEqual(network);
 
-      const claim = await signOwnershipClaim(network, input, 4n, payer, nonce);
-      const claimId = await ethers.send("demos_sendRawTransfer", [claim]);
-      const claimReceipt = await viem.request({
-        method: "demos_getTransfer",
-        params: [claimId],
-      });
-      expect(claimReceipt?.outputId).toBe(
-        ledgerTransferIds(claim, chainId).outputId,
-      );
-      const upgraded = await viem.request({
-        method: "demos_getUnit",
-        params: [claimReceipt!.outputId],
-      });
-      const destination = receiveOwnerV2(chainId, receiver, receiverNonce);
+      // Both wallets can be offline at the boundary, with a receive request
+      // issued under the older commitment derivation.
+      const destination = receiveOwner(receiver, receiverNonce);
+      expect(await ethers.getBalance(readHandle(input), 3)).toBe(1n);
+      await expect(
+        signPaymentV2(
+          network,
+          input,
+          destination,
+          4n,
+          14n,
+          payer,
+          randomBytes(32),
+        ),
+      ).rejects.toThrow();
+      await expect(
+        signPaymentV2(
+          { ...network, directSpendHeight: "0x6" },
+          input,
+          destination,
+          4n,
+          14n,
+          payer,
+          nonce,
+        ),
+      ).rejects.toThrow();
       const payment = await signPaymentV2(
         network,
-        upgraded!,
+        input,
         destination,
-        5n,
+        4n,
         14n,
         payer,
         nonce,
       );
+      const tampered =
+        payment.slice(0, -2) + (payment.endsWith("00") ? "01" : "00");
+      await expect(
+        ethers.send("demos_sendRawTransfer", [tampered]),
+      ).rejects.toThrow();
+      expect((await writer.head()).height).toBe("0x3");
       const paymentId = await viem.request({
         method: "demos_sendRawTransfer",
         params: [payment],
       });
       const receipt = await ethers.send("demos_getTransfer", [paymentId]);
+      expect(receipt.height).toBe("0x4");
+      expect(receipt.inputId).toBe(input.id);
       expect(receipt.outputId).toBe(
         ledgerTransferIds(payment, chainId).outputId,
       );
       expect(
         await viem.getBalance({
           address: readHandle(destination),
-          blockNumber: 5n,
+          blockNumber: 4n,
         }),
       ).toBe(1n);
 
@@ -161,7 +180,7 @@ test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
         network,
         received,
         recipient,
-        6n,
+        5n,
         14n,
         receiver,
         receiverNonce,
@@ -173,14 +192,14 @@ test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
           params: [onward],
         }),
       ).toBe(onwardId);
-      expect(await ethers.getBalance(readHandle(destination), 6)).toBe(0n);
+      expect(await ethers.getBalance(readHandle(destination), 5)).toBe(0n);
       expect(
         await viem.getBalance({
           address: readHandle(recipient),
-          blockNumber: 6n,
+          blockNumber: 5n,
         }),
       ).toBe(1n);
-      expect((await writer.head()).height).toBe("0x6");
+      expect((await writer.head()).height).toBe("0x5");
     } finally {
       ethers?.destroy();
       listener?.stop(true);
