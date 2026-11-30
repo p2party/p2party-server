@@ -1,5 +1,5 @@
 import { hasTransferHexLength, signatureSuites, type Suite } from "./suites.js";
-import { nativeHash, nativeKeccak } from "../native/wallet.mjs";
+import { nativeHash, nativeKeccak, nativeOwner } from "../native/wallet.mjs";
 import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils.js";
 
 export type Hex = `0x${string}`;
@@ -16,6 +16,8 @@ export type TransferReceipt = {
   height: Hex;
   inputId: Hex;
   outputId: Hex;
+  /** Present on atomic payouts. outputId is the ID at index zero. */
+  outputCount?: number;
   wire: Hex;
 };
 export type LocalSigner = {
@@ -54,6 +56,33 @@ export function tagged(tag: string, data: Uint8Array) {
   return nativeHash(tag, data);
 }
 export const sha512 = (data: Uint8Array) => nativeHash("", data);
+export function heightTime(height: bigint) {
+  if (height < 0n || height > 0xffffffffffffffffn / 1000n)
+    throw new RangeError("Height exceeds the Hazel consensus clock");
+  return height * 1000n;
+}
+export function receiveOwnerV2FromNonceHash(
+  chainId: Hex,
+  signer: Pick<LocalSigner, "suite" | "publicKey">,
+  nonceHash: Uint8Array,
+): Owner {
+  if (
+    nonceHash.length !== 64 ||
+    signer.publicKey.length !== lengths(signer.suite).key
+  )
+    throw new Error("Invalid ownership opening");
+  return {
+    suite: signer.suite,
+    commitment: hex(
+      nativeOwner(
+        bytes(chainId, 32),
+        signer.suite,
+        nonceHash,
+        sha512(signer.publicKey),
+      ),
+    ),
+  };
+}
 export function normalizeOwner(owner: Owner): Owner {
   lengths(owner.suite);
   return { suite: owner.suite, commitment: hex(bytes(owner.commitment, 64)) };

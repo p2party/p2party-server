@@ -1,12 +1,15 @@
-import { nativeOwner, nativeStatement } from "../native/wallet.mjs";
+import { nativeStatement } from "../native/wallet.mjs";
+import { isPayoutHex, parsePayout, payoutOutputId } from "./payout.js";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   bytes,
   hex,
+  heightTime,
   lengths,
   normalizeOwner,
   quantity,
   receiveOwnerFromNonceHash,
+  receiveOwnerV2FromNonceHash as upgradedOwner,
   sha512,
   tagged,
   transferIds,
@@ -35,12 +38,7 @@ export type UpgradeNetwork = {
 };
 const claimTag = "p2party/ledger/v2/claim";
 const moveTag = "p2party/ledger/v2/move";
-const maxHeight = 0xffffffffffffffffn / 1000n;
-export function heightTime(height: bigint) {
-  if (height < 0n || height > maxHeight)
-    throw new RangeError("Height exceeds the Hazel consensus clock");
-  return height * 1000n;
-}
+export { heightTime } from "./wire.js";
 function u64(value: bigint) {
   if (value < 0n || value > 0xffffffffffffffffn)
     throw new RangeError("Invalid uint64");
@@ -50,28 +48,6 @@ function u64(value: bigint) {
 }
 const hash = (tag: string, ...parts: Uint8Array[]) =>
   tagged(tag, concatBytes(...parts));
-function upgradedOwner(
-  chainId: Hex,
-  signer: Pick<LocalSigner, "suite" | "publicKey">,
-  nonceHash: Uint8Array,
-): Owner {
-  if (
-    nonceHash.length !== 64 ||
-    signer.publicKey.length !== lengths(signer.suite).key
-  )
-    throw new Error("Invalid ownership opening");
-  return {
-    suite: signer.suite,
-    commitment: hex(
-      nativeOwner(
-        bytes(chainId, 32),
-        signer.suite,
-        nonceHash,
-        sha512(signer.publicKey),
-      ),
-    ),
-  };
-}
 export function receiveOwnerV2(
   chainId: Hex,
   signer: Pick<LocalSigner, "suite" | "publicKey">,
@@ -226,6 +202,15 @@ export function checkUpgradeInput(
   }
 }
 export function ledgerTransferIds(wire: Hex, chainId: Hex) {
+  if (isPayoutHex(wire)) {
+    const move = parsePayout(bytes(wire, (wire.length - 2) / 2), chainId);
+    return {
+      id: move.id,
+      inputId: move.inputId,
+      outputId: payoutOutputId(move.id, 0),
+      outputCount: move.outputs.length,
+    };
+  }
   if (!wire?.startsWith("0x50")) return transferIds(wire, chainId);
   if (!hasUpgradeHexLength(wire.length))
     throw new Error("Invalid upgraded transfer width");

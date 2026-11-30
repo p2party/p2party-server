@@ -69,3 +69,16 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER enforce_transfer_version BEFORE INSERT ON p2party_ledger.transfers
   FOR EACH ROW EXECUTE FUNCTION p2party_ledger.check_transfer_version();
+
+ALTER TABLE p2party_ledger.protocol_upgrade ADD COLUMN IF NOT EXISTS payout_height bigint CHECK (payout_height >= height);
+CREATE OR REPLACE FUNCTION p2party_ledger.check_payout_height() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF substring(NEW.wire from 1 for 4)=decode('504c0301','hex') AND NOT EXISTS
+    (SELECT FROM p2party_ledger.protocol_upgrade WHERE singleton AND payout_height<=NEW.height) THEN
+    RAISE EXCEPTION 'Payouts are disabled at this height' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER enforce_payout_height BEFORE INSERT ON p2party_ledger.transfers
+  FOR EACH ROW EXECUTE FUNCTION p2party_ledger.check_payout_height();

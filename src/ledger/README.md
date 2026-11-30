@@ -1,6 +1,6 @@
 # Native transfer validator
 
-The signaling process can expose a JSON-RPC 2.0 transfer validator backed by PostgreSQL. Each accepted transfer spends one existing unit, retains its weight, creates a unit under a fresh owner commitment, and appends its signed native bytes at the next height. The same database orders submissions across signaling workers. This stage has local committed heights. Consensus, staking, finality and minting are outside the protocol implemented here.
+The signaling process can expose a JSON-RPC 2.0 transfer validator backed by PostgreSQL. On Hazel each transfer spends one unit and credits its weight to one fresh owner commitment. A separately funded ledger can activate a payment that divides one input among up to 1,024 recipients. The same database orders submissions across signaling workers. Recipients can recover their individual units by commitment and spend them after reconnecting. [Payout format, activation and replay](../../tools/ledger-width.md#one-signed-payout-on-a-funded-network)
 
 The local fixed-committee experiment certifies batches, orders their committed causal history using Bullshark anchors, and collects separate signatures over independently replayed execution roots. [Ordering protocol and tests](../../tools/ordering/README.md)
 

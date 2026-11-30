@@ -59,6 +59,7 @@ export type LedgerConfig = {
     executable: string;
     sha256: string;
     rulesDigest: string;
+    payoutHeight?: `0x${string}`;
   };
 };
 
@@ -228,20 +229,39 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
   };
   const genesisHash = genesisFingerprint(config);
   let upgrade: LedgerConfig["upgrade"];
-  if (env.LEDGER_V2_ACTIVATION_HEIGHT !== undefined) {
+  const payoutPin = env.LEDGER_PAYOUT_GENESIS_SHA256;
+  if (
+    payoutPin !== undefined ||
+    env.LEDGER_V2_ACTIVATION_HEIGHT !== undefined
+  ) {
+    const funded = payoutPin !== undefined;
+    const validNetwork = funded
+      ? payoutPin === genesisHash &&
+        chainId !== testnet1Upgrade.chainId &&
+        env.LEDGER_V2_ACTIVATION_HEIGHT === "1"
+      : env.LEDGER_V2_ACTIVATION_HEIGHT === "4" &&
+        chainId === testnet1Upgrade.chainId &&
+        "0x" + genesisHash === testnet1Upgrade.genesisHash;
     if (
-      env.LEDGER_V2_ACTIVATION_HEIGHT !== "4" ||
-      chainId !== testnet1Upgrade.chainId ||
-      "0x" + genesisHash !== testnet1Upgrade.genesisHash ||
+      !validNetwork ||
       !env.LEDGER_V2_WORKER ||
       !isAbsolute(env.LEDGER_V2_WORKER) ||
       !/^[0-9a-f]{64}$/.test(env.LEDGER_V2_SHA256 ?? "")
     )
       throw new Error(
-        "Invalid Hazel upgrade identity, height or native worker pin",
+        funded
+          ? "Invalid funded payout genesis, height or native worker pin"
+          : "Invalid Hazel upgrade identity, height or native worker pin",
       );
     upgrade = {
       ...testnet1Upgrade,
+      ...(funded && {
+        chainId: chainId as `0x${string}`,
+        genesisHash: `0x${genesisHash}` as const,
+        activationHeight: "0x1" as const,
+        directSpendHeight: "0x1" as const,
+        payoutHeight: "0x1" as const,
+      }),
       executable: env.LEDGER_V2_WORKER,
       sha256: env.LEDGER_V2_SHA256!,
     };

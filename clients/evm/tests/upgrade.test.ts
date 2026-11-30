@@ -1,7 +1,8 @@
 // Cross the announced boundary using the built package and the two public client APIs.
 import { test, expect } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { JsonRpcProvider } from "ethers";
+import { BrowserProvider, JsonRpcProvider } from "ethers";
+import { checkPayoutPostgres } from "../../../tests/ledgerPayoutPostgres";
 import { createPublicClient, http, rpcSchema } from "viem";
 import {
   freshDatabase,
@@ -15,6 +16,7 @@ import { LedgerStore } from "../../../src/ledger/store";
 import { ledgerRpc } from "../../../src/ledger/rpc";
 import { openNativeKey } from "../native/wallet.mjs";
 import {
+  createLedgerTransport,
   ledgerTransferIds,
   readHandle,
   receiveOwner,
@@ -31,6 +33,45 @@ import {
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER;
 const executable = process.env.P2PARTY_TEST_V2_WORKER;
 const sha256 = process.env.P2PARTY_TEST_V2_SHA256;
+
+test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
+  "ethers and viem recover a 1,024-output receipt and its last credit",
+  () =>
+    checkPayoutPostgres(
+      async ({ url, chainId, rpcChainId, wire, id, lastUnit }) => {
+        const ethers = new BrowserProvider(
+          await createLedgerTransport({ url, chainId, rpcChainId }),
+        );
+        const viem = createPublicClient({
+          transport: http(url),
+          rpcSchema: rpcSchema<NativeRpcSchema>(),
+        });
+        try {
+          expect(await ethers.send("demos_sendRawTransfer", [wire])).toBe(id);
+          expect(
+            await viem.request({
+              method: "demos_sendRawTransfer",
+              params: [wire],
+            }),
+          ).toBe(id);
+          const receipt = await ethers.send("demos_getTransfer", [id]);
+          expect(receipt.outputCount).toBe(1024);
+          expect(
+            await viem.request({
+              method: "demos_getTransferByHeight",
+              params: ["0x1"],
+            }),
+          ).toEqual(receipt);
+          expect(
+            await viem.request({ method: "demos_getUnit", params: [lastUnit] }),
+          ).toMatchObject({ id: lastUnit, weight: "0x1" });
+        } finally {
+          ethers.destroy();
+        }
+      },
+    ),
+  60000,
+);
 
 test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
   "ethers and viem submit and recover format-2 payments through the HTTP validator",

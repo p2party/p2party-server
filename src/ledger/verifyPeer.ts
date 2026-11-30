@@ -1,5 +1,6 @@
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
 import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
+import { isPayoutHex, MAX_PAYOUT_OUTPUTS } from "../../clients/evm/src/payout";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { ReceiptFrontier } from "./receiptFrontier";
 import { bytes, hex, hexQuantity, ledgerConfig, quantity } from "./config";
-import { ledgerRpc } from "./rpc";
+import { ledgerBodyLimit, ledgerRpc } from "./rpc";
 import { LedgerStore } from "./store";
 
 function object(value: unknown): Record<string, unknown> {
@@ -36,7 +37,7 @@ function peerUrl(endpoint: string) {
   return url;
 }
 
-function localPeer(endpoint: string) {
+function localPeer(endpoint: string, receiptLimit: number) {
   const url = peerUrl(endpoint);
   let id = 0;
   return async (method: string, params: string[] = []) => {
@@ -57,7 +58,7 @@ function localPeer(endpoint: string) {
         const { value, done } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > 68 * 1024)
+        if (size > receiptLimit)
           throw new Error("Peer RPC response exceeds the receipt limit");
         chunks.push(value);
       }
@@ -85,7 +86,7 @@ export async function verifyPeer(
     record?: (id: Buffer) => void;
   } = {},
 ) {
-  const ask = localPeer(endpoint);
+  const ask = localPeer(endpoint, ledgerBodyLimit(store.config));
   const head = object(await ask("demos_getHead"));
   const identity = await ask("demos_getGenesisHash");
   if (
@@ -143,15 +144,27 @@ export async function verifyPeer(
       typeof peer.wire !== "string" ||
       !(
         hasTransferHexLength(peer.wire.length) ||
-        (store.config.upgrade && hasUpgradeHexLength(peer.wire.length))
+        (store.config.upgrade && hasUpgradeHexLength(peer.wire.length)) ||
+        (store.config.upgrade?.payoutHeight && isPayoutHex(peer.wire))
       )
     )
       throw new Error("Peer supplied an invalid receipt or a gap in history");
+    const count = peer.outputCount;
+    if (
+      isPayoutHex(peer.wire)
+        ? typeof count !== "number" ||
+          !Number.isInteger(count) ||
+          count < 1 ||
+          count > MAX_PAYOUT_OUTPUTS
+        : count !== undefined
+    )
+      throw new Error("Peer supplied an invalid receipt output count");
     const expected = {
       height: n,
       id: bytes(peer.id, 64),
       inputId: bytes(peer.inputId, 64),
       outputId: bytes(peer.outputId, 64),
+      outputCount: count as number | undefined,
     };
     const wire = bytes(peer.wire, (peer.wire.length - 2) / 2);
     if (n > previous) await store.submit(wire, expected);
@@ -161,6 +174,7 @@ export async function verifyPeer(
       local.id !== peer.id ||
       local.wire !== peer.wire ||
       local.outputId !== peer.outputId ||
+      local.outputCount !== peer.outputCount ||
       local.inputId !== peer.inputId
     )
       throw new Error(

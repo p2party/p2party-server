@@ -1,17 +1,22 @@
 import { hasTransferHexLength, isSuite } from "../../clients/evm/src/suites.ts";
 import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
+import { isPayoutHex, MAX_PAYOUT_OUTPUTS } from "../../clients/evm/src/payout";
 import {
   bytes,
   hexQuantity,
   invalidParams,
   quantity,
   RpcError,
+  type LedgerConfig,
 } from "./config";
 import { LedgerStore, busy } from "./store";
 import { ethRead } from "./ethReads";
 
 const responseHeaders = { "cache-control": "no-store" };
-const maxBody = 68 * 1024;
+const normalBodyBytes = 68 * 1024;
+/** Includes hex expansion and the JSON envelope of the largest permitted payout. */
+export const ledgerBodyLimit = (config: LedgerConfig) =>
+  config.upgrade?.payoutHeight ? 208 * 1024 : normalBodyBytes;
 /**
  * A request body must arrive whole within this: 68 KiB at 34 KiB/s, about
  * 272 kbit/s, slower than any link a wallet would use. The body is read
@@ -126,7 +131,7 @@ const parseBody = (body: Buffer): unknown =>
   JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
 
 /** The body's bytes, whole, within RPC_BODY_DEADLINE_MS and maxBody. */
-async function readBody(request: Request): Promise<Buffer> {
+async function readBody(request: Request, maxBody: number): Promise<Buffer> {
   if (Number(request.headers.get("content-length")) > maxBody)
     throw new RangeError();
   if (!request.body) throw new SyntaxError();
@@ -499,6 +504,10 @@ async function call(
         activationHeight: policy?.activationHeight ?? null,
         directSpendHeight: policy?.directSpendHeight ?? null,
         rulesDigest: policy?.rulesDigest ?? null,
+        ...(policy?.payoutHeight && {
+          payoutHeight: policy.payoutHeight,
+          maxPayoutOutputs: MAX_PAYOUT_OUTPUTS,
+        }),
       };
     }
     case "demos_getGenesisHash":
@@ -545,7 +554,8 @@ async function call(
         typeof raw !== "string" ||
         !(
           hasTransferHexLength(raw.length) ||
-          (store.config.upgrade && hasUpgradeHexLength(raw.length))
+          (store.config.upgrade && hasUpgradeHexLength(raw.length)) ||
+          (store.config.upgrade?.payoutHeight && isPayoutHex(raw))
         )
       )
         throw invalidParams();
@@ -617,7 +627,11 @@ const needsDispatch = (req: unknown, readOnly: boolean): boolean => {
  * needs.
  */
 export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
-  const bodies = new Slots(RPC_BODIES_PER_SOURCE, RPC_BODIES);
+  const maxBody = ledgerBodyLimit(store.config);
+  const bodies = new Slots(
+    RPC_BODIES_PER_SOURCE,
+    Math.floor((RPC_BODIES * normalBodyBytes) / maxBody),
+  );
   // The total is the one above; this counts per aggregate only.
   const aggregateBodies = new Slots(RPC_BODIES_PER_AGGREGATE, Infinity);
   const coarseBodies = new Slots(RPC_BODIES_PER_COARSE_PREFIX, Infinity);
@@ -724,7 +738,7 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
     let body!: Buffer;
     let input: unknown;
     try {
-      body = await readBody(request);
+      body = await readBody(request, maxBody);
       input = parseBody(body);
     } catch (e) {
       if (request.signal.aborted) return new Response(null, { status: 499 });

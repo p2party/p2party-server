@@ -1,6 +1,6 @@
 import { ledgerConfig } from "./ledger/config";
 import { LedgerStore } from "./ledger/store";
-import { ledgerRpc } from "./ledger/rpc";
+import { ledgerBodyLimit, ledgerRpc } from "./ledger/rpc";
 import { requireSignalingHost } from "./utils/loginProof";
 import { P2PartyWS, SHUTDOWN_DEADLINE_MS } from "./wsServer";
 import { prisma } from "./prismaClient";
@@ -110,6 +110,7 @@ wsServer = new P2PartyWS(
   signalingHost,
   ledger && ledgerRpc(ledger),
   workerLease.allowsTraffic,
+  ledger && ledgerBodyLimit(ledger.config),
 );
 
 // Release this instance's peer claims and routing rows on the way out, so a

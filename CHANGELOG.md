@@ -4,10 +4,12 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.5.0
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.6.0
 speak signaling protocol 5.
 
-## Unreleased
+## [0.6.0] — 2026-11-30
+
+Add an opt-in atomic payout for separately funded ledgers and release the ethers/viem client 0.4.0-testnet.1. A signer authorizes up to 1,024 ordinary credits, their amounts and their order. The PostgreSQL validator writes the receipt and all outputs together. A replica verifies the signature and reconstructs the credits from the signed bytes. Hazel continues to serve its 128 indivisible units under its height-4 rules. [Protocol, timing data and tests](tools/ledger-width.md#one-signed-payout-on-a-funded-network)
 
 - Verify payouts and consolidation for 1,024 and 4,096 recipient keys with the native v2 worker. Publish raw byte and signature-check measurements for designing atomic bulk payments. [Study and reproduction](tools/ledger-width.md)
 

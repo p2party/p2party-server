@@ -1,5 +1,6 @@
 import { nativeKeccak } from "../../clients/evm/native/wallet.mjs";
 import { validateUpgrade } from "./v2/upgrade";
+import { validatePayout } from "./payout";
 import { createVerifierPool, type VerifierPool } from "./v2/verifierPool";
 import { Pool, type PoolClient } from "pg";
 import { postgresConnection } from "../db/ssl";
@@ -135,7 +136,7 @@ export class LedgerStore {
         );
       await c.query(schema);
       const pinned = await c.query(
-        "SELECT height,rules,direct_spend_height FROM p2party_ledger.protocol_upgrade WHERE singleton",
+        "SELECT height,rules,direct_spend_height,payout_height FROM p2party_ledger.protocol_upgrade WHERE singleton",
       );
       const upgrade = cfg.upgrade;
       if (pinned.rowCount) {
@@ -184,6 +185,30 @@ export class LedgerStore {
       }
       if (role === "replica" && !identity.initialized)
         await c.query("CREATE TABLE p2party_ledger.replica ()");
+      const payoutHeight = upgrade?.payoutHeight;
+      const storedPayout = pinned.rows[0]?.payout_height;
+      if (storedPayout != null) {
+        if (!payoutHeight || BigInt(storedPayout) !== BigInt(payoutHeight))
+          throw new Error(
+            "Configured payout height differs from the stored ledger upgrade",
+          );
+      } else if (payoutHeight) {
+        const head = await c.query(
+          "SELECT height FROM p2party_ledger.chain WHERE singleton FOR UPDATE",
+        );
+        if (head.rows[0] && BigInt(head.rows[0].height) >= BigInt(payoutHeight))
+          throw new Error("Cannot activate payouts retroactively");
+        // Widen the wire constraint only on the network activating this format.
+        await c.query(`ALTER TABLE p2party_ledger.transfers DROP CONSTRAINT transfers_known_wire,
+          ADD CONSTRAINT transfers_known_wire_v3 CHECK (
+            (get_byte(wire,0)=1 AND octet_length(wire) IN (5505,16516,7463,30100))
+            OR (get_byte(wire,0)=80 AND get_byte(wire,2)=2 AND octet_length(wire) BETWEEN 212 AND 32768)
+            OR (substring(wire from 1 for 4)=decode('504c0301','hex') AND octet_length(wire) BETWEEN 5522 AND 105819))`);
+        await c.query(
+          "UPDATE p2party_ledger.protocol_upgrade SET payout_height=$1 WHERE singleton",
+          [BigInt(payoutHeight).toString()],
+        );
+      }
       const existing = await c.query<{
         chain_id: Buffer;
         genesis_hash: Buffer;
@@ -318,6 +343,8 @@ export class LedgerStore {
           height: hexQuantity(r.height),
           inputId: hex(r.input_id),
           outputId: hex(r.output_id),
+          ...(r.wire[0] === 80 &&
+            r.wire[2] === 3 && { outputCount: r.wire.readUInt16BE(54) }),
           wire: hex(r.wire),
         }
       : null;
@@ -329,13 +356,15 @@ export class LedgerStore {
       id: Buffer;
       inputId: Buffer;
       outputId: Buffer;
+      outputCount?: number;
     },
     signal?: AbortSignal,
   ) {
     // This unauthenticated field is only a lookup hint. The native verifier
     // authenticates the complete wire against the independently loaded unit.
     const upgraded = wire[0] === 80;
-    const offset = upgraded ? (wire[1] === 67 ? 75 : 56) : 34;
+    const payout = upgraded && wire[1] === 76 && wire[2] === 3;
+    const offset = payout ? 58 : upgraded ? (wire[1] === 67 ? 75 : 56) : 34;
     const inputId = wire.subarray(offset, offset + 64);
     for (let attempt = 0; attempt < 3; attempt++) {
       signal?.throwIfAborted();
@@ -367,23 +396,47 @@ export class LedgerStore {
         Boolean(policy && height >= BigInt(policy.activationHeight))
       )
         throw rejected();
-      const out =
-        upgraded && policy && this.worker
-          ? await validateUpgrade(
-              this.config,
-              policy,
-              this.worker,
-              height,
-              input,
-              wire,
-            )
-          : await validateTransfer(this.config, height, input, wire, signal);
+      let move;
+      if (payout) {
+        if (!policy?.payoutHeight || !this.worker) throw rejected();
+        move = await validatePayout(
+          this.config,
+          { ...policy, payoutHeight: policy.payoutHeight },
+          this.worker,
+          height,
+          input,
+          wire,
+        );
+      } else {
+        const single =
+          upgraded && policy && this.worker
+            ? await validateUpgrade(
+                this.config,
+                policy,
+                this.worker,
+                height,
+                input,
+                wire,
+              )
+            : await validateTransfer(this.config, height, input, wire, signal);
+        move = {
+          id: single.id,
+          outputs: [{ ...single, weight: input.weight }],
+        };
+      }
+      const { id, outputs } = move,
+        first = outputs[0]!.outputId;
       signal?.throwIfAborted();
       if (
         expected &&
-        (!out.id.equals(expected.id) || !out.outputId.equals(expected.outputId))
+        (!id.equals(expected.id) ||
+          !first.equals(expected.outputId) ||
+          expected.outputCount !== (payout ? outputs.length : undefined))
       )
         throw new Error("Peer receipt disagrees with native verification");
+      const handles = outputs.map((o) =>
+        handle(o.suite, o.commitment).toString("hex"),
+      );
       try {
         const committed = await this.transaction(async (c) => {
           signal?.throwIfAborted();
@@ -400,24 +453,26 @@ export class LedgerStore {
           if (spent.rowCount !== 1) throw rejected();
           signal?.throwIfAborted();
           await c.query(
-            "INSERT INTO p2party_ledger.units(id,weight,suite,commitment,created,read_handle) VALUES($1,$2,$3,$4,$5,$6)",
+            `INSERT INTO p2party_ledger.units(id,weight,suite,commitment,created,read_handle)
+             SELECT decode(o.id,'hex'),o.weight,o.suite,decode(o.commitment,'hex'),$5,decode(o.handle,'hex')
+             FROM unnest($1::text[],$2::numeric[],$3::smallint[],$4::text[],$6::text[]) AS o(id,weight,suite,commitment,handle)`,
             [
-              out.outputId,
-              input.weight,
-              out.suite,
-              out.commitment,
+              outputs.map((o) => o.outputId.toString("hex")),
+              outputs.map((o) => o.weight),
+              outputs.map((o) => o.suite),
+              outputs.map((o) => o.commitment.toString("hex")),
               height.toString(),
-              handle(out.suite, out.commitment),
+              handles,
             ],
           );
           signal?.throwIfAborted();
           await c.query(
             "INSERT INTO p2party_ledger.transfers(id,height,input_id,output_id,wire) VALUES($1,$2,$3,$4,$5)",
-            [out.id, height.toString(), inputId, out.outputId, wire],
+            [id, height.toString(), inputId, first, wire],
           );
           return true;
         }, signal);
-        if (committed) return hex(out.id);
+        if (committed) return hex(id);
       } catch (e) {
         if (e && typeof e === "object" && "code" in e) {
           if (e.code === "23505") throw rejected();

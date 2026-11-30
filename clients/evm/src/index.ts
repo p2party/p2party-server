@@ -1,6 +1,7 @@
 import type { Suite } from "./suites.js";
 import { ledgerTransferIds } from "./upgrade.js";
 export * from "./upgrade.js";
+export * from "./payout.js";
 export const nativeCurrency = {
   name: "P2Party",
   symbol: "P2PARTY",
@@ -37,6 +38,8 @@ export type NativeRpcSchema = [
       activationHeight: Hex | null;
       directSpendHeight?: Hex | null;
       rulesDigest: Hex | null;
+      payoutHeight?: Hex;
+      maxPayoutOutputs?: number;
     };
   },
   { Method: "demos_chainId"; Parameters: []; ReturnType: Hex },
@@ -188,6 +191,8 @@ export async function createLedgerTransport(options: {
           r.id !== ids.id ||
           r.inputId !== ids.inputId ||
           r.outputId !== ids.outputId ||
+          r.outputCount !==
+            ("outputCount" in ids ? ids.outputCount : undefined) ||
           (method === "demos_getTransfer" ? r.id : r.height) !== params[0]
         )
           throw new Error("Invalid native transfer receipt");

@@ -85,11 +85,12 @@ export class P2PartyWS {
       coarse: string,
     ) => Promise<Response>,
     canServe: () => boolean = () => true,
+    ledgerBodyBytes = 68 * 1024,
   ) {
     this.server = Bun.serve({
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
       idleTimeout: 15,
-      ...(ledgerHandler && { maxRequestBodySize: 68 * 1024 }),
+      ...(ledgerHandler && { maxRequestBodySize: ledgerBodyBytes }),
       websocket: {
         open: (ws: P2PartyWSClient) => {
           this.sockets.add(ws);

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { registerPayoutCodecTests } from "./ledgerPayoutCodec";
+import { checkPayoutPostgres } from "./ledgerPayoutPostgres";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -26,6 +28,8 @@ import {
 } from "../src/ledger/config";
 import { LedgerStore } from "../src/ledger/store";
 
+registerPayoutCodecTests();
+
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
   executable = process.env.P2PARTY_TEST_V2_WORKER,
   sha256 = process.env.P2PARTY_TEST_V2_SHA256;
@@ -33,6 +37,11 @@ const check = test.skipIf(
   !throwawayServerUrl || !verifier || !executable || !sha256,
 );
 const raw = (wire: string) => Buffer.from(wire.slice(2), "hex");
+check(
+  "one signed HTTP payout creates 1,024 spendable credits, rolls back a late conflict and replays on PostgreSQL",
+  () => checkPayoutPostgres(),
+  60000,
+);
 check(
   "an in-place upgrade preserves the old receipts, verifies possession, and serializes claim and payment races",
   async () => {
