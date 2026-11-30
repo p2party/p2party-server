@@ -14,6 +14,10 @@ V2 payments use libdemos's `PL` wire format and the `p2party/ledger/v2/move` sig
 
 Call `demos_getProtocol` to read the activation height, genesis fingerprint and native rules digest. Submit signed bytes through `demos_sendRawTransfer`. The existing height and ID receipt lookups work across the boundary. Each read handle identifies one public commitment. The wallet adds up its individual commitments locally.
 
+## Check both wallet transports
+
+A loopback validator with PostgreSQL accepted an ownership claim through ethers, an ML-DSA-65 payment through viem and an SLH-DSA-SHA2-192s payment through ethers. Both clients read the same output balances. Resubmitting the last payment through viem returned its original ID. The test uses fresh keys and a disposable genesis. To reproduce it, build the client with `npm --prefix clients/evm ci` and `npm --prefix clients/evm run build`. Set `P2PARTY_TEST_POSTGRES_URL` to the isolated loopback fixture and supply `P2PARTY_TEST_LEDGER_VERIFIER`, `P2PARTY_TEST_V2_WORKER` and `P2PARTY_TEST_V2_SHA256` for the native executables. Run `bun --no-env-file test clients/evm/tests/upgrade.test.ts`. [Executable cross-client test](../../../clients/evm/tests/upgrade.test.ts)
+
 ## Crypto providers
 
 Bun supplies SHA-512. Node uses its built-in crypto provider. The browser uses Web Crypto for AES-GCM, randomness, asynchronous SHA-512 and ML-DSA operations supported by its runtime. The portable wallet carries the libdemos C implementation and OpenSSL 3.5.9 compiled to WebAssembly for missing primitives and synchronous operations. Ethereum read handles require original Keccak-256. The published worker includes OpenSSL and verifies signatures as an unprivileged process. [Bun, CryptoHasher](https://bun.com/docs/runtime/hashing) · [Node.js, Web Crypto API](https://nodejs.org/api/webcrypto.html) · [Portable native worker](https://github.com/p2party/libdemos/releases/tag/ledger-worker-v2-preview.2)
