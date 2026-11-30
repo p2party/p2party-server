@@ -1,6 +1,3 @@
-import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
-import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
-import { isPayoutHex } from "../../clients/evm/src/payout";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -10,72 +7,11 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { checkPeer, localPeer, peerUrl, verifyReceipt } from "./peer";
 import { ReceiptFrontier } from "./receiptFrontier";
 import { bytes, hex, hexQuantity, ledgerConfig, quantity } from "./config";
 import { ledgerBodyLimit, ledgerRpc } from "./rpc";
 import { LedgerStore } from "./store";
-
-function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Expected a JSON object from the peer");
-  return value as Record<string, unknown>;
-}
-
-// The development command contacts the explicit local peer only. Each response
-// is capped while streaming, including when no Content-Length is supplied.
-function peerUrl(endpoint: string) {
-  const url = new URL(endpoint);
-  if (
-    !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) ||
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw new Error("Supply the local peer's loopback RPC URL");
-  return url;
-}
-
-function localPeer(endpoint: string, receiptLimit: number) {
-  const url = peerUrl(endpoint);
-  let id = 0;
-  return async (method: string, params: string[] = []) => {
-    const requestId = ++id;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }),
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok || !response.body) throw new Error("Peer RPC unavailable");
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > receiptLimit)
-          throw new Error("Peer RPC response exceeds the receipt limit");
-        chunks.push(value);
-      }
-    } finally {
-      await reader.cancel();
-    }
-    const result = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    if (
-      result.id !== requestId ||
-      result.jsonrpc !== "2.0" ||
-      result.error ||
-      !Object.hasOwn(result, "result")
-    )
-      throw new Error("Invalid peer RPC response");
-    return result.result;
-  };
-}
 
 export async function verifyPeer(
   store: LedgerStore,
@@ -87,37 +23,7 @@ export async function verifyPeer(
   } = {},
 ) {
   const ask = localPeer(endpoint, ledgerBodyLimit(store.config));
-  const head = object(await ask("demos_getHead"));
-  const identity = await ask("demos_getGenesisHash");
-  if (
-    head.chainId !== store.config.chainId ||
-    identity !== "0x" + store.config.genesisHash
-  )
-    throw new Error("Peer chain or genesis does not match local configuration");
-  if (store.config.suiteRetirements?.length) {
-    const policy = object(await ask("demos_getSuitePolicy"));
-    const expected = store.config.suiteRetirements;
-    const remote = policy.retirements;
-    if (
-      policy.chainId !== head.chainId ||
-      policy.genesisHash !== identity ||
-      !Array.isArray(remote) ||
-      remote.length !== expected.length ||
-      !expected.every((rule) =>
-        remote.some(
-          (r: Record<string, unknown>) =>
-            r &&
-            r.suite === rule.suite &&
-            r.stopReceivingAt === rule.stopReceivingAt &&
-            r.stopSpendingAt === rule.stopSpendingAt,
-        ),
-      )
-    )
-      throw new Error(
-        "Peer suite retirements differ from the locally pinned policy",
-      );
-  }
-  const peerHeight = quantity(head.height);
+  const { peerHeight, identity } = await checkPeer(store, ask);
   const previous = quantity((await store.head()).height);
   if (peerHeight < previous)
     throw new Error("Peer head is behind the locally accepted history");
@@ -160,62 +66,22 @@ export async function verifyPeer(
   };
   checkAnchor(0n);
   for (let n = 1n; n <= height; ++n) {
-    const number = hexQuantity(n);
-    const peer = object(await ask("demos_getTransferByHeight", [number]));
-    const payout =
-      store.config.upgrade?.payoutHeight &&
-      isPayoutHex(peer.wire, store.config.upgrade.payoutWireBytes);
-    if (
-      peer.height !== number ||
-      typeof peer.wire !== "string" ||
-      !(
-        hasTransferHexLength(peer.wire.length) ||
-        (store.config.upgrade && hasUpgradeHexLength(peer.wire.length)) ||
-        payout
-      )
-    )
-      throw new Error("Peer supplied an invalid receipt or a gap in history");
-    const count = peer.outputCount;
-    if (
-      payout
-        ? typeof count !== "number" ||
-          !Number.isInteger(count) ||
-          count < 1 ||
-          count !== Number.parseInt(peer.wire.slice(110, 114), 16)
-        : count !== undefined
-    )
-      throw new Error("Peer supplied an invalid receipt output count");
-    const expected = {
-      height: n,
-      id: bytes(peer.id, 64),
-      inputId: bytes(peer.inputId, 64),
-      outputId: bytes(peer.outputId, 64),
-      outputCount: count as number | undefined,
-    };
-    const wire = bytes(peer.wire, (peer.wire.length - 2) / 2);
-    if (n > previous) await store.submit(wire, expected);
-    const local = await store.transfer(n);
-    if (
-      !local ||
-      local.id !== peer.id ||
-      local.wire !== peer.wire ||
-      local.outputId !== peer.outputId ||
-      local.outputCount !== peer.outputCount ||
-      local.inputId !== peer.inputId
-    )
-      throw new Error(
-        "Peer history conflicts with the locally verified receipt at " + number,
-      );
+    const id = await verifyReceipt(
+      store,
+      n,
+      await ask("demos_getTransferByHeight", [hexQuantity(n)]),
+      n > previous,
+    );
     const position = Buffer.alloc(8);
     position.writeBigUInt64BE(n);
     digest = createHash("sha512")
       .update(digest)
       .update(position)
-      .update(expected.id)
+      .update(id)
       .digest();
-    frontier.append(expected.id);
+    frontier.append(id);
     checkAnchor(n);
-    options.record?.(expected.id);
+    options.record?.(id);
   }
   return {
     chainId: store.config.chainId,

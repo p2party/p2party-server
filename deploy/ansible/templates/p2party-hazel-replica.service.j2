@@ -1,0 +1,22 @@
+[Unit]
+Description=P2Party Hazel validating replica and wallet RPC
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/p2party-rendezvous/replica.env
+ExecStart={{ bun.install_dir }}/bin/bun /opt/p2party-rendezvous/current/replica.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CPUWeight=80
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

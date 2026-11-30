@@ -1,0 +1,55 @@
+---
+- name: Keep the second database password on the operator host
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    openssl rand -hex 32 > /etc/p2party-rendezvous/replica-password.new
+    mv /etc/p2party-rendezvous/replica-password.new /etc/p2party-rendezvous/replica-password
+  args:
+    creates: /etc/p2party-rendezvous/replica-password
+- ansible.builtin.slurp:
+    src: /etc/p2party-rendezvous/replica-password
+  register: replica_password
+  no_log: true
+- name: Create the second ledger database with a dedicated owner
+  ansible.builtin.command:
+    argv:
+      [
+        runuser,
+        -u,
+        postgres,
+        --,
+        psql,
+        -X,
+        -v,
+        ON_ERROR_STOP=1,
+        -p,
+        "{{ ports.postgres }}",
+        -d,
+        postgres,
+        -v,
+        "replica={{ replica_database }}",
+      ]
+    stdin: |
+      SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', :'replica')
+        WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname=:'replica')
+      \gexec
+      SELECT 1 / (NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AND rolcanlogin AND NOT EXISTS
+        (SELECT FROM pg_auth_members WHERE member=pg_roles.oid))::int FROM pg_roles WHERE rolname=:'replica';
+      SELECT format('CREATE DATABASE %I OWNER %I', :'replica', :'replica')
+        WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname=:'replica')
+      \gexec
+      SELECT 1 / (pg_get_userbyid(datdba)=:'replica')::int FROM pg_database WHERE datname=:'replica';
+      REVOKE ALL ON DATABASE :"replica" FROM PUBLIC;
+      ALTER ROLE :"replica" PASSWORD '{{ replica_password.content | b64decode | trim }}';
+  delegate_to: "{{ groups['databases_production'][0] }}"
+  no_log: true
+- name: Configure the replica with its own credentials and shared native rules
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../templates/hazel-replica.env.j2"
+    dest: /etc/p2party-rendezvous/replica.env
+    owner: root
+    group: root
+    mode: "0600"
+  register: replica_config
+  no_log: true

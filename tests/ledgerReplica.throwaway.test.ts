@@ -18,6 +18,7 @@ import {
 import { bytes, ledgerConfig } from "../src/ledger/config";
 import { ledgerRpc } from "../src/ledger/rpc";
 import { LedgerStore } from "../src/ledger/store";
+import { ledgerFollower } from "../src/ledger/follower";
 import { verifyPeer } from "../src/ledger/verifyPeer";
 
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER;
@@ -71,18 +72,31 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
       await expect(follower.initialize()).rejects.toThrow("role");
       const serveWriter = ledgerRpc(writer);
       let fault:
-        "none" | "genesis" | "output" | "signature" | "gap" | "past" | "large" =
-        "none";
+        | "none"
+        | "offline"
+        | "rules"
+        | "retirement"
+        | "genesis"
+        | "output"
+        | "signature"
+        | "gap"
+        | "past"
+        | "large" = "none";
       const peer = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
         async fetch(req) {
+          if (fault === "offline") return new Response(null, { status: 503 });
           const { method, params } = await req.clone().json();
           const response = await serveWriter(req);
           if (fault === "none") return response;
           const body = await response.json();
           if (fault === "genesis" && method === "demos_getGenesisHash")
             body.result = "0x" + "00".repeat(32);
+          if (fault === "rules" && method === "demos_getProtocol")
+            body.result.activationHeight = "0x1";
+          if (fault === "retirement" && method === "demos_getSuitePolicy")
+            body.result.retirements = [{ suite: 1, stopReceivingAt: "0x2" }];
           if (method === "demos_getTransferByHeight") {
             if (fault === "past" && params[0] === "0x1")
               body.result.id = "0x" + "00".repeat(64);
@@ -105,13 +119,57 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
       };
       const endpoint = new URL("/rpc", peer.url).href;
       const wire = (s: string) => bytes(s, (s.length - 2) / 2);
-      const first = await writer.submit(wire(v.first));
+      const live = ledgerFollower(follower, endpoint);
+      const serveFollower = ledgerRpc(follower, {
+        submit: live.submit,
+        replicaHealth: live.health,
+      });
+      const health = () =>
+        serveFollower(new Request(new URL("/rpc/health", peer.url)));
+      const send = async (handler: typeof serveFollower, raw: string) =>
+        (
+          await handler(
+            new Request(endpoint, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 9,
+                method: "demos_sendRawTransfer",
+                params: [raw],
+              }),
+            }),
+          )
+        ).json();
+      expect(await live.sync()).toBe(true);
+      const ordered = await send(serveFollower, v.first);
+      expect(ordered.error).toBeUndefined();
+      const first = ordered.result;
+      expect((await follower.transfer(1n))?.id).toBe(first);
+      expect(await writer.transfer(1n)).toEqual(await follower.transfer(1n));
+      const [fromWriter, fromReplica, conflict] = await Promise.all([
+        send(serveWriter, v.first),
+        send(serveFollower, v.first),
+        send(serveWriter, v.alternate),
+      ]);
+      expect(fromWriter.result).toBe(first);
+      expect(fromReplica.result).toBe(first);
+      expect(conflict.error.code).toBe(-32010);
+      expect((await send(serveFollower, v.alternate)).error.code).toBe(-32010);
+      expect((await writer.head()).height).toBe("0x1");
       const checkpoint = await verifyPeer(follower, endpoint);
       expect(checkpoint.height).toBe("0x1");
       expect(await verifyPeer(follower, endpoint)).toEqual(checkpoint);
+      fault = "offline";
+      await expect(live.sync()).rejects.toThrow();
+      expect((await health()).status).toBe(503);
+      expect((await send(serveFollower, v.second)).error.code).toBe(-32005);
       const second = await writer.submit(wire(v.second));
+      expect((await follower.head()).height).toBe("0x1");
       for (const mode of [
         "genesis",
+        "rules",
+        "retirement",
         "output",
         "signature",
         "gap",
@@ -120,6 +178,7 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
       ] as const) {
         fault = mode;
         await expect(verifyPeer(follower, endpoint)).rejects.toThrow();
+        await expect(live.sync()).rejects.toThrow();
         expect((await follower.head()).height).toBe("0x1");
         expect(await follower.transfer(2n)).toBeNull();
       }
@@ -127,6 +186,16 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
       const replica = new LedgerStore(ledgerConfig(env)!, databases[1]!.url);
       stores.push(replica);
       await replica.initialize("replica");
+      const restarted = ledgerFollower(replica, endpoint);
+      expect(await restarted.sync()).toBe(true);
+      expect(restarted.health()).toEqual({
+        role: "replica",
+        status: "ok",
+        sourceHeight: "0x2",
+        verifiedHeight: "0x2",
+      });
+      expect((await send(serveFollower, v.second)).result).toBe(second);
+      expect((await health()).status).toBe(200);
       const agreed = await verifyPeer(replica, endpoint);
       let digest = createHash("sha512")
         .update("p2party/replay/v1\0")

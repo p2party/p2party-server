@@ -171,7 +171,10 @@ describe("production deployment contract", () => {
       'include_tasks: "{{ playbook_dir }}/../tasks/prepare-ledger.yml"';
     const guarded = "when: ledger_enabled | default(false) | bool";
     expect(environment).toContain(
-      "{% if ledger_enabled | default(false) | bool %}\nLEDGER_ENABLED=true",
+      '{% if ledger_enabled | default(false) | bool %}\n{% include "ledger.env.j2" %}',
+    );
+    expect(readAnsible("templates/ledger.env.j2")).toContain(
+      "LEDGER_ENABLED=true",
     );
     expect(deploy).toContain(included + "\n          " + guarded);
     expect(initialSetup).toContain(included + "\n      " + guarded);

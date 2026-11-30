@@ -4,6 +4,12 @@ The signaling process can expose a PostgreSQL-backed JSON-RPC 2.0 validator. On 
 
 The local fixed-committee experiment certifies batches, orders their committed causal history using Bullshark anchors, and collects separate signatures over independently replayed execution roots. [Ordering protocol and tests](../../tools/ordering/README.md)
 
+## Hazel’s two RPC endpoints
+
+Validator 1 orders signed transfers. Validator 2 reads from its own PostgreSQL database, initialized from the published genesis. It checks the source’s network, activation rules, suite retirements and last locally verified receipt before extending its history. Each new record goes through the same native verifier and atomic state transition as the ordering node. The two processes share one operator and one host. [Validator 1 health](https://validator-1.p2party.com/rpc/health) · [Validator 2 health](https://validator-2.p2party.com/rpc/health)
+
+Wallets can submit the same signed bytes to either endpoint. Validator 2 forwards them for ordering and acknowledges the transfer once it has verified the identical wire in its own database. An unavailable source or slow catch-up produces a retryable result. Reusing the original signed bytes returns the same receipt. During a disconnection, the replica can serve its last verified history. Its health returns HTTP 503 when it cannot follow the orderer. Upon recovery it checks its persisted tip and resumes in bounded batches. [Deployment and recovery](../../deploy/rendezvous/README.md)
+
 ## Start a node
 
 Build `demos-ledger-verify` from the pinned public source with CMake, OpenSSL 3.5+ and libsodium. The reference Linux amd64 release checks the executable's SHA-256 digest and exercises a positive and negative vector for each signing suite. [Pinned verifier](https://github.com/p2party/libdemos/tree/fc8db3f038a8f7200dd5b0b188cc5eeee9473459/ledger) · [Release configuration](../../deploy/README.md#public-testnet-release)

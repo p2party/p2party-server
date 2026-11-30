@@ -2,7 +2,7 @@
 - name: Check this machine's toolchain before any host is contacted
   import_playbook: local-preflight.yml
 
-- name: Serve the two Hazel stores and existing RPC with a sponsored and paid admission gateway
+- name: Serve the two Hazel validators and their rendezvous stores
   hosts: signaling_production
   become: true
   gather_facts: false
@@ -12,8 +12,11 @@
     - "{{ playbook_dir }}/../group_vars/all/vault.yml"
   vars:
     rendezvous_public: "{{ lookup('file', playbook_dir ~ '/../../rendezvous/pilot.json') | from_json }}"
-    bundle_files: [store.mjs, libcrypto.wasm, gateway.mjs, run-store.sh]
+    bundle_files:
+      [store.mjs, libcrypto.wasm, gateway.mjs, run-store.sh, replica.mjs]
     bundle_dir: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_BUILD') }}"
+    replica_database: p2party_hazel_validator2
+    replica_port: 5933
     receiver_file: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_PUBLIC_RECEIVERS') }}"
   tasks:
     - name: Confirm the pinned Bun runtime before selecting the store build
@@ -25,6 +28,9 @@
           - receiver_file | length > 0
           - lookup('file',receiver_file) | from_json | length > 0
           - inventory_hostname in groups['applications']
+          - ledger_enabled | default(false) | bool
+          - ledger_chain_id == rendezvous_public.chainId
+          - replica_database != database.name and replica_database != database.user
           - groups['databases_production'] | length == 1
     - name: Require the public inventory to contain only Hazel payment requests
       ansible.builtin.assert:
@@ -104,6 +110,8 @@
           COMMIT;
       delegate_to: "{{ groups['databases_production'][0] }}"
       no_log: true
+    - name: Provision the separate Hazel replica database and its restricted login
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/hazel-replica-database.yml"
     - name: Install only public receiving commitments
       ansible.builtin.copy:
         src: "{{ receiver_file }}"
@@ -132,7 +140,7 @@
           P2PARTY_STORE_PUBLIC_ORIGIN={{ rendezvous_public.stores[item-1] }}
       loop: [1, 2]
       register: store_config
-    - name: Install the two service definitions
+    - name: Install the service definitions
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../templates/{{ item }}.j2"
         dest: "/etc/systemd/system/{{ item }}"
@@ -141,6 +149,7 @@
         [
           "p2party-rendezvous-store@.service",
           p2party-rendezvous-gateway.service,
+          p2party-hazel-replica.service,
         ]
       register: service_units
     - name: Compare the currently selected files before switching release directories
@@ -155,8 +164,9 @@
           {{ previous_artifacts.results[0].stat.checksum | default('') != local_artifacts.results[0].stat.checksum or
              previous_artifacts.results[1].stat.checksum | default('') != local_artifacts.results[1].stat.checksum or
              previous_artifacts.results[3].stat.checksum | default('') != local_artifacts.results[3].stat.checksum }}
+        replica_build_changed: "{{ previous_artifacts.results[4].stat.checksum | default('') != local_artifacts.results[4].stat.checksum }}"
         gateway_build_changed: "{{ previous_artifacts.results[2].stat.checksum | default('') != local_artifacts.results[2].stat.checksum }}"
-    - name: Select this exact build for the three services
+    - name: Select this exact build for the validator services
       ansible.builtin.file:
         src: "{{ release_dir }}"
         dest: /opt/p2party-rendezvous/current
@@ -174,6 +184,19 @@
         state: "{{ 'restarted' if gateway_build_changed or service_units.results[1].changed or gateway_config.changed or receive_config.changed else 'started' }}"
         enabled: true
         daemon_reload: true
+    - name: Start local native verification on the second database
+      ansible.builtin.systemd_service:
+        name: p2party-hazel-replica
+        state: "{{ 'restarted' if replica_build_changed or service_units.results[2].changed or replica_config.changed else 'started' }}"
+        enabled: true
+        daemon_reload: true
+    - name: Require the replica to execute the source history before changing its public route
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ replica_port }}/rpc/health"
+      register: replica_ready
+      until: replica_ready.status == 200 and replica_ready.json.role == 'replica' and replica_ready.json.sourceHeight == replica_ready.json.verifiedHeight and replica_ready.json.chainId == ledger_chain_id
+      retries: 60
+      delay: 2
     - name: Require a signed descriptor from each private store
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v1"

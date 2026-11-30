@@ -496,12 +496,42 @@ function argumentsOf(params: unknown, min: number, max = min): unknown[] {
     throw invalidParams();
   return p;
 }
+export function ledgerProtocol(config: LedgerConfig) {
+  const policy = config.upgrade;
+  return {
+    chainId: config.chainId,
+    genesisHash: "0x" + config.genesisHash,
+    activationHeight: policy?.activationHeight ?? null,
+    directSpendHeight: policy?.directSpendHeight ?? null,
+    rulesDigest: policy?.rulesDigest ?? null,
+    ...(policy?.payoutHeight && {
+      payoutHeight: policy.payoutHeight,
+      maxPayoutOutputs: Math.max(
+        ...signatureSuites
+          .filter(({ id }) => config.spendMask & (1 << (id - 1)))
+          .map(({ id }) => payoutCapacity(id, policy.payoutWireBytes)),
+      ),
+      ...(policy.payoutWireBytes && {
+        payoutWireBytes: policy.payoutWireBytes,
+      }),
+    }),
+  };
+}
+
+type SubmitTransfer = (wire: Buffer, signal: AbortSignal) => Promise<string>;
+type ReplicaHealth = {
+  role: "replica";
+  status: "ok" | "syncing" | "unavailable";
+  sourceHeight: string | null;
+  verifiedHeight: string | null;
+};
 async function call(
   store: LedgerStore,
   method: string,
   params: unknown,
   accepted: () => void,
   signal: AbortSignal,
+  submit: SubmitTransfer,
 ) {
   switch (method) {
     case "demos_getSuitePolicy":
@@ -509,25 +539,7 @@ async function call(
       return store.suitePolicy();
     case "demos_getProtocol": {
       argumentsOf(params, 0);
-      const policy = store.config.upgrade;
-      return {
-        chainId: store.config.chainId,
-        genesisHash: "0x" + store.config.genesisHash,
-        activationHeight: policy?.activationHeight ?? null,
-        directSpendHeight: policy?.directSpendHeight ?? null,
-        rulesDigest: policy?.rulesDigest ?? null,
-        ...(policy?.payoutHeight && {
-          payoutHeight: policy.payoutHeight,
-          maxPayoutOutputs: Math.max(
-            ...signatureSuites
-              .filter(({ id }) => store.config.spendMask & (1 << (id - 1)))
-              .map(({ id }) => payoutCapacity(id, policy.payoutWireBytes)),
-          ),
-          ...(policy.payoutWireBytes && {
-            payoutWireBytes: policy.payoutWireBytes,
-          }),
-        }),
-      };
+      return ledgerProtocol(store.config);
     }
     case "demos_getGenesisHash":
       argumentsOf(params, 0);
@@ -579,11 +591,7 @@ async function call(
         )
       )
         throw invalidParams();
-      const id = await store.submit(
-        bytes(raw, (raw.length - 2) / 2),
-        undefined,
-        signal,
-      );
+      const id = await submit(bytes(raw, (raw.length - 2) / 2), signal);
       accepted();
       return id;
     }
@@ -602,6 +610,7 @@ async function reply(
   readOnly: boolean,
   accepted: () => void,
   signal: AbortSignal,
+  submit: SubmitTransfer,
 ) {
   if (req === null || typeof req !== "object" || Array.isArray(req))
     return failure(null, -32600, "Invalid request");
@@ -619,7 +628,7 @@ async function reply(
   try {
     if (readOnly && method === "demos_sendRawTransfer")
       throw new RpcError(-32601, "Read-only replica");
-    const result = await call(store, method, params, accepted, signal);
+    const result = await call(store, method, params, accepted, signal, submit);
     return id === undefined ? undefined : { jsonrpc: "2.0", id, result };
   } catch (e) {
     if (id === undefined) return;
@@ -646,7 +655,18 @@ const needsDispatch = (req: unknown, readOnly: boolean): boolean => {
  * sources' slow or busy requests cannot take the slots every other source
  * needs.
  */
-export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
+export function ledgerRpc(
+  store: LedgerStore,
+  {
+    readOnly = false,
+    submit = (wire, signal) => store.submit(wire, undefined, signal),
+    replicaHealth,
+  }: {
+    readOnly?: boolean;
+    submit?: SubmitTransfer;
+    replicaHealth?: () => ReplicaHealth;
+  } = {},
+) {
   const maxBody = ledgerBodyLimit(store.config);
   const bodies = new Slots(
     RPC_BODIES_PER_SOURCE,
@@ -702,11 +722,19 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
           { status: "unavailable" },
           { status: 503, headers: responseHeaders },
         );
-      return json({
-        status: "ok",
-        rpcChainId: hexQuantity(store.config.rpcChainId),
-        ...head.value,
-      });
+      const replica = replicaHealth?.();
+      return Response.json(
+        {
+          status: "ok",
+          rpcChainId: hexQuantity(store.config.rpcChainId),
+          ...head.value,
+          ...replica,
+        },
+        {
+          status: replica && replica.status !== "ok" ? 503 : 200,
+          headers: responseHeaders,
+        },
+      );
     }
     if (request.method === "OPTIONS") {
       const method = request.headers.get("access-control-request-method");
@@ -780,14 +808,28 @@ export function ledgerRpc(store: LedgerStore, { readOnly = false } = {}) {
         const results = [];
         for (const item of parsed) {
           if (signal.aborted) break;
-          const r = await reply(store, item, readOnly, accepted, signal);
+          const r = await reply(
+            store,
+            item,
+            readOnly,
+            accepted,
+            signal,
+            submit,
+          );
           if (r !== undefined) results.push(r);
         }
         return results.length
           ? json(results)
           : new Response(null, { status: 204, headers: responseHeaders });
       }
-      const result = await reply(store, parsed, readOnly, accepted, signal);
+      const result = await reply(
+        store,
+        parsed,
+        readOnly,
+        accepted,
+        signal,
+        submit,
+      );
       return result === undefined
         ? new Response(null, { status: 204, headers: responseHeaders })
         : json(result);

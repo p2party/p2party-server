@@ -4,7 +4,7 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.0
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.1
 speak signaling protocol 5.
 
 ## Ledger client 0.7.0-testnet.1
@@ -19,9 +19,11 @@ Grouped durable admission, shared quorum certificates and the portable WASM incl
 
 The pinned sparse-state implementation uses native OpenSSL SHA-512. A 1,024-claim append took a median 142.75 ms, down from 270.91 ms. Four validators verified 204.44 payments/s at the median in the paired wallet study. [Methods and results](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)
 
-## Unreleased
+## [0.8.1] — 2026-11-30
 
-- Serve two signed rendezvous stores and the existing Hazel RPC on validator subdomains. A sponsored or explicitly capped one-unit reservation covers two participants. The gateway checks the confirmed ledger output and enforces time and traffic limits across workers. [Operator guide](deploy/rendezvous/README.md)
+- Validator 2 now runs native verification against a separate PostgreSQL database. A wallet can submit through either endpoint. The replica confirms only a receipt it has executed locally and resumes from its persisted tip after a restart. Both endpoints share the same ordering authority. [RPC behavior](src/ledger/README.md#hazels-two-rpc-endpoints)
+- Hazel’s RPC and replica reader use the precomputed transfer-length table shared with the native clients. Signaling protocol 5, chain rules and transfer wire formats stay compatible.
+- Serve two signed rendezvous stores alongside Hazel RPC on validator subdomains. A sponsored or explicitly capped one-unit reservation covers two participants. The gateway checks the confirmed ledger output and enforces time and traffic limits across workers. [Operator guide](deploy/rendezvous/README.md)
 
 - Ordering validators index execution certificates by height when they open a journal. With 4,096 stored checkpoints, reading and decoding the latest certificate took a median 0.017 ms per call, down from 14.083 ms. [Method and raw timing records](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
 

@@ -28,6 +28,7 @@ import {
 } from "../src/ledger/config";
 import { ledgerBodyLimit, ledgerRpc } from "../src/ledger/rpc";
 import { LedgerStore } from "../src/ledger/store";
+import { ledgerFollower } from "../src/ledger/follower";
 import { verifyPeer } from "../src/ledger/verifyPeer";
 import { freshDatabase } from "./db/throwawayPostgres";
 
@@ -312,9 +313,11 @@ export async function checkPayoutPostgres(
       last,
       lastNonce,
     );
+    const follower = ledgerFollower(replica, http.url.href);
+    await follower.sync();
     const race = await Promise.allSettled([
       submit(ordinary),
-      submit(competing),
+      follower.submit(raw(competing), AbortSignal.timeout(10000)),
     ]);
     expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await submit(wire)).toBe(accepted);
@@ -336,7 +339,13 @@ export async function checkPayoutPostgres(
       payer,
       reserveNonce,
     );
+    const verifiedSplit = await follower.submit(
+      raw(split),
+      AbortSignal.timeout(10000),
+    );
     const splitId = await submit(split);
+    expect(verifiedSplit).toBe(splitId);
+    expect((await replica.transfer(3n))?.id).toBe(splitId);
     const change = (await call(
       "demos_getUnit",
       payoutOutputId(splitId, 0),
