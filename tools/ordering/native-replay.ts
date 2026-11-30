@@ -1,4 +1,6 @@
 import { verifyPayoutSignature } from "./payout-witness.ts";
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import {
@@ -10,7 +12,7 @@ import {
   type LedgerConfig,
 } from "../../src/ledger/config.ts";
 import { validateTransfer, type StoredUnit } from "../../src/ledger/native.ts";
-import { ReceiptFrontier } from "../../src/ledger/receiptFrontier.ts";
+import { ReceiptTree } from "./receipt-tree.ts";
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
 import { isPayoutHex, parsePayout } from "../../clients/evm/src/payout.ts";
 import { ledgerTransferIds } from "../../clients/evm/src/upgrade.ts";
@@ -58,8 +60,16 @@ export function createOrderedLedger(
   checkPinnedGenesis(config, committee);
   if (!isAbsolute(nativeBin))
     throw new Error("Supply an absolute native binary directory");
-  function tool(name: "state" | "log", args: string[], input: string) {
-    return execFileSync(join(nativeBin, "demos-ledger-" + name), args, {
+  const binding = join(nativeBin, "ordering-verify.node");
+  // Operator-installed alongside the pinned CLIs. A broken binding fails closed.
+  const verifyRequest:
+    ((request: Buffer) => Promise<Buffer | null> | null) | undefined =
+    sourceConfig.verifier === join(nativeBin, "demos-ledger-verify") &&
+    existsSync(binding)
+      ? createRequire(import.meta.url)(binding)
+      : undefined;
+  function stateTool(args: string[], input: string) {
+    return execFileSync(join(nativeBin, "demos-ledger-state"), args, {
       input,
       env: {},
       timeout: 30_000,
@@ -74,10 +84,9 @@ export function createOrderedLedger(
     const units = new Map<string, StoredUnit>();
     const owners = new Set<string>();
     const receipts: { id: string; wire: string }[] = [];
-    const moves = new Set<string>();
+    const moves = new Map<string, number>();
     const payoutIndices = new Map<string, number>();
     const seenWires = new Set<string>();
-    const frontier = new ReceiptFrontier();
     const claims = [];
     for (const unit of config.units) {
       units.set(unit.id, {
@@ -161,7 +170,14 @@ export function createOrderedLedger(
             wire,
           );
         } else {
-          const single = await validateTransfer(config, height, source, wire);
+          const single = await validateTransfer(
+            config,
+            height,
+            source,
+            wire,
+            undefined,
+            verifyRequest,
+          );
           const expected = transferIds(candidate as Hex, config.chainId as Hex);
           if (
             hex(single.id) !== expected.id ||
@@ -198,7 +214,7 @@ export function createOrderedLedger(
       if (!checked) continue;
       const { source, height, move, id, payout } = checked;
       source.spent = height.toString();
-      moves.add(id);
+      moves.set(id, receipts.length);
       receipts.push({ id, wire: candidate });
       claims.push("spent " + hex(source.id) + "\n", "move " + id + "\n");
       for (const [index, item] of move.outputs.entries()) {
@@ -216,29 +232,25 @@ export function createOrderedLedger(
         if (payout) payoutIndices.set(output, index);
         claims.push("owner " + owner + "\n");
       }
-      frontier.append(move.id);
     }
     const exported = claims.join("");
-    const hashes = readHashRecords(tool("state", ["root", "-"], exported));
+    const hashes = readHashRecords(stateTool(["root", "-"], exported));
     if (hashes.length !== 1) throw new Error("Expected one native state root");
     const stateRoot = hashes[0]!;
+    const receiptTree = new ReceiptTree(
+      receipts.map((item) => bytes(item.id, 64)),
+    );
     const roots: ReplayRoots = {
       height: hexQuantity(receipts.length),
-      logRoot: hex(frontier.root()),
+      logRoot: hex(receiptTree.root()),
       stateRoot,
     };
     function inclusion(pos: number) {
-      return readHashRecords(
-        tool(
-          "log",
-          ["inclusion", hexQuantity(pos)],
-          receipts.map((r) => r.id + "\n").join(""),
-        ),
-      );
+      return receiptTree.inclusion(pos).map(hex);
     }
     function receipt(id: string) {
-      const pos = receipts.findIndex((item) => item.id === id);
-      if (pos < 0) return null;
+      const pos = moves.get(id);
+      if (pos === undefined) return null;
       const wire = receipts[pos]!.wire as Hex;
       return {
         receipt: {
@@ -253,7 +265,7 @@ export function createOrderedLedger(
       const unit = units.get(unitId);
       if (!unit) throw new Error("Unknown unit");
       const proof = (kind: string, id: string) =>
-        hex(tool("state", ["prove", "-", kind, id], exported));
+        hex(stateTool(["prove", "-", kind, id], exported));
       const witnesses = {
         spent: proof("spent", unitId),
         owner: proof("owner", hex(unit.commitment)),

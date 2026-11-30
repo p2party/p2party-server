@@ -170,6 +170,19 @@ function add(cert) {
   known.set(id, { id, round, author });
   retireOrdered();
 }
+// A voter has durably stored the entire proposal before signing availability.
+// Notify it of the quorum using just the vertex ID and votes. The normal
+// inventory poll repairs a missed notification, missing body or missing parent.
+const notifying = new Set();
+function announce(id, votes) {
+  for (const i of peers) {
+    if (notifying.has(i)) continue;
+    notifying.add(i);
+    void request(i, "/certificate-ready", { id, votes })
+      .catch(() => {})
+      .finally(() => notifying.delete(i));
+  }
+}
 async function route(req) {
   if (req.headers.host !== "127.0.0.1:" + ports[index] || req.headers.origin)
     throw Error("Loopback peer required");
@@ -204,6 +217,20 @@ async function route(req) {
     } finally {
       rpcRequests--;
     }
+  }
+  if (req.method === "POST" && req.url === "/certificate-ready") {
+    const { id, votes } = await json(req, 256 * 1024);
+    if (
+      !idPattern.test(id) ||
+      !Array.isArray(votes) ||
+      votes.length > peers.length + 1
+    )
+      throw Error("Invalid availability notification");
+    if (!known.has(id)) {
+      const proposal = v.storedProposal(id);
+      if (proposal) add({ proposal, votes });
+    }
+    return true;
   }
   if (req.method === "POST" && req.url === "/availability") {
     const p = await json(req);
@@ -458,8 +485,11 @@ async function advance() {
         committee,
         votes.map((a) => a.voter),
       )
-    )
-      add(certifyVertex(committee, p, votes));
+    ) {
+      const cert = certifyVertex(committee, p, votes);
+      add(cert);
+      announce(id, cert.votes);
+    }
     return;
   }
 }

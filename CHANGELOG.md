@@ -4,8 +4,14 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.7.0
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.7.1
 speak signaling protocol 5.
+
+## [0.7.1] — 2026-11-30
+
+- The local ordering committee reuses the pinned native verifier through Node-API, indexes receipt proofs and announces availability certificates to peers. In six alternating pairs of runs, wallet-verified throughput rose from 30.83 to 65.25 payments/s and p95 receipt latency fell from 2.41 to 0.95 s. [Method and raw trials](tools/ordering/native-throughput.md)
+
+The hosted signaling and Hazel service uses the existing native verifier executable and the same receipt format. This release shares the decoder for its replies with the optional native binding. The stake committee and its measurements run separately.
 
 ## [0.7.0] — 2026-11-30
 

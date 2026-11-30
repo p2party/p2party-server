@@ -1,5 +1,7 @@
 # Payouts and certified transaction throughput
 
+Four local stake validators now certify **65.25 independently signed payments per second** in paired 64-payment bursts, up from 30.83 under the same wallet checks. At 256 payments, admission and state replay limit throughput. [Measurements, raw trials and reproduction](native-throughput.md)
+
 A recipient count describes what one payer authorized. Transaction throughput counts how many independently signed payments wallets can verify per second. A relay cooperative can pay 4,096 suppliers from one funded input in three transactions. Four thousand different customers each paying a relay require four thousand spending authorizations.
 
 ## What runs

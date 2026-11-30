@@ -7,7 +7,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { createLocalNetwork } from "./local-network.mjs";
-import { proposalCapacity } from "./dag.mjs";
 import { verifyCertifiedTransfer } from "./certified-transfer.ts";
 import {
   PAYOUT_BYTE_BUDGET,
@@ -42,19 +41,12 @@ if (
 )
   throw Error("Invalid recipient count or online committee size");
 if (
-  sizes.some(
-    (size) =>
-      !Number.isInteger(size) ||
-      size < 1 ||
-      size > proposalCapacity(PAYOUT_BYTE_BUDGET),
-  ) ||
+  sizes.some((size) => !Number.isInteger(size) || size < 1 || size > 256) ||
   !Number.isInteger(repeats) ||
   repeats < 1 ||
   repeats > 100
 )
-  throw Error(
-    "Use a burst that fits the signed proposal budget and a repeat count 1–100",
-  );
+  throw Error("Use a workload of 1–256 payments and a repeat count of 1–100");
 if (!process.env.P2PARTY_NATIVE_BIN || !process.env.P2PARTY_PEER_BUNDLE)
   throw Error("Set P2PARTY_NATIVE_BIN and P2PARTY_PEER_BUNDLE");
 const nativeBin = resolve(process.env.P2PARTY_NATIVE_BIN);
@@ -222,6 +214,8 @@ async function run(size, trial) {
         }
       }),
     );
+    const allQueuedMs = performance.now() - started;
+    let walletVerifyMs = 0;
     // Single wallet endpoint; receive and verify every certificate and inclusion.
     const remaining = new Set(txns);
     const deadline = performance.now() + 55000;
@@ -238,11 +232,13 @@ async function run(size, trial) {
           throw err;
         }
         if (!proof) continue;
+        const verifyStart = performance.now();
         const verified = verifyCertifiedTransfer(
           net.epoch.committee,
           tx.id,
           proof,
         );
+        walletVerifyMs += performance.now() - verifyStart;
         assert.equal(verified.inputId, tx.unit.id);
         assert.equal(verified.outputId, tx.outputId);
         tx.done = performance.now();
@@ -362,6 +358,9 @@ async function run(size, trial) {
       certified: size,
       distinctAnchors: anchors.size,
       elapsedMs: elapsed,
+      allQueuedMs,
+      walletVerifyMs,
+      firstReceiptMs: Math.min(...txns.map((t) => t.done)) - started,
       finalizedPerSecond: (size * 1000) / elapsed,
       receiptMs: txns.map((t) => t.done - t.sent),
       ackMs: txns.map((t) => t.ack - t.sent),

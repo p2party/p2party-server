@@ -1,5 +1,7 @@
 # Certified ordering of P2PARTY transfers
 
+Four local stake validators now certify **65.25 independently signed payments per second** in paired 64-payment bursts, up from 30.83 under the same wallet checks. At 256 payments, admission and state replay limit throughput. [Measurements, raw trials and reproduction](native-throughput.md)
+
 The signed byte-budget profile supports atomic payouts and larger batches of independent payments. A returning wallet can verify its exact output at a fresh checkpoint selected from a stake quorum. [Results and reproduction](payout-scale.md)
 
 This local experiment lets a fixed committee agree on the order in which to execute signed native transfers. Each validator stores complete batches and signs its own votes with a post-quantum key. The signaling server's public Testnet 1 RPC still uses its existing PostgreSQL sequencer. [Public validator](../../src/ledger/README.md)

@@ -1,5 +1,7 @@
 # p2party-server
 
+Four local stake validators now certify **65.25 independently signed payments per second** in paired 64-payment bursts, up from 30.83 under the same wallet checks. At 256 payments, admission and state replay limit throughput. [Measurements, raw trials and reproduction](tools/ordering/native-throughput.md)
+
 A funded ledger can settle 4,096 recipients in three signed payments. A network that pins a 128 KiB wire budget fits 1,697 recipients in one ML-DSA-65 payment. Local stake validators certify the payment, and a returning wallet can verify its own credit at a fresh checkpoint. Public Hazel has 128 indivisible units and one active validator. [Payout series, certified throughput and reproduction](tools/ordering/payout-scale.md)
 
 The local validator network can certify funding for a named shop before the payer goes offline. With every validator stopped, the shop verified and recorded one payment, recognized a duplicate after reopening its till and later spent the output. A separate four-process timing study verified 125 payments. Sixteen-payment bursts delivered 15.4 wallet-verified payments per second on one host. [Offline payment and trust assumptions](tools/ordering/offline-payments.md) · [Raw timing data and reproduction](tools/ordering/payment-bursts.md) · [Protocol review and roadmap](https://p2party.com/protocol/#what-hazel-still-needs)
@@ -37,7 +39,7 @@ A local proof-of-stake experiment now uses signed whole-unit bonds to weight dat
 
 For the trust assumptions, deployment evidence and work needed for independent validators, see the [roadmap](ROADMAP.md). The validator uses the [libdemos transfer codec](https://github.com/p2party/libdemos/tree/fc8db3f038a8f7200dd5b0b188cc5eeee9473459/ledger).
 
-Server 0.6.0 implements signaling protocol 5. It uses `@ondemos/core` 0.2.11 for the Ed25519 challenge that proves a peer holds its signaling key. `bun install --frozen-lockfile` fetches the binding from GitHub Releases and checks its SHA-512. Its validator accepts direct payments from existing units at Hazel height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
+Server 0.7.1 implements signaling protocol 5. It uses `@ondemos/core` 0.2.11 for the Ed25519 challenge that proves a peer holds its signaling key. `bun install --frozen-lockfile` fetches the binding from GitHub Releases and checks its SHA-512. Its validator accepts direct payments from existing units at Hazel height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
 
 ## Requirements
 

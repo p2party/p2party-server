@@ -16,6 +16,7 @@ export function validateTransfer(
   input: StoredUnit,
   wire: Buffer,
   signal?: AbortSignal,
+  verifyRequest?: (request: Buffer) => Promise<Buffer | null> | null,
 ): Promise<{
   id: Buffer;
   outputId: Buffer;
@@ -33,7 +34,21 @@ export function validateTransfer(
   prefix.writeBigUInt64BE(BigInt(input.weight), 110);
   prefix[118] = input.suite;
   input.commitment.copy(prefix, 119);
-  return new Promise((resolve, reject) => {
+  const request = Buffer.concat([prefix, wire]);
+  function decode(out: Buffer | null) {
+    if (out === null) throw new RpcError(-32010, "Transfer rejected");
+    if (out.length !== 193 || !isSuite(out[128]))
+      throw new Error("Native verifier unavailable");
+    return {
+      id: out.subarray(0, 64),
+      outputId: out.subarray(64, 128),
+      suite: out[128],
+      commitment: out.subarray(129),
+    };
+  }
+  if (verifyRequest)
+    return Promise.resolve(verifyRequest(request)).then(decode);
+  return new Promise<Buffer | null>((resolve, reject) => {
     const child = execFile(
       config.verifier,
       [],
@@ -46,24 +61,13 @@ export function validateTransfer(
         encoding: "buffer",
       },
       (err, out) => {
-        if (err || out.length !== 193 || !isSuite(out[128])) {
-          reject(
-            err?.code === 1
-              ? new RpcError(-32010, "Transfer rejected")
-              : new Error("Native verifier unavailable"),
-          );
-          return;
-        }
-        resolve({
-          id: out.subarray(0, 64),
-          outputId: out.subarray(64, 128),
-          suite: out[128],
-          commitment: out.subarray(129),
-        });
+        if (err?.code === 1) resolve(null);
+        else if (err) reject(new Error("Native verifier unavailable"));
+        else resolve(out);
       },
     );
     // Early rejection can close the pipe before the kernel has copied the request.
     child.stdin!.on("error", () => {});
-    child.stdin!.end(Buffer.concat([prefix, wire]));
-  });
+    child.stdin!.end(request);
+  }).then(decode);
 }
