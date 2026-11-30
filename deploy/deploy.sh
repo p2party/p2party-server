@@ -7,6 +7,7 @@
 # Usage:
 #   ./deploy.sh                     # build + deploy + restart
 #   ./deploy.sh --skip-build        # deploy the binary already built
+#   ./deploy.sh --application-only  # use an already provisioned, verified database
 #
 # Requires: bun, ansible, SSH access to the signaling host, and
 # ansible/group_vars/all/vault.yml (see vault.yml.example).
@@ -20,9 +21,10 @@ EXTRA_VARS=()
 for arg in "$@"; do
   case "$arg" in
     --skip-build) EXTRA_VARS+=(-e "skip_build=true") ;;
+    --application-only) EXTRA_VARS+=(--limit signaling_production -e "application_only=true") ;;
     *)
       echo "Unknown option: $arg" >&2
-      echo "Usage: $0 [--skip-build]" >&2
+      echo "Usage: $0 [--skip-build] [--application-only]" >&2
       exit 2
       ;;
   esac

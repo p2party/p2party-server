@@ -378,6 +378,8 @@ open, so it would clear a running 0.1.4 worker's routing claims.
 
 ## Database trust
 
+For a release on an already provisioned database, run `./deploy/deploy.sh --application-only` from the repository root. The signaling service authenticates the private database IP against its installed, root-owned CA and requires at least 30 days of validity on the CA and leaf. It checks the release's Prisma migration status with the service credentials before stopping any worker. Pending or failed Prisma migrations require the full deployment. The ledger still applies its own transactional, genesis-pinned schema at startup. Database host administration and certificate renewal use the full deployment or the provisioning playbook.
+
 `playbooks/postgres-tls.yml` creates a private database CA and a server certificate
 with the configured private IP in its SAN. Only the public CA certificate is
 copied to signaling hosts over SSH. PostgreSQL rejects plaintext private-network

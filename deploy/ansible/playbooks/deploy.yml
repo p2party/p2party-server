@@ -8,7 +8,7 @@
 #   * The binary is built from THIS repo (`bun run build:linux` →
 #     deploy/ansible/builds/p2party_linux_x64), so the deploy can never ship a
 #     different repo's server than the one you tested.
-#   * Postgres migrations run on every deploy via `prisma migrate deploy`,
+#   * Full deployments apply Postgres migrations via `prisma migrate deploy`,
 #     which applies only pending migrations and never resets anything. The
 #     signaling host reaches Postgres over the private network (10.231.0.0/24);
 #     5432 is not exposed publicly.
@@ -179,6 +179,21 @@
     - "{{ playbook_dir }}/../group_vars/production/vars.yml"
 
   tasks:
+    - name: Verify the provisioned database identity for application-only releases
+      when: application_only | default(false) | bool
+      block:
+        - name: Require the configured private database and full TLS verification
+          ansible.builtin.assert:
+            that:
+              - database.ssl_mode == 'verify-full'
+              - database.host == network.postgres
+              - database.ssl_root_cert == '/etc/p2party/postgres-ca.crt'
+        - name: Verify the existing PostgreSQL certificate from the service account
+          ansible.builtin.script: >-
+            {{ playbook_dir }}/../files/check-provisioned-postgres.py {{ database.host | quote }} {{ database.port | quote }} {{ database.ssl_root_cert | quote }}
+          become_user: "{{ app.user }}"
+          changed_when: false
+
     - name: Read the previous signaling binary
       stat:
         path: "{{ app.home }}/server/p2party-server"
@@ -211,6 +226,7 @@
 
 - name: Provision verified PostgreSQL TLS
   import_playbook: postgres-tls.yml
+  when: not (application_only | default(false) | bool)
 
 - name: Deploy p2party signaling server
   hosts: signaling_production
@@ -537,6 +553,31 @@
           diff: false
           no_log: true
 
+        - name: Require current Prisma migrations before an application-only cutover
+          when: application_only | default(false) | bool
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/systemd-run
+              - --quiet
+              - --wait
+              - --pipe
+              - --collect
+              - "--uid={{ app.user }}"
+              - "--gid={{ app.group }}"
+              - "--property=EnvironmentFile={{ release_staging }}/migration.env"
+              - "--property=WorkingDirectory={{ app.home }}/server"
+              - --property=RuntimeMaxSec=60s
+              - --property=TimeoutStopSec=10s
+              - "--setenv=PATH={{ bun.install_dir }}/bin:/usr/local/bin:/usr/bin:/bin"
+              - --
+              - "{{ bun.install_dir }}/bin/bun"
+              - --no-env-file
+              - "{{ migration_tooling }}/node_modules/prisma/build/index.js"
+              - migrate
+              - status
+          changed_when: false
+          no_log: true
+
         # Same reasoning for the unit files. PORT is set here, per instance,
         # and a deploy that ships a new binary against stale units cannot fix
         # an ordering or environment bug in them — which is how every instance
@@ -715,6 +756,7 @@
     - name: Apply Postgres migrations
       block:
         - name: Apply migrations against Postgres
+          when: not (application_only | default(false) | bool)
           command:
             argv:
               - /usr/bin/systemd-run

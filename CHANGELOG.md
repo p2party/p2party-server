@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## [0.4.0] — 2026-11-30
 
+A code-only rollout can verify the existing PostgreSQL TLS chain and the application’s migration history from each signaling host. Database provisioning remains available for certificate renewal or pending Prisma migrations. [Deployment options](deploy/README.md#database-trust)
+
 Testnet 1 activates owner-signed upgrades and native payments at height 4. The original genesis, all three earlier receipts and 128 whole units carry forward. Both the writer and replaying replicas enforce the same boundary. A persisted PostgreSQL rule also prevents a previous writer from extending the legacy chain after activation. [Network rules and RPC](src/ledger/v2/TESTNET1.md)
 
 The ethers and viem adapter now signs and identifies both record types. It uses native cryptography and sends the original binary directly to the verifier. On an M2 Max with Bun 1.4.5, serializing the two signature suites into worker frames took 1.33 and 1.65 microseconds. [Benchmark and method](src/ledger/v2/TESTNET1.md#codec-measurements)

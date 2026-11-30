@@ -136,6 +136,34 @@ const coturnDefault = (name: string): number => {
 };
 
 describe("production deployment contract", () => {
+  test("application-only releases verify the installed trust and current schema before workers stop", () => {
+    const wrapper = readFileSync(join(repoRoot, "deploy/deploy.sh"), "utf8");
+    expect(wrapper).toContain(
+      '--limit signaling_production -e "application_only=true"',
+    );
+    expect(deploy).toContain(
+      "import_playbook: postgres-tls.yml\n  when: not (application_only",
+    );
+    const trust = deploy.indexOf(
+      "Verify the existing PostgreSQL certificate from the service account",
+    );
+    const status = deploy.indexOf(
+      "Require current Prisma migrations before an application-only cutover",
+    );
+    const stop = deploy.indexOf(
+      "- name: Stop and disable every signaling worker before migrating",
+    );
+    expect(trust).toBeGreaterThan(0);
+    expect(status).toBeGreaterThan(trust);
+    expect(status).toBeLessThan(stop);
+    expect(deploy).toContain(
+      "- name: Apply migrations against Postgres\n          when: not (application_only",
+    );
+    const check = readAnsible("files/check-provisioned-postgres.py");
+    expect(check).toContain("ssl.PROTOCOL_TLS_CLIENT");
+    expect(check).toContain("server_hostname=host");
+    expect(check).toContain("load_verify_locations(cafile=ca)");
+  });
   test("native validation is opt-in and gates its artifacts and database before worker cutover", () => {
     const pinned = readAnsible("tasks/prepare-ledger.yml");
     const environment = readAnsible("templates/signaling.env.j2");
