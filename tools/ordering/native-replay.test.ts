@@ -76,6 +76,10 @@ test("three local validators replay native conflicts and certify independently v
   const invalidSig =
     f.first.slice(0, -2) + (f.first.endsWith("aa") ? "bb" : "aa");
   const initial = await ledgers[0]!.snapshot([]);
+  await Promise.all([
+    initial.preverify(f.first),
+    initial.preverify(invalidSig),
+  ]);
   assert.equal(await initial.canAccept(invalidSig), false);
   assert.equal(await initial.canAccept(f.first), true);
   assert.equal(await initial.canAccept(f.second), false);

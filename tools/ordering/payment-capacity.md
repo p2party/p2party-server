@@ -1,5 +1,24 @@
 # How close are we to 1,000 wallet-verified payments per second?
 
+## Native admission and ordered verification
+
+With 2,048 independently signed ML-DSA-65 transfers scheduled at 1,000/s, four validators on one M2 Max delivered **521.53 wallet-verified payments/s** at the median of three runs. The preceding revision delivered **468.19/s** in three matched runs. Each run started from a fresh genesis. The client checked all 2,048 inclusion paths, outputs and quorum certificates. The 1,000/s offered workload created a backlog on both revisions. Public Hazel has a single operator. [Matched per-payment timings, profiles and exploratory runs](admission-timing.jsonl)
+
+| Workload and build      | Individual run rates, payments/s | Median rate | Median time to last receipt | Pooled p95 latency |
+| ----------------------- | -------------------------------- | ----------: | --------------------------: | -----------------: |
+| 2,048 offered, previous | 468.19, 461.43, 475.14           |      468.19 |                     4.374 s |            2.450 s |
+| 2,048 offered, current  | 521.77, 519.68, 521.53           |      521.53 |                     3.927 s |            2.012 s |
+| 1,024 burst, previous   | 444.86, 455.49, 441.56           |      444.86 |                     2.302 s |            2.018 s |
+| 1,024 burst, current    | 223.77, 458.96, 511.54           |      458.96 |                     2.231 s |            1.379 s |
+
+The validator can start opening an independently signed transfer against the last executed input while the next committed anchor is replayed. A bounded cache binds the native result to the complete wire and the exact immutable input object under the ledger’s pinned policy. Four eligible signature checks can run on native workers. The state machine applies the ordered wires sequentially, checking the actual accepted height, ownership, prior spends, recipient reuse and output collisions. A child whose input is created in the same group takes the ordinary verification path. Payouts use their existing full verifier. The queue still checks the current anchor and epoch before a durable acknowledgement. A restart can discard every cached result and replay from the journal.
+
+One instrumented 1,024-payment run recorded 5.16 s awaiting admission snapshots, 1.79 s appending sparse state claims, and 2.9 ms walking the DAG across all four processes. These intervals overlap. The earlier reference profile appears below. An exploratory run of the preceding revision still had 150 unverified receipts at the 55 s deadline. All twelve matched runs completed. The slowest candidate burst delivered 223.77/s. The next measurements are sustained load over a longer epoch, parallel construction of independent sparse leaf paths and trials across different operators’ machines. Pilotfish describes a versioned queue for distributing execution and a recovery protocol for workers. [Kniep, Kokoris-Kogias, Sonnino, Zablotchi and Zhang, _Pilotfish: Distributed Execution for Scalable Blockchains_, arXiv:2401.16292v3 (2025)](https://arxiv.org/abs/2401.16292v3)
+
+A second profile timed the native request itself. Across the four validators, 5,132 native authorization jobs for a 1,024-payment burst spent 8.21 s in the worker queue and verifier combined. Ordered execution spent 0.80 s waiting on those results. Admission and peer replication can verify a wire before its ordered position, so timing just the final await understates the cryptographic work. In that run, admission snapshots accounted for 4.91 s, sparse-tree appends 1.82 s and graph ordering 3.2 ms. These are elapsed stage totals across concurrent processes.
+
+## Earlier grouped-receipt measurements
+
 Four local stake-weighted validators on one Apple M2 Max completed a median **496.51 payments/s** for bursts of 1,024. With **2,048 arrivals scheduled at 1,000/s** and the wallet checking receipts while submissions continued, the median was **463.38/s**. Each payment had its own funded input, destination commitment, ML-DSA-65 signature and verified receipt. Public Hazel has one operator. [Complete timing records, including rejected experiments](payment-capacity.jsonl)
 
 | Four validators, three fresh runs per workload | Wallet-verified payments/s | All queued, median | Last receipt, median | Individual latency, pooled p95 |

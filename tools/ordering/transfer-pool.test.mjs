@@ -24,6 +24,33 @@ function journal(t, callbacks) {
 }
 const code = (n) => (err) => err.code === n;
 
+test("admission can warm a signature during replay and must still use the current unspent state", async (t) => {
+  let head = "first";
+  const warm = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  const oldView = {
+    canAccept: () => true,
+    stillEligible: () => true,
+    preverify: (wire) => warm.resolve(wire),
+  };
+  const pool = journal(t, {
+    head: () => head,
+    accepting: () => true,
+    snapshot: () =>
+      head === "first" ? Promise.resolve(oldView) : current.promise,
+  })();
+  t.after(() => pool.close());
+  await pool.submit(envelope(1));
+  head = "second";
+  const wire = envelope(2);
+  const pending = pool.submitGroup([wire]);
+  assert.equal(await warm.promise, wire);
+  assert.equal(pool.get(nativeMoveId(chainId, wire)), null);
+  current.resolve({ stillEligible: () => true, canAccept: () => false });
+  await assert.rejects(pending, code(-32010));
+  assert.equal(pool.get(nativeMoveId(chainId, wire)), null);
+});
+
 test("group admission reserves all spends atomically and survives restart", async (t) => {
   let head = "first";
   let changeHead = false;

@@ -24,6 +24,7 @@ export class TransferPool {
   #accepting;
   #checks = new Map();
   #cleanHead;
+  #lastView;
   #groupBusy = false;
   constructor(
     journal,
@@ -95,7 +96,27 @@ export class TransferPool {
     if (this.#cleanHead !== head) {
       timed("admission.prune", () => this.#prune(view.stillEligible));
       this.#cleanHead = head;
+      this.#lastView = view;
     }
+  }
+  #admissionSnapshot(head, wires) {
+    const previous = this.#lastView;
+    const current = this.#snapshot(head);
+    if (head === this.#cleanHead || !previous?.preverify) return current;
+    // Authorize in the preceding immutable view while this anchor executes.
+    // The returned view always checks its own input, expiry and conflicts.
+    const warm = async () => {
+      for (let i = 0; i < wires.length; i += MAX_CHECKS) {
+        await Promise.all(
+          wires
+            .slice(i, i + MAX_CHECKS)
+            .map((wire) => previous.preverify(wire)),
+        );
+      }
+    };
+    return Promise.all([current, timedAsync("admission.preverify", warm)]).then(
+      ([view]) => view,
+    );
   }
   async refresh() {
     if (!this.ids().length) return;
@@ -128,7 +149,7 @@ export class TransferPool {
   async #insert({ id, input, recipients }, wire) {
     const head = this.#head();
     const view = await timedAsync("admission.snapshot", () =>
-      this.#snapshot(head),
+      this.#admissionSnapshot(head, [wire]),
     );
     if (!this.#accepting())
       throw new RpcError(-32004, "Stake epoch is closed to submissions");
@@ -204,7 +225,10 @@ export class TransferPool {
         throw new RpcError(-32004, "Stake epoch is closed to submissions");
       const head = this.#head();
       const view = await timedAsync("admission.snapshot", () =>
-        this.#snapshot(head),
+        this.#admissionSnapshot(
+          head,
+          moves.map((m) => m.wire),
+        ),
       );
       this.#refresh(head, view);
       const fresh = moves.filter((m) => !this.get(m.id));

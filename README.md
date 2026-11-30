@@ -1,6 +1,6 @@
 # p2party-server
 
-Four local validators completed a median **496.51 wallet-verified payments/s** in 1,024-payment bursts on an M2 Max. With 2,048 independently signed payments offered at 1,000/s, the wallet verified a median **463.38/s**. Public Hazel has one operator. [Bottlenecks, raw results and the path to 1,000/s](tools/ordering/payment-capacity.md)
+Four stake-weighted validators on one M2 Max verified **521.53 independently signed payments/s** with 2,048 payments offered at 1,000/s. The preceding revision reached 468.19/s in the matched runs. Public Hazel has one operator. [Timing records, work remaining and reproducible commands](tools/ordering/payment-capacity.md)
 
 For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit previously fell from **891.80 ms to 6.36 ms**. [Wallet proof study](tools/ordering/component-timings.md#receiving-a-payment-to-1024-recipients)
 

@@ -13,6 +13,8 @@ Wallet developers can import the compiled receipt proof verifier in browsers and
 
 ## Local validator timing, 30 November 2026
 
+Signature verification can start while a checkpoint executes. Validators recheck each input and expiry in the actual order. Three matched offered-load trials improved from 468.19 to 521.53 wallet-verified payments/s. The full wallet deadline and the slow burst are included in the results. [Measurements and reproduction](tools/ordering/payment-capacity.md)
+
 Grouped durable admission, shared quorum certificates and the portable WASM inclusion verifier took four local validators to a median 496.51 wallet-verified payments/s in 1,024-payment bursts. Scheduling 1,000 arrivals/s for 2,048 payments yielded a median 463.38/s through the final wallet check. [Capacity study and reproduction](tools/ordering/payment-capacity.md)
 
 The pinned sparse-state implementation uses native OpenSSL SHA-512. A 1,024-claim append took a median 142.75 ms, down from 270.91 ms. Four validators verified 204.44 payments/s at the median in the paired wallet study. [Methods and results](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)

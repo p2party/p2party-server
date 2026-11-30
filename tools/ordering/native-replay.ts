@@ -57,6 +57,12 @@ type NativeState = {
 type NativeBinding = ((request: Buffer) => Promise<Buffer | null> | null) & {
   createState?: () => NativeState;
 };
+type CheckedAuthorization = {
+  source: StoredUnit;
+  checked: ReturnType<typeof validateTransfer>;
+};
+const nativeLookahead = 4;
+const maxCachedAuthorizations = 256;
 const allowAll = () => true;
 
 function encodeClaims(claims: ExecutionState["claims"], first: number) {
@@ -92,6 +98,34 @@ export function createOrderedLedger(
     existsSync(binding)
       ? createRequire(import.meta.url)(binding)
       : undefined;
+  // A signature opens one immutable unit under this ledger's pinned policy.
+  // The actual accepted height and all mutable state are checked on each use.
+  // Object identity also separates fresh histories that recreate the same ID.
+  const authorizations = new Map<string, CheckedAuthorization>();
+  function verifySingle(
+    candidate: string,
+    wire: Buffer,
+    source: StoredUnit,
+    height: bigint,
+  ) {
+    if (!verifyRequest) return validateTransfer(config, height, source, wire);
+    const cached = authorizations.get(candidate);
+    if (cached?.source === source) return cached.checked;
+    const checked = timedAsync("native.singleAuthorization", () =>
+      validateTransfer(config, height, source, wire, undefined, verifyRequest),
+    );
+    // Rejections and provider failures are retryable on future requests.
+    if (authorizations.size >= maxCachedAuthorizations) {
+      const oldest = authorizations.keys().next();
+      if (!oldest.done) authorizations.delete(oldest.value);
+    }
+    authorizations.set(candidate, { source, checked });
+    void checked.catch(() => {
+      if (authorizations.get(candidate)?.checked === checked)
+        authorizations.delete(candidate);
+    });
+    return checked;
+  }
   function stateTool(args: string[], input: string) {
     return execFileSync(join(nativeBin, "demos-ledger-state"), args, {
       input,
@@ -152,6 +186,10 @@ export function createOrderedLedger(
       const source = units.get(hex(wire.subarray(offset, offset + 64)));
       if (!source || source.spent !== null) return;
       const height = BigInt(receipts.length) + 1n;
+      if (!payout) {
+        const expiry = wire.readBigUInt64BE(106);
+        if (expiry !== 0n && expiry < height) return;
+      }
       if (!ordered) {
         if (payout) {
           let move;
@@ -170,17 +208,16 @@ export function createOrderedLedger(
           )
             return;
         } else {
-          const expiry = wire.readBigUInt64BE(106);
-          if (
-            (expiry !== 0n && expiry < height) ||
-            owners.has(hex(wire.subarray(116, 180)))
-          )
-            return;
+          if (owners.has(hex(wire.subarray(116, 180)))) return;
         }
       }
       return { wire, source, height, payout };
     }
-    async function check(candidate: string, ordered: boolean) {
+    async function check(
+      candidate: string,
+      ordered: boolean,
+      prepared?: CheckedAuthorization,
+    ) {
       const next = timed("transfer.eligibility", () =>
         nextInput(candidate, ordered),
       );
@@ -214,14 +251,9 @@ export function createOrderedLedger(
           const single = await timedAsync(
             ordered ? "execution.nativeCheck" : "admission.nativeCheck",
             () =>
-              validateTransfer(
-                config,
-                height,
-                source,
-                wire,
-                undefined,
-                verifyRequest,
-              ),
+              prepared?.source === source
+                ? prepared.checked
+                : verifySingle(candidate, wire, source, height),
           );
           const expected = timed("transfer.checkIds", () =>
             transferIds(candidate as Hex, config.chainId as Hex),
@@ -256,8 +288,32 @@ export function createOrderedLedger(
         throw new Error("Local state snapshot capacity exceeded");
       return { ...next, move, id };
     }
-    for (const candidate of orderedWires) {
-      const checked = await check(candidate, true);
+    // Start independent signatures in the native worker pool. Apply every
+    // wire in exact DAG order. A dependent child takes the ordinary path
+    // once its parent creates the input. No accepted height is predicted.
+    function warmSingle(candidate: string) {
+      const next = nextInput(candidate, false);
+      if (!next || next.payout) return;
+      return {
+        source: next.source,
+        checked: verifySingle(candidate, next.wire, next.source, next.height),
+      };
+    }
+    let ahead: (CheckedAuthorization | undefined)[] = [];
+    for (const [position, candidate] of orderedWires.entries()) {
+      const slot = position % nativeLookahead;
+      if (verifyRequest && slot === 0) {
+        ahead = orderedWires
+          .slice(position, position + nativeLookahead)
+          .map((wire) => {
+            const prepared = warmSingle(wire);
+            // Keep the original result, including a provider failure, until
+            // this position's state determines whether the wire is eligible.
+            void prepared?.checked.catch(() => {});
+            return prepared;
+          });
+      }
+      const checked = await check(candidate, true, ahead[slot]);
       if (!checked) continue;
       const applying = beginStage();
       const { source, height, move, id, payout } = checked;
@@ -380,6 +436,15 @@ export function createOrderedLedger(
       prove,
       receipt: (id: string) => timed("receipt.buildProof", () => receipt(id)),
       hasReceipt: (id: string) => moves.has(id),
+      async preverify(candidate: string) {
+        if (!verifyRequest || !allowsPending(candidate)) return;
+        try {
+          await warmSingle(candidate)?.checked;
+        } catch (error) {
+          if (!(error instanceof RpcError && error.code === -32010))
+            throw error;
+        }
+      },
       canAccept,
       stillEligible,
     });
