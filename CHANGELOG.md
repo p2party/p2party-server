@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## Unreleased
 
+- Verify payouts and consolidation for 1,024 and 4,096 recipient keys with the native v2 worker. Publish raw byte and signature-check measurements for designing atomic bulk payments. [Study and reproduction](tools/ledger-width.md)
+
 - Exercise recipient-bound offline payments on the local stake-backed network. A single-use invoice records certified funding once and can be spent by the shop after reconnection. The four-process benchmark records time through wallet receipt verification. [Offline experiment](tools/ordering/offline-payments.md) · [Timings and reproduction](tools/ordering/payment-bursts.md)
 
 ## [0.5.0] — 2026-11-30

@@ -1,0 +1,5 @@
+{"runtime":"v26.13.1","cpu":"Apple M2 Max","arch":"arm64","width":1024,"wireLimit":131072}
+{"suite":"ml-dsa-65","signedVector":"accept-ml-dsa-65","vectorBytes":5594,"bytesPerInput":5390,"bytesPerOutput":74,"oneInput1024Outputs":81224,"oneInput4096Outputs":308552,"inputs1024OneOutput":5519492,"inputs1024Outputs1024":5595194,"maxSameSuiteInputsForOneOutputV2":8,"nativeChecksPerTrial":1024,"samplesMs":[170.06,157.2,159.25,162.97,157.07]}
+{"suite":"slh-dsa-sha2-192s","signedVector":"accept-slh-dsa-sha2-192s","vectorBytes":16605,"bytesPerInput":16401,"bytesPerOutput":74,"oneInput1024Outputs":92235,"oneInput4096Outputs":319563,"inputs1024OneOutput":16794756,"inputs1024Outputs1024":16870458,"maxSameSuiteInputsForOneOutputV2":7,"nativeChecksPerTrial":1024,"samplesMs":[364.5,362.95,369.86,365.81,374.36]}
+{"payout":{"levels":3,"moves":69,"wireBytes":456582,"recipientKeys":1024},"consolidation":{"levels":4,"moves":147,"wireBytes":6325410,"finalUnits":"1024"}}
+{"payout":{"levels":3,"moves":273,"wireBytes":1809990,"recipientKeys":4096},"consolidation":{"levels":4,"moves":585,"wireBytes":25301250,"finalUnits":"4096"}}

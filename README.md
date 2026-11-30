@@ -1,5 +1,7 @@
 # p2party-server
 
+A native-format study paid 4,096 disposable recipient keys in 273 verified transfers and consolidated them in 585. It describes what it would take to credit 1,024 recipients atomically, including the byte cost for each signature suite. [Payout and consolidation study](tools/ledger-width.md)
+
 The local validator network can certify funding for a named shop before the payer goes offline. With every validator stopped, the shop verified and recorded one payment, recognized a duplicate after reopening its till and later spent the output. A separate four-process timing study verified 125 payments. Sixteen-payment bursts delivered 15.4 wallet-verified payments per second on one host. [Offline payment and trust assumptions](tools/ordering/offline-payments.md) · [Raw timing data and reproduction](tools/ordering/payment-bursts.md) · [Protocol review and roadmap](https://p2party.com/protocol/#what-hazel-still-needs)
 
 Community voting is a separate ledger application under design. A cooperative could issue voting units by membership and let members vote directly or delegate and reclaim them. The native commitment and proof library supplies building blocks. A public ballot service needs eligibility, a proposal-specific voting period and a verifiable tally. Validator votes in this repository certify transaction order and executed state. [Community voting design](https://p2party.com/protocol/#voting-and-delegation) · [D. Karoukis, _Publicly verifiable delegative democracy with secret voting power_ (2023)](https://arxiv.org/abs/2302.14421v2)
