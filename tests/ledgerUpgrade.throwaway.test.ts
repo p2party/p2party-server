@@ -131,6 +131,19 @@ check(
       await expect(
         signOwnershipClaim(network, unit, 4n, receiver, nonce),
       ).rejects.toThrow();
+      // A valid native signature for a different stored owner cannot spend this ID.
+      const otherNonce = randomBytes(32);
+      const differentOwner = { ...unit, ...receiveOwner(signer, otherNonce) };
+      const foreignPayment = await signPaymentV2(
+        network,
+        differentOwner,
+        receiveOwnerV2(chainId, receiver, randomBytes(32)),
+        4n,
+        12n,
+        signer,
+        otherNonce,
+      );
+      await expect(writer.submit(raw(foreignPayment))).rejects.toThrow();
       const claim = await signOwnershipClaim(network, unit, 4n, signer, nonce);
       const bad = raw(claim);
       bad[bad.length - 1] ^= 1;
@@ -185,6 +198,13 @@ check(
         ).rows[0].supply,
       ).toBe("1");
       await expect(old.initialize()).rejects.toThrow("stored ledger upgrade");
+      // This history also followed the older self-claim policy. A database
+      // still carrying that policy cannot install an activation in its past.
+      await db.client.query(
+        "UPDATE p2party_ledger.protocol_upgrade SET direct_spend_height=NULL WHERE singleton",
+      );
+      await expect(writer.initialize()).rejects.toThrow("retroactively");
+      expect((await writer.head()).height).toBe("0x5");
     } finally {
       key.lock();
       other.lock();

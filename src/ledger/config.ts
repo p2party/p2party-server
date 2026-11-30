@@ -238,7 +238,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       !/^[0-9a-f]{64}$/.test(env.LEDGER_V2_SHA256 ?? "")
     )
       throw new Error(
-        "Invalid Testnet 1 upgrade identity, height or native worker pin",
+        "Invalid Hazel upgrade identity, height or native worker pin",
       );
     upgrade = {
       ...testnet1Upgrade,

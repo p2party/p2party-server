@@ -38,7 +38,7 @@ const moveTag = "p2party/ledger/v2/move";
 const maxHeight = 0xffffffffffffffffn / 1000n;
 export function heightTime(height: bigint) {
   if (height < 0n || height > maxHeight)
-    throw new RangeError("Height exceeds the Testnet 1 consensus clock");
+    throw new RangeError("Height exceeds the Hazel consensus clock");
   return height * 1000n;
 }
 function u64(value: bigint) {
@@ -104,7 +104,7 @@ export function parseUpgrade(wire: Uint8Array, chainId: Hex) {
       view.getBigUint64(44) !== 0n ||
       view.getUint32(52) !== 0x01010000)
   )
-    throw new Error("Unsupported Testnet 1 move");
+    throw new Error("Unsupported Hazel move");
   const chainAt = claim ? 3 : 4;
   if (hex(wire.subarray(chainAt, chainAt + 32)) !== chainId)
     throw new Error("Wrong chain");
@@ -222,7 +222,7 @@ export function checkUpgradeInput(
       move.expiry - now > 86400000n ||
       move.expiry % 1000n !== 0n
     )
-      throw new Error("Payment expiry is outside the Testnet 1 window");
+      throw new Error("Payment expiry is outside the Hazel window");
   }
 }
 export function ledgerTransferIds(wire: Hex, chainId: Hex) {

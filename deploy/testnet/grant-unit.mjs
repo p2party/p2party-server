@@ -37,7 +37,7 @@ export function readPaymentRequest(text) {
     !fullId.test(data.recipient.commitment)
   ) {
     throw new Error(
-      "Use a one-unit public request exported by the Ciclostile wallet",
+      "Use a one-unit public request exported by the Hazel wallet",
     );
   }
   return data.recipient;
@@ -143,7 +143,7 @@ export async function grantTestUnit({
     )
   )
     throw new Error(
-      "The validator does not advertise the pinned Ciclostile upgrade",
+      "The validator does not advertise the pinned Hazel upgrade",
     );
   const { signer, nonce } = await loadKey(entry.id);
   // Older operators could have committed a self-claim before losing the reply.

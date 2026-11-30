@@ -128,7 +128,7 @@ for (const previousClaim of [false, true])
         return { signer, nonce };
       },
     };
-    await assert.rejects(grantTestUnit(args), /pinned Ciclostile/);
+    await assert.rejects(grantTestUnit(args), /pinned Hazel/);
     await assert.rejects(
       grantTestUnit({ ...args, historicalOnly: true }),
       /public payment request/,
