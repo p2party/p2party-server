@@ -31,7 +31,7 @@ A local proof-of-stake experiment now uses signed whole-unit bonds to weight dat
 
 For the trust assumptions, deployment evidence and work needed for independent validators, see the [roadmap](ROADMAP.md). The validator uses the [libdemos transfer codec](https://github.com/p2party/libdemos/tree/fc8db3f038a8f7200dd5b0b188cc5eeee9473459/ledger).
 
-The public server runs release 0.3.0 on signaling protocol 5. It uses `@ondemos/core` 0.2.11 for the Ed25519 challenge that proves a peer holds its signaling key. `bun install --frozen-lockfile` fetches the binding from GitHub Releases and checks its SHA-512. [Public health](https://signaling.p2party.com/health) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
+The public server runs release 0.4.0 on signaling protocol 5. It uses `@ondemos/core` 0.2.11 for the Ed25519 challenge that proves a peer holds its signaling key. `bun install --frozen-lockfile` fetches the binding from GitHub Releases and checks its SHA-512. Its validator enforces owner-signed upgrades from Testnet 1 height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
 
 ## Requirements
 
