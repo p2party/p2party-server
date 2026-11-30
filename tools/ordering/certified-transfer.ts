@@ -1,3 +1,4 @@
+import { timed, timedAsync } from "./profile.ts";
 import {
   checkPinnedGenesis,
   quantity,
@@ -59,10 +60,8 @@ export function verifyCertifiedTransfer(
     "index",
     ...(payout ? ["outputCount"] : []),
   ]);
-  const checkpoint = verifyExecutionCertificate(
-    committee,
-    certificate.checkpoint,
-    certificate,
+  const checkpoint = timed("wallet.verifyCertificate", () =>
+    verifyExecutionCertificate(committee, certificate.checkpoint, certificate),
   );
   const move = payout
     ? readCertifiedPayout(receipt.wire, committee)
@@ -74,7 +73,9 @@ export function verifyCertifiedTransfer(
         outputId: payoutOutputId(move.id, 0),
         outputCount: move.outputs.length,
       }
-    : transferIds(receipt.wire, committee.chainId as Hex);
+    : timed("wallet.checkPaymentId", () =>
+        transferIds(receipt.wire, committee.chainId as Hex),
+      );
   if (
     ids.id !== expectedId ||
     ids.id !== receipt.id ||
@@ -84,12 +85,14 @@ export function verifyCertifiedTransfer(
       (!("outputCount" in ids) || ids.outputCount !== receipt.outputCount))
   )
     throw Error("Receipt differs from the requested signed transfer");
-  verifyInclusion(
-    checkpoint.logRoot,
-    quantity(checkpoint.height),
-    quantity(receipt.index),
-    ids.id,
-    inclusion,
+  timed("wallet.verifyInclusion", () =>
+    verifyInclusion(
+      checkpoint.logRoot,
+      quantity(checkpoint.height),
+      quantity(receipt.index),
+      ids.id,
+      inclusion,
+    ),
   );
   return { ...ids, index: receipt.index, checkpoint };
 }
@@ -197,7 +200,9 @@ export function createCertifiedTransferReader({
     id: string,
   ): Promise<ReceiptProof | null> {
     fixed(id, 64);
-    const saved = validator.latestExecutionCertificate();
+    const saved = timed("receipt.readCertificate", () =>
+      validator.latestExecutionCertificate(),
+    );
     if (saved) {
       const anchor = saved.checkpoint.anchorId;
       let cached = lastVerified;
@@ -223,9 +228,9 @@ export function createCertifiedTransferReader({
     if (!snapshot.hasReceipt(id)) return null;
     let pending = inFlight.get(anchor);
     if (!pending) {
-      pending = collect(anchor, snapshot).finally(() =>
-        inFlight.delete(anchor),
-      );
+      pending = timedAsync("execution.collectQuorum", () =>
+        collect(anchor, snapshot),
+      ).finally(() => inFlight.delete(anchor));
       inFlight.set(anchor, pending);
     }
     const certificate = await pending;

@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.7.1
 speak signaling protocol 5.
 
+## Unreleased
+
+- The local stake committee retains its latest completed libdemos sparse tree and verifies current wallet proofs directly against the full checkpoint root. Four validators reached 185.23 wallet-verified payments/s in 256-payment bursts, with 1.007 s p95 receipts. Retrieving and verifying one unit in a 1,024-recipient payout took a median 6.36 ms, down from 891.80 ms. Historical checkpoints still use their immutable claims. [Paired studies and native source](tools/ordering/component-timings.md)
+- The opt-in benchmark measures admission, signatures, SQLite commits, availability, DAG ordering, state execution, RPC delivery and wallet verification in separate processes. It also reports setup separately and records per-stage counts and tails. [Profiling commands](tools/ordering/component-timings.md#run-the-measurements)
+
 ## [0.7.1] — 2026-11-30
 
 - The local ordering committee reuses the pinned native verifier through Node-API, indexes receipt proofs and announces availability certificates to peers. In six alternating pairs of runs, wallet-verified throughput rose from 30.83 to 65.25 payments/s and p95 receipt latency fell from 2.41 to 0.95 s. [Method and raw trials](tools/ordering/native-throughput.md)

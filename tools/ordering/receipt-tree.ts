@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto";
 import {
+  ReceiptFrontier,
   receiptBranch,
   receiptLeaf,
 } from "../../src/ledger/receiptFrontier.ts";
+
+const emptyRoot = new ReceiptFrontier().root();
 
 /** Immutable RFC 9162 tree at one ordered snapshot. Odd subtrees advance
  * unchanged. Each wallet proof touches at most one sibling per level. */
@@ -25,8 +27,7 @@ export class ReceiptTree {
   }
 
   root() {
-    const root = this.levels.at(-1)![0];
-    return root ? Buffer.from(root) : createHash("sha512").digest();
+    return Buffer.from(this.levels.at(-1)![0] ?? emptyRoot);
   }
 
   inclusion(index: number) {

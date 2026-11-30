@@ -69,7 +69,7 @@ test("three local validators replay native conflicts and certify independently v
       ),
     /genesis/,
   );
-  // Every callback starts from genesis; each validator has its own complete replay.
+  // Each validator starts from its own pinned genesis.
   const ledgers = validators.map(() =>
     createOrderedLedger(config, committee, bin),
   );
@@ -134,6 +134,61 @@ test("three local validators replay native conflicts and certify independently v
   assert.equal(pin.logRoot, receiptRoot);
   const first = transferIds(f.first, f.chainId),
     last = transferIds(f.second, f.chainId);
+  // Reusing a prefix must produce every byte a new verifier gets from genesis.
+  const reader = createOrderedLedger(config, committee, bin);
+  const prefixWires = [invalidSig, f.first, f.alternate];
+  const prefix = await reader.snapshot(prefixWires);
+  const earlierProof = prefix.prove(first.outputId);
+  const extension = [...prefixWires, f.first, f.reuse, f.second];
+  const extended = await reader.snapshot(extension);
+  const cold = await createOrderedLedger(config, committee, bin).snapshot(
+    extension,
+  );
+  const overlapping = createOrderedLedger(config, committee, bin);
+  const firstView = overlapping.snapshot(prefixWires);
+  const nextView = overlapping.snapshot(extension);
+  assert.equal(overlapping.snapshot(extension), nextView);
+  const alternateView = overlapping.snapshot([f.alternate]);
+  const [firstDone, nextDone, alternateDone] = await Promise.all([
+    firstView,
+    nextView,
+    alternateView,
+  ]);
+  assert.deepEqual(
+    firstDone.roots,
+    (await createOrderedLedger(config, committee, bin).snapshot(prefixWires))
+      .roots,
+  );
+  assert.deepEqual(nextDone.roots, cold.roots);
+  assert.deepEqual(nextDone.prove(last.outputId), cold.prove(last.outputId));
+  assert.deepEqual(
+    alternateDone.roots,
+    (await createOrderedLedger(config, committee, bin).snapshot([f.alternate]))
+      .roots,
+  );
+  assert.deepEqual(extended.roots, cold.roots);
+  assert.deepEqual(extended.acceptedWires(), cold.acceptedWires());
+  assert.deepEqual(extended.receipt(last.id), cold.receipt(last.id));
+  assert.deepEqual(extended.prove(last.outputId), cold.prove(last.outputId));
+  assert.equal(extended.unspent(first.outputId), null);
+  assert.ok(prefix.unspent(first.outputId));
+  assert.deepEqual(prefix.prove(first.outputId), earlierProof);
+  assert.equal(await prefix.canAccept(f.second), true);
+  for (const fork of [
+    [f.ceilingFirst, f.first],
+    [f.second, f.first, f.second],
+    [],
+  ]) {
+    assert.deepEqual(
+      await reader.replay(fork),
+      await createOrderedLedger(config, committee, bin).replay(fork),
+    );
+  }
+  assert.equal(
+    await (await reader.snapshot([], () => false)).canAccept(f.first),
+    false,
+  );
+  assert.equal(await (await reader.snapshot([])).canAccept(f.first), true);
   const inclusion = snapshot.receipt(first.id);
   assert.ok(inclusion);
   const paid = { ...inclusion, certificate: cert };

@@ -101,10 +101,15 @@ error:
   return NULL;
 }
 
+napi_value ordering_create_state(napi_env env, napi_callback_info info);
+
 NAPI_MODULE_INIT() {
-  napi_value fn;
+  napi_value fn, factory;
   if (napi_create_function(env, "verify", NAPI_AUTO_LENGTH, verify, NULL,
-                           &fn) != napi_ok)
+                           &fn) != napi_ok ||
+      napi_create_function(env, "createState", NAPI_AUTO_LENGTH,
+                           ordering_create_state, NULL, &factory) != napi_ok ||
+      napi_set_named_property(env, fn, "createState", factory) != napi_ok)
     return NULL;
   return fn;
 }

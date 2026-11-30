@@ -1,6 +1,6 @@
 # p2party-server
 
-Four local stake validators now certify **65.25 independently signed payments per second** in paired 64-payment bursts, up from 30.83 under the same wallet checks. At 256 payments, admission and state replay limit throughput. [Measurements, raw trials and reproduction](tools/ordering/native-throughput.md)
+Four stake validators on one M2 Max reached **185.23 wallet-verified payments/s** in 256-payment bursts after retaining the native state tree and reusing SHA-512 paths. The p95 receipt time was **1.007 s**. For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit fell from **891.80 ms to 6.36 ms**. The public Hazel service runs one validator. [Stage timings, alternatives, raw data and reproduction](tools/ordering/component-timings.md)
 
 A funded ledger can settle 4,096 recipients in three signed payments. A network that pins a 128 KiB wire budget fits 1,697 recipients in one ML-DSA-65 payment. Local stake validators certify the payment, and a returning wallet can verify its own credit at a fresh checkpoint. Public Hazel has 128 indivisible units and one active validator. [Payout series, certified throughput and reproduction](tools/ordering/payout-scale.md)
 

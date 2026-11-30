@@ -1,3 +1,4 @@
+import { timed, beginStage, endStage } from "./profile.ts";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -125,7 +126,9 @@ export function vertexId(committee, header) {
 }
 function checkedProposal(committee, proposal) {
   fields(proposal, ["header", "signature", "wires"]);
-  const id = vertexId(committee, proposal.header);
+  const id = timed("proposal.headerId", () =>
+    vertexId(committee, proposal.header),
+  );
   if (
     !Array.isArray(proposal.wires) ||
     proposal.wires.length !== proposal.header.moves.length
@@ -153,7 +156,9 @@ function checkedProposal(committee, proposal) {
 // A certificate authenticates storage and the one-vertex-per-author/round rule.
 // Native authorization, spendability and deterministic rejection run at execution.
 export function certifyVertex(committee, proposal, acks) {
-  const id = checkedProposal(committee, proposal);
+  const id = timed("proposal.verify", () =>
+    checkedProposal(committee, proposal),
+  );
   if (!Array.isArray(acks) || acks.length > committee.operators.length)
     throw Error("Invalid acknowledgments");
   const votes = acks
@@ -243,7 +248,9 @@ export class CertifiedDag {
   admit(cert, persist) {
     fields(cert, ["proposal", "votes"]);
     const committee = this.committee,
-      id = checkedProposal(committee, cert.proposal),
+      id = timed("proposal.verify", () =>
+        checkedProposal(committee, cert.proposal),
+      ),
       header = cert.proposal.header;
     checkVotes(committee, "available", id, cert.votes);
     this.checkParents(header);
@@ -259,10 +266,10 @@ export class CertifiedDag {
       moves: [...header.moves],
       wires: [...cert.proposal.wires],
     };
-    persist?.(id);
+    if (persist) timed("journal.certificate", () => persist(id));
     this.#positions.set(position, id);
     this.#blocks.set(id, block);
-    this.#decide(block);
+    timed("dag.order", () => this.#decide(block));
     return id;
   }
   #closure(root) {
@@ -447,6 +454,7 @@ export class Validator {
     this.#db.close();
   }
   #record(domain, key, subject, data, requiredClose) {
+    const start = beginStage();
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const prior = this.#db
@@ -480,9 +488,11 @@ export class Validator {
       if (typeof signature !== "string")
         throw Error("Invalid journal signature");
       this.#db.exec("COMMIT");
+      endStage("journal.vote", start);
       return signature;
     } catch (e) {
       this.#db.exec("ROLLBACK");
+      endStage("journal.vote", start, true);
       throw e;
     }
   }
@@ -515,7 +525,9 @@ export class Validator {
     };
   }
   acknowledge(proposal) {
-    const id = checkedProposal(this.committee, proposal),
+    const id = timed("proposal.verify", () =>
+        checkedProposal(this.committee, proposal),
+      ),
       header = proposal.header;
     this.#dag.checkParents(header);
     const signature = this.#record(

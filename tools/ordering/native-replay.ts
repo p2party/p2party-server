@@ -1,3 +1,4 @@
+import { timed, timedAsync, beginStage, endStage } from "./profile.ts";
 import { verifyPayoutSignature } from "./payout-witness.ts";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
@@ -18,7 +19,7 @@ import { isPayoutHex, parsePayout } from "../../clients/evm/src/payout.ts";
 import { ledgerTransferIds } from "../../clients/evm/src/upgrade.ts";
 import { validatePayout } from "../../src/ledger/payout.ts";
 import { transferIds, type Hex } from "../../clients/evm/src/wire.ts";
-import type { WalletProof } from "./wallet-proof.ts";
+import { stateClaimKinds, type WalletProof } from "./wallet-proof.ts";
 
 export type ReplayRoots = {
   height: string;
@@ -31,23 +32,47 @@ type Network = {
   payoutWireBytes?: number;
 };
 
-function readHashRecords(raw: Buffer) {
-  // The native log and root CLIs promise exactly 0x + 128 lowercase hex + LF
-  // per record. Decode byte-for-byte without masking non-ASCII high bits.
-  if (raw.length % 131 !== 0) throw new Error("Malformed native hash record");
-  const records: string[] = [];
-  for (let at = 0; at < raw.length; at += 131) {
-    if (raw[at + 130] !== 10)
-      throw new Error("Malformed native hash terminator");
-    const id = raw.toString("latin1", at, at + 130);
-    bytes(id, 64);
-    records.push(id);
+function readStateRoot(raw: Buffer) {
+  // One lowercase 64-byte root with 0x and LF. Keep non-ASCII bytes invalid.
+  if (raw.length !== 131 || raw[130] !== 10)
+    throw Error("Malformed native state root");
+  const root = raw.toString("latin1", 0, 130);
+  bytes(root, 64);
+  return root;
+}
+
+type ExecutionState = {
+  units: Map<string, StoredUnit>;
+  owners: Set<string>;
+  receipts: { id: string; wire: string }[];
+  moves: Map<string, number>;
+  payoutIndices: Map<string, number>;
+  seenWires: Set<string>;
+  claims: { kind: keyof typeof stateClaimKinds; id: string }[];
+};
+type NativeState = {
+  append(records: Buffer): Promise<Buffer>;
+  proveAt?(expectedRoot: Buffer, kind: number, id: Buffer): Buffer | null;
+};
+type NativeBinding = ((request: Buffer) => Promise<Buffer | null> | null) & {
+  createState?: () => NativeState;
+};
+const allowAll = () => true;
+
+function encodeClaims(claims: ExecutionState["claims"], first: number) {
+  const recordSize = 65;
+  const records = Buffer.allocUnsafe((claims.length - first) * recordSize);
+  for (let i = first; i < claims.length; i++) {
+    const { kind, id } = claims[i]!;
+    const offset = (i - first) * recordSize;
+    records[offset] = stateClaimKinds[kind];
+    bytes(id, 64).copy(records, offset + 1);
   }
   return records;
 }
 
-/** Replay starts at the locally validated genesis on every call. A verifier error
- * aborts the whole call, so no partial checkpoint or witness can escape. */
+/** A cold replay starts at the pinned genesis. An exact extension can reuse
+ * this validator's own completed prefix. Failed work never supplies state. */
 export function createOrderedLedger(
   sourceConfig: LedgerConfig,
   committee: Network,
@@ -62,8 +87,7 @@ export function createOrderedLedger(
     throw new Error("Supply an absolute native binary directory");
   const binding = join(nativeBin, "ordering-verify.node");
   // Operator-installed alongside the pinned CLIs. A broken binding fails closed.
-  const verifyRequest:
-    ((request: Buffer) => Promise<Buffer | null> | null) | undefined =
+  const verifyRequest: NativeBinding | undefined =
     sourceConfig.verifier === join(nativeBin, "demos-ledger-verify") &&
     existsSync(binding)
       ? createRequire(import.meta.url)(binding)
@@ -77,19 +101,18 @@ export function createOrderedLedger(
       maxBuffer: 64 * 1024,
     });
   }
-  async function snapshot(
-    orderedWires: readonly string[],
-    allowsPending: (wire: string) => boolean = () => true,
-  ) {
-    const units = new Map<string, StoredUnit>();
-    const owners = new Set<string>();
-    const receipts: { id: string; wire: string }[] = [];
-    const moves = new Map<string, number>();
-    const payoutIndices = new Map<string, number>();
-    const seenWires = new Set<string>();
-    const claims = [];
+  function initialState(): ExecutionState {
+    const state: ExecutionState = {
+      units: new Map(),
+      owners: new Set(),
+      receipts: [],
+      moves: new Map(),
+      payoutIndices: new Map(),
+      seenWires: new Set(),
+      claims: [],
+    };
     for (const unit of config.units) {
-      units.set(unit.id, {
+      state.units.set(unit.id, {
         id: bytes(unit.id, 64),
         suite: unit.suite,
         weight: BigInt(unit.weight).toString(),
@@ -97,9 +120,21 @@ export function createOrderedLedger(
         created: "0",
         spent: null,
       });
-      owners.add(unit.commitment);
-      claims.push("owner " + unit.commitment + "\n");
+      state.owners.add(unit.commitment);
+      state.claims.push({ kind: "owner", id: unit.commitment });
     }
+    return state;
+  }
+
+  async function execute(
+    orderedWires: readonly string[],
+    allowsPending: (wire: string) => boolean,
+    state: ExecutionState,
+    tree: NativeState | undefined,
+    firstClaim: number,
+  ) {
+    const { units, owners, receipts, moves, payoutIndices, seenWires, claims } =
+      state;
     function nextInput(candidate: string, ordered: boolean) {
       const payout =
         committee.payoutWireBytes !== undefined &&
@@ -146,39 +181,51 @@ export function createOrderedLedger(
       return { wire, source, height, payout };
     }
     async function check(candidate: string, ordered: boolean) {
-      const next = nextInput(candidate, ordered);
+      const next = timed("transfer.eligibility", () =>
+        nextInput(candidate, ordered),
+      );
       if (!next) return;
       const { wire, source, height } = next;
       let move;
       try {
         if (next.payout) {
-          move = await validatePayout(
-            config,
-            {
-              chainId: config.chainId as Hex,
-              genesisHash: committee.genesisHash as Hex,
-              payoutHeight: "0x1",
-              payoutWireBytes: committee.payoutWireBytes,
-            },
-            {
-              async verifySignature(check) {
-                return verifyPayoutSignature(check);
-              },
-            },
-            height,
-            source,
-            wire,
+          move = await timedAsync(
+            ordered ? "execution.nativeCheck" : "admission.nativeCheck",
+            () =>
+              validatePayout(
+                config,
+                {
+                  chainId: config.chainId as Hex,
+                  genesisHash: committee.genesisHash as Hex,
+                  payoutHeight: "0x1",
+                  payoutWireBytes: committee.payoutWireBytes,
+                },
+                {
+                  async verifySignature(check) {
+                    return verifyPayoutSignature(check);
+                  },
+                },
+                height,
+                source,
+                wire,
+              ),
           );
         } else {
-          const single = await validateTransfer(
-            config,
-            height,
-            source,
-            wire,
-            undefined,
-            verifyRequest,
+          const single = await timedAsync(
+            ordered ? "execution.nativeCheck" : "admission.nativeCheck",
+            () =>
+              validateTransfer(
+                config,
+                height,
+                source,
+                wire,
+                undefined,
+                verifyRequest,
+              ),
           );
-          const expected = transferIds(candidate as Hex, config.chainId as Hex);
+          const expected = timed("transfer.checkIds", () =>
+            transferIds(candidate as Hex, config.chainId as Hex),
+          );
           if (
             hex(single.id) !== expected.id ||
             hex(single.outputId) !== expected.outputId ||
@@ -212,11 +259,13 @@ export function createOrderedLedger(
     for (const candidate of orderedWires) {
       const checked = await check(candidate, true);
       if (!checked) continue;
+      const applying = beginStage();
       const { source, height, move, id, payout } = checked;
-      source.spent = height.toString();
+      // A previous checkpoint may still be serving a wallet proof.
+      units.set(hex(source.id), { ...source, spent: height.toString() });
       moves.set(id, receipts.length);
       receipts.push({ id, wire: candidate });
-      claims.push("spent " + hex(source.id) + "\n", "move " + id + "\n");
+      claims.push({ kind: "spent", id: hex(source.id) }, { kind: "move", id });
       for (const [index, item] of move.outputs.entries()) {
         const output = hex(item.outputId),
           owner = hex(item.commitment);
@@ -230,15 +279,29 @@ export function createOrderedLedger(
         });
         owners.add(owner);
         if (payout) payoutIndices.set(output, index);
-        claims.push("owner " + owner + "\n");
+        claims.push({ kind: "owner", id: owner });
       }
+      endStage("execution.apply", applying);
     }
-    const exported = claims.join("");
-    const hashes = readHashRecords(stateTool(["root", "-"], exported));
-    if (hashes.length !== 1) throw new Error("Expected one native state root");
-    const stateRoot = hashes[0]!;
-    const receiptTree = new ReceiptTree(
-      receipts.map((item) => bytes(item.id, 64)),
+    let text: string | undefined;
+    const exportClaims = () =>
+      (text ??= claims.map(({ kind, id }) => kind + " " + id + "\n").join(""));
+    let stateRoot: string;
+    if (tree) {
+      const records = timed("state.encodeClaims", () =>
+        encodeClaims(claims, firstClaim),
+      );
+      const root = await timedAsync("state.merkleAppend", () =>
+        tree.append(records),
+      );
+      if (root.length !== 64) throw Error("Expected one native state root");
+      stateRoot = hex(root);
+    } else {
+      stateRoot = readStateRoot(stateTool(["root", "-"], exportClaims()));
+    }
+    const receiptTree = timed(
+      "receipt.buildTree",
+      () => new ReceiptTree(receipts.map((item) => bytes(item.id, 64))),
     );
     const roots: ReplayRoots = {
       height: hexQuantity(receipts.length),
@@ -261,11 +324,25 @@ export function createOrderedLedger(
         inclusion: inclusion(pos),
       };
     }
+    const expectedStateRoot = tree?.proveAt ? bytes(stateRoot, 64) : undefined;
     function prove(unitId: string): WalletProof {
       const unit = units.get(unitId);
       if (!unit) throw new Error("Unknown unit");
-      const proof = (kind: string, id: string) =>
-        hex(stateTool(["prove", "-", kind, id], exported));
+      function proof(kind: keyof typeof stateClaimKinds, id: string) {
+        if (tree?.proveAt && expectedStateRoot) {
+          const current = timed("state.proveAtRoot", () =>
+            tree.proveAt!(
+              expectedStateRoot,
+              stateClaimKinds[kind],
+              bytes(id, 64),
+            ),
+          );
+          if (current) return hex(current);
+        }
+        return timed("state.rebuildProof", () =>
+          hex(stateTool(["prove", "-", kind, id], exportClaims())),
+        );
+      }
       const witnesses = {
         spent: proof("spent", unitId),
         owner: proof("owner", hex(unit.commitment)),
@@ -291,8 +368,8 @@ export function createOrderedLedger(
       allowsPending(wire) && Boolean(nextInput(wire, false));
     const canAccept = async (wire: string) =>
       allowsPending(wire) && Boolean(await check(wire, false));
-    return {
-      roots,
+    return Object.freeze({
+      roots: Object.freeze(roots),
       acceptedWires: () => receipts.map((receipt) => receipt.wire),
       unspent(id: string) {
         const unit = units.get(id);
@@ -301,15 +378,80 @@ export function createOrderedLedger(
           : null;
       },
       prove,
-      receipt,
+      receipt: (id: string) => timed("receipt.buildProof", () => receipt(id)),
       hasReceipt: (id: string) => moves.has(id),
       canAccept,
       stillEligible,
-    };
+    });
+  }
+
+  // One entry per ledger, disposable across restarts. Exact readers coalesce.
+  // A cut, reorder or different policy replays from genesis.
+  type View = Awaited<ReturnType<typeof execute>>;
+  let last:
+    | {
+        wires: readonly string[];
+        allowsPending: (wire: string) => boolean;
+        view: Promise<View>;
+        completed?: { state: ExecutionState; tree: NativeState };
+      }
+    | undefined;
+  function snapshot(
+    orderedWires: readonly string[],
+    allowsPending: (wire: string) => boolean = allowAll,
+  ) {
+    const comparing = beginStage();
+    const prefix =
+      last &&
+      last.allowsPending === allowsPending &&
+      last.wires.length <= orderedWires.length &&
+      last.wires.every((wire, i) => wire === orderedWires[i])
+        ? last
+        : undefined;
+    endStage("snapshot.compareHistory", comparing);
+    if (prefix && prefix.wires.length === orderedWires.length)
+      return prefix.view;
+    const wires = [...orderedWires];
+    const prior = prefix?.completed?.state;
+    const state = timed("snapshot.prepareState", () =>
+      prior
+        ? {
+            units: new Map(prior.units),
+            owners: new Set(prior.owners),
+            receipts: [...prior.receipts],
+            moves: new Map(prior.moves),
+            payoutIndices: new Map(prior.payoutIndices),
+            seenWires: new Set(prior.seenWires),
+            claims: [...prior.claims],
+          }
+        : initialState(),
+    );
+    // Only the current cache entry owns its native tree. Older views serve
+    // proofs from their immutable claims and never read this mutable handle.
+    const tree = prefix?.completed?.tree ?? verifyRequest?.createState?.();
+    const view = execute(
+      prior && prefix ? wires.slice(prefix.wires.length) : wires,
+      allowsPending,
+      state,
+      tree,
+      prior?.claims.length ?? 0,
+    ).then(
+      (completed) => {
+        if (last?.wires === wires && tree) last.completed = { state, tree };
+        return completed;
+      },
+      (error: unknown) => {
+        if (last?.wires === wires) last = undefined;
+        throw error;
+      },
+    );
+    last = { wires, allowsPending, view };
+    return view;
   }
   return {
     snapshot,
-    replay: async (orderedWires: readonly string[]) =>
-      (await snapshot(orderedWires)).roots,
+    replay: async (orderedWires: readonly string[]) => ({
+      ...(await snapshot(orderedWires)).roots,
+    }),
   };
 }

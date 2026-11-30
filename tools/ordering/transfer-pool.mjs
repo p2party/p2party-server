@@ -1,3 +1,4 @@
+import { timed, timedAsync, beginStage, endStage } from "./profile.ts";
 import { DatabaseSync } from "node:sqlite";
 import { RpcError } from "../../src/ledger/config.ts";
 import { submittedMove } from "./payout-witness.ts";
@@ -83,7 +84,7 @@ export class TransferPool {
   #refresh(head, view) {
     if (this.#head() !== head) throw busy();
     if (this.#cleanHead !== head) {
-      this.#prune(view.stillEligible);
+      timed("admission.prune", () => this.#prune(view.stillEligible));
       this.#cleanHead = head;
     }
   }
@@ -111,20 +112,27 @@ export class TransferPool {
   }
   async #insert({ id, input, recipients }, wire) {
     const head = this.#head();
-    const view = await this.#snapshot(head);
+    const view = await timedAsync("admission.snapshot", () =>
+      this.#snapshot(head),
+    );
     if (!this.#accepting())
       throw new RpcError(-32004, "Stake epoch is closed to submissions");
     this.#refresh(head, view);
     const queued = { moveId: id, status: "queued" };
     if (this.get(id)) return queued;
     const recipientsJson = JSON.stringify(recipients);
-    this.#checkRoom(id, input, recipientsJson);
-    const valid = await view.canAccept(wire);
+    timed("admission.conflictCheck", () =>
+      this.#checkRoom(id, input, recipientsJson),
+    );
+    const valid = await timedAsync("admission.validate", () =>
+      view.canAccept(wire),
+    );
     // Check the validation context again before the durable acknowledgement.
     if (!this.#accepting())
       throw new RpcError(-32004, "Stake epoch is closed to submissions");
     if (this.#head() !== head) throw busy();
     if (!valid) throw rejected();
+    const start = beginStage();
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       this.#checkRoom(id, input, recipientsJson);
@@ -139,8 +147,10 @@ export class TransferPool {
         )
         .run(id, recipientsJson);
       this.#db.exec("COMMIT");
+      endStage("journal.admission", start);
     } catch (error) {
       this.#db.exec("ROLLBACK");
+      endStage("journal.admission", start, true);
       throw error;
     }
     return queued;
@@ -148,7 +158,9 @@ export class TransferPool {
   async submit(wire) {
     let move;
     try {
-      move = submittedMove(this.#chainId, wire, this.#payoutWireBytes);
+      move = timed("admission.decodeMove", () =>
+        submittedMove(this.#chainId, wire, this.#payoutWireBytes),
+      );
     } catch {
       throw rejected();
     }

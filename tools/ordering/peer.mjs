@@ -1,3 +1,4 @@
+import { timed, timedAsync, startProfile, finishProfile } from "./profile.ts";
 // Bounded loopback experiment. Each process has its own signing journal and
 // learns certified data from other peers before executing it against genesis.
 import { createPrivateKey } from "node:crypto";
@@ -17,6 +18,16 @@ import { signTip } from "./fresh-tip.mjs";
 import { createCertifiedTransferReader } from "./certified-transfer.ts";
 import { createPoolSync, createTransferRpc } from "./transfer-rpc.mjs";
 
+// The optional benchmark control channel is inherited from its local parent.
+if (process.send)
+  process.on("message", (message) => {
+    if (message === "profile-start") {
+      startProfile();
+      process.send("profile-started");
+    } else if (message === "profile-stop") {
+      process.send(finishProfile());
+    }
+  });
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const bin = resolve(config.nativeBin);
 const genesis = ledgerConfig({
@@ -148,12 +159,16 @@ async function json(stream, limit = maxBytes) {
     if (n > limit) throw new RangeError("Message too large");
     chunks.push(b);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return timed("http.decodeJson", () =>
+    JSON.parse(Buffer.concat(chunks).toString("utf8")),
+  );
 }
 async function request(i, route, data, signal = shutdown.signal) {
   const res = await fetch(origin(i) + route, {
     method: data ? "POST" : "GET",
-    body: data ? JSON.stringify(data) : undefined,
+    body: data
+      ? timed("http.encodePeerRequest", () => JSON.stringify(data))
+      : undefined,
     redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
   });
@@ -166,7 +181,7 @@ async function request(i, route, data, signal = shutdown.signal) {
 function add(cert) {
   const { round, author } = cert.proposal.header;
   if (round > roundLimit) throw Error("Outside local run");
-  const id = v.admit(cert);
+  const id = timed("dag.admit", () => v.admit(cert));
   known.set(id, { id, round, author });
   retireOrdered();
 }
@@ -178,7 +193,9 @@ function announce(id, votes) {
   for (const i of peers) {
     if (notifying.has(i)) continue;
     notifying.add(i);
-    void request(i, "/certificate-ready", { id, votes })
+    void timedAsync("gossip.notify", () =>
+      request(i, "/certificate-ready", { id, votes }),
+    )
       .catch(() => {})
       .finally(() => notifying.delete(i));
   }
@@ -198,11 +215,13 @@ async function route(req) {
     try {
       let input;
       try {
-        input = await json(
-          req,
-          committee.payoutWireBytes
-            ? 2 * committee.payoutWireBytes + 2048
-            : 68 * 1024,
+        input = await timedAsync("rpc.readJson", () =>
+          json(
+            req,
+            committee.payoutWireBytes
+              ? 2 * committee.payoutWireBytes + 2048
+              : 68 * 1024,
+          ),
         );
       } catch (e) {
         if (e instanceof RangeError)
@@ -235,7 +254,7 @@ async function route(req) {
   if (req.method === "POST" && req.url === "/availability") {
     const p = await json(req);
     if (p.header.round > roundLimit) throw Error("Outside local run");
-    return v.acknowledge(p);
+    return timed("availability.acknowledge", () => v.acknowledge(p));
   }
   if (req.method === "POST" && req.url === "/fresh-tip") {
     const { nonce } = await json(req);
@@ -294,7 +313,9 @@ async function route(req) {
 }
 function execution(id) {
   if (!attestations.has(id)) {
-    const result = v.attestExecution(id, ledger.replay).catch((error) => {
+    const result = timedAsync("execution.attest", () =>
+      v.attestExecution(id, ledger.replay),
+    ).catch((error) => {
       attestations.delete(id);
       throw error;
     });
@@ -330,7 +351,7 @@ async function syncPending(i) {
   });
   while (!stopping && !v.epochClosed) {
     try {
-      await poll();
+      await timedAsync("gossip.pendingSync", poll);
     } catch {
       /* Keep retries independent of voting and of other peers' inventories. */
     }
@@ -346,7 +367,7 @@ const server = createServer(
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
-      res.end(JSON.stringify(result));
+      res.end(timed("http.encodeResponse", () => JSON.stringify(result)));
     } catch (error) {
       res.writeHead(error.httpStatus ?? 400);
       res.end();
@@ -360,7 +381,9 @@ server.listen(ports[index], "127.0.0.1");
 async function syncPeer(i) {
   while (!stopping) {
     try {
-      const inventory = await request(i, "/inventory");
+      const inventory = await timedAsync("gossip.inventory", () =>
+        request(i, "/inventory"),
+      );
       if (
         !Array.isArray(inventory) ||
         inventory.length > ports.length * roundLimit
@@ -388,7 +411,11 @@ async function syncPeer(i) {
         .sort((a, b) => a.round - b.round)
         .slice(0, 2);
       const results = await Promise.allSettled(
-        batch.map((row) => request(i, "/certificate/" + row.id)),
+        batch.map((row) =>
+          timedAsync("gossip.fetchCertificate", () =>
+            request(i, "/certificate/" + row.id),
+          ),
+        ),
       );
       results.forEach((result, pos) => {
         if (stopping || result.status !== "fulfilled") return;
@@ -417,7 +444,9 @@ async function syncPeer(i) {
 // Finish as soon as the signed votes suffice. Cancel slow requests at quorum
 // and stop at the request deadline when the available weight is insufficient.
 async function collectAvailability(proposal, id) {
-  const votes = [v.acknowledge(proposal)];
+  const votes = [
+    timed("availability.acknowledge", () => v.acknowledge(proposal)),
+  ];
   const enough = () =>
     hasQuorum(
       committee,
@@ -469,15 +498,19 @@ async function advance() {
       const configured = config.batches?.[round] ?? [];
       const wires =
         round <= committee.activeThroughRound
-          ? await pool.batch(configured, lastProposed)
+          ? await timedAsync("proposal.select", () =>
+              pool.batch(configured, lastProposed),
+            )
           : configured;
       if (wires === null || stopping || v.epochClosed || firstClosingAnchor())
         return;
-      p = v.propose(round, parents, wires);
+      p = timed("proposal.author", () => v.propose(round, parents, wires));
       rememberProposal(p);
     }
     const id = vertexId(committee, p.header);
-    const votes = await collectAvailability(p, id);
+    const votes = await timedAsync("availability.collectQuorum", () =>
+      collectAvailability(p, id),
+    );
     if (
       !stopping &&
       !v.epochClosed &&
@@ -486,7 +519,9 @@ async function advance() {
         votes.map((a) => a.voter),
       )
     ) {
-      const cert = certifyVertex(committee, p, votes);
+      const cert = timed("availability.assemble", () =>
+        certifyVertex(committee, p, votes),
+      );
       add(cert);
       announce(id, cert.votes);
     }
@@ -509,7 +544,9 @@ while (!stopping) {
   ready = true;
   if (!stopping) {
     try {
-      await sleep(roundIntervalMs, undefined, { signal: shutdown.signal });
+      await timedAsync("schedule.roundWait", () =>
+        sleep(roundIntervalMs, undefined, { signal: shutdown.signal }),
+      );
     } catch (error) {
       if (!stopping) throw error;
     }
@@ -520,3 +557,4 @@ await drained;
 await poolRefresh;
 pool.close();
 v.close();
+if (process.connected) process.disconnect();

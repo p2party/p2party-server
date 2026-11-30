@@ -1,5 +1,7 @@
 # Faster wallet-verified payments
 
+A follow-up on 30 November measured 185.23 wallet-verified payments/s in 256-payment bursts and a median 6.36 ms to retrieve and verify one recipient’s current unit. [Per-component measurements and equivalent-workload comparisons](component-timings.md)
+
 On 30 November 2026, six alternating pairs of runs on an Apple M2 Max took four local validators from **30.83 to 65.25 independently signed payments per second**. Median time from submission to a wallet-verified receipt fell from 1.73 s to 0.85 s. The earlier published 28.18 payments/s came from three runs. Five fresh baseline runs before the changes gave 26.41 payments/s. [Raw trials](native-throughput.jsonl) · [Original study](payout-scale.md)
 
 | Four-member committee             | Payments per burst | Trials | Wallet-verified payments/s | Receipt p50 | Receipt p95 | Receipt p99 |

@@ -1,3 +1,4 @@
+import { timedAsync, startProfile, finishProfile } from "./profile.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -52,11 +53,23 @@ if (!process.env.P2PARTY_NATIVE_BIN || !process.env.P2PARTY_PEER_BUNDLE)
 const nativeBin = resolve(process.env.P2PARTY_NATIVE_BIN);
 const peerBundle = resolve(process.env.P2PARTY_PEER_BUNDLE);
 const tick = 70;
+const profiling = process.env.P2PARTY_ORDERING_PROFILE === "1";
+async function profileCommand(child, command) {
+  const reply = once(child, "message", { signal: AbortSignal.timeout(5000) });
+  child.send(command);
+  const [result] = await reply;
+  if (command === "profile-start" && result !== "profile-started")
+    throw Error("Validator did not start profiling");
+  if (command === "profile-stop" && !result?.stages)
+    throw Error("Validator did not return its profile");
+  return result;
+}
 const requestTimeout = recipients > 1 ? 30000 : 6000;
 const hexRandom = (n) => "0x" + randomBytes(n).toString("hex");
 async function run(size, trial) {
   const dir = mkdtempSync(join(tmpdir(), "p2party-burst-"));
   const children = [];
+  const setupStart = performance.now();
   const key = nodeSigner(generateKeyPairSync("ml-dsa-65").privateKey);
   const receiver = nodeSigner(generateKeyPairSync("ml-dsa-65").privateKey);
   const chainId = hexRandom(32);
@@ -72,6 +85,7 @@ async function run(size, trial) {
       };
       txns.push({ unit, nonce, funded });
     }
+    const fundedAt = performance.now();
     const net = await createLocalNetwork(
       dir,
       nativeBin,
@@ -86,6 +100,7 @@ async function run(size, trial) {
         }),
       },
     );
+    const configuredAt = performance.now();
     for (const tx of txns) {
       const input = { ...tx.unit, createdHeight: "0x0", spentHeight: null };
       if (recipients === 1) {
@@ -125,6 +140,7 @@ async function run(size, trial) {
       }
       Object.assign(tx, ledgerTransferIds(tx.wire, chainId));
     }
+    const signedAt = performance.now();
     for (const [i, keyPair] of net.ops.slice(0, online).entries()) {
       const keyFile = join(dir, i + ".pem");
       writeFileSync(
@@ -151,7 +167,9 @@ async function run(size, trial) {
         { mode: 0o600 },
       );
       const child = spawn(process.execPath, [peerBundle, cfgFile], {
-        stdio: ["ignore", "ignore", "inherit"],
+        stdio: profiling
+          ? ["ignore", "ignore", "inherit", "ipc"]
+          : ["ignore", "ignore", "inherit"],
       });
       children.push(child);
     }
@@ -179,6 +197,12 @@ async function run(size, trial) {
       if (performance.now() > readiness) throw Error("peer startup timeout");
       await sleep(15);
     }
+    const setupMs = {
+      keysAndInputs: fundedAt - setupStart,
+      genesisAndCommittee: configuredAt - fundedAt,
+      walletSigningAndIds: signedAt - configuredAt,
+      startValidators: performance.now() - signedAt,
+    };
     async function rpc(i, method, arg) {
       const response = await fetch(endpoint(i, "/rpc"), {
         method: "POST",
@@ -194,6 +218,12 @@ async function run(size, trial) {
         });
       return reply.result;
     }
+    if (profiling) {
+      await Promise.all(
+        children.map((child) => profileCommand(child, "profile-start")),
+      );
+      startProfile();
+    }
     const started = performance.now();
     await Promise.all(
       net.ports.slice(0, online).map(async (_, i) => {
@@ -203,7 +233,9 @@ async function run(size, trial) {
           let ack;
           for (let attempt = 0; !ack; attempt++) {
             try {
-              ack = await rpc(i, "demos_submitTransfer", tx.wire);
+              ack = await timedAsync("client.submitRoundTrip", () =>
+                rpc(i, "demos_submitTransfer", tx.wire),
+              );
             } catch (error) {
               if (error.code !== -32005 || attempt >= 40) throw error;
               await sleep(25);
@@ -226,7 +258,9 @@ async function run(size, trial) {
       for (const tx of remaining) {
         let proof;
         try {
-          proof = await rpc(0, "demos_getCertifiedTransfer", tx.id);
+          proof = await timedAsync("client.receiptRoundTrip", () =>
+            rpc(0, "demos_getCertifiedTransfer", tx.id),
+          );
         } catch (err) {
           if (err.code === -32005) continue;
           throw err;
@@ -249,7 +283,7 @@ async function run(size, trial) {
       if (!remaining.size) break;
       if (performance.now() > deadline)
         throw Error("incomplete receipt count: " + remaining.size);
-      await sleep(20);
+      await timedAsync("client.pollWait", () => sleep(20));
     }
     const elapsed = Math.max(...txns.map((t) => t.done)) - started;
     const unitProofMs = [];
@@ -342,7 +376,16 @@ async function run(size, trial) {
         );
       }
     }
+    const profile = profiling
+      ? {
+          client: finishProfile(),
+          validators: await Promise.all(
+            children.map((child) => profileCommand(child, "profile-stop")),
+          ),
+        }
+      : undefined;
     const result = {
+      ...(profile && { profile, setupMs }),
       size,
       trial,
       suite: "ML-DSA-65",

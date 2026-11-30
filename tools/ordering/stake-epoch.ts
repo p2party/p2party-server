@@ -325,30 +325,9 @@ async function makeEpoch(
     ...prefix,
     ...ordered.filter((wire) => !isLockedSpend(wire)),
   ];
-  // Empty DAG rounds and simultaneous wallet reads often request exactly the
-  // same finalized history. Reuse one local replay, including work in flight.
-  let lastView:
-    { wires: string[]; view: ReturnType<Ledger["snapshot"]> } | undefined;
-  const snapshot = (ordered: readonly string[]) => {
-    if (
-      lastView &&
-      ordered.length === lastView.wires.length &&
-      ordered.every((wire, index) => wire === lastView!.wires[index])
-    )
-      return lastView.view;
-    const wires = [...ordered];
-    const view = ledger
-      .snapshot(epochPrefix(wires), (wire) => !isLockedSpend(wire))
-      .then((result) => {
-        Object.freeze(result.roots);
-        return Object.freeze(result);
-      });
-    lastView = { wires, view };
-    view.catch(() => {
-      if (lastView?.view === view) lastView = undefined;
-    });
-    return view;
-  };
+  const allowsPending = (wire: string) => !isLockedSpend(wire);
+  const snapshot = (ordered: readonly string[]) =>
+    ledger.snapshot(epochPrefix(ordered), allowsPending);
   const replay = async (ordered: readonly string[]) => ({
     ...(await snapshot(ordered)).roots,
   });

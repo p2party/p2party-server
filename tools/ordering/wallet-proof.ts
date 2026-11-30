@@ -1,4 +1,9 @@
+import { timed } from "./profile.ts";
 import { createHash } from "node:crypto";
+import {
+  receiptBranch,
+  receiptLeaf,
+} from "../../src/ledger/receiptFrontier.ts";
 import {
   bytes,
   checkPinnedGenesis,
@@ -15,8 +20,8 @@ import { fields, type makeCommittee } from "./committee.mjs";
 import { verifyExecutionCertificate } from "./execution.mjs";
 import type { ReplayRoots } from "./native-replay.ts";
 
-type Claim = "spent" | "move" | "owner";
-const kindId = { spent: 1, move: 2, owner: 3 } as const;
+export const stateClaimKinds = { spent: 1, move: 2, owner: 3 } as const;
+type Claim = keyof typeof stateClaimKinds;
 const bit = (b: Buffer, i: number) => (b[i >> 3]! >> (7 - (i & 7))) & 1;
 function tagged(tag: string, ...parts: Buffer[]) {
   const hash = createHash("sha512")
@@ -39,7 +44,7 @@ export function verifyClaim(
 ) {
   if (
     typeof present !== "boolean" ||
-    !Object.hasOwn(kindId, kind) ||
+    !Object.hasOwn(stateClaimKinds, kind) ||
     typeof witness !== "string" ||
     witness.length < 270 ||
     witness.length > 65806
@@ -50,7 +55,7 @@ export function verifyClaim(
     raw.length * 2 + 2 !== witness.length ||
     (raw.length - 134) % 64 ||
     !raw.subarray(0, 4).equals(Buffer.from("DSS1")) ||
-    raw[4] !== kindId[kind] ||
+    raw[4] !== stateClaimKinds[kind] ||
     raw[5] !== Number(present) ||
     !raw.subarray(6, 70).equals(bytes(id, 64))
   )
@@ -93,21 +98,13 @@ export function verifyInclusion(
     return bytes(path[consumed++], 64);
   };
   function fold(n: bigint, i: bigint): Buffer {
-    if (n === 1n)
-      return createHash("sha512")
-        .update(Buffer.of(0))
-        .update(bytes(id, 64))
-        .digest();
+    if (n === 1n) return receiptLeaf(bytes(id, 64));
     let k = 1n;
     while (k << 1n < n) k <<= 1n;
     const left = i < k;
     const child = left ? fold(k, i) : fold(n - k, i - k);
     const other = sibling();
-    return createHash("sha512")
-      .update(Buffer.of(1))
-      .update(left ? child : other)
-      .update(left ? other : child)
-      .digest();
+    return left ? receiptBranch(child, other) : receiptBranch(other, child);
   }
   if (!fold(size, index).equals(bytes(root, 64)) || consumed !== path.length)
     throw new Error("Receipt proof differs from checkpoint");
@@ -232,7 +229,9 @@ export function verifyWalletUnit(
       moveId,
       proof.inclusion,
     );
-    verifyClaim(cp.stateRoot, "move", moveId, true, proof.move);
+    timed("wallet.verifyStatePath", () =>
+      verifyClaim(cp.stateRoot, "move", moveId, true, proof.move),
+    );
     createdHeight = hexQuantity(index + 1n);
   } else throw new Error("Unknown wallet proof origin");
   if (
@@ -242,8 +241,12 @@ export function verifyWalletUnit(
     (withWeight && weight !== requested.weight)
   )
     throw new Error("Proof differs from requested unit, weight or full owner");
-  verifyClaim(cp.stateRoot, "owner", commitment, true, proof.owner);
-  verifyClaim(cp.stateRoot, "spent", id, false, proof.spent);
+  timed("wallet.verifyStatePath", () =>
+    verifyClaim(cp.stateRoot, "owner", commitment, true, proof.owner),
+  );
+  timed("wallet.verifyStatePath", () =>
+    verifyClaim(cp.stateRoot, "spent", id, false, proof.spent),
+  );
   const unit = {
     id,
     suite,

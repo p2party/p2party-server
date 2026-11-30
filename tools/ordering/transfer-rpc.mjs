@@ -1,3 +1,4 @@
+import { timed, timedAsync } from "./profile.ts";
 import { invalidParams, RpcError } from "../../src/ledger/config.ts";
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
 import { isPayoutHex } from "../../clients/evm/src/payout.ts";
@@ -53,17 +54,21 @@ export function createTransferRpc({
         )
       )
         throw invalidParams();
-      const moveId = getMoveId(raw, committee);
+      const moveId = timed("rpc.decodeMove", () => getMoveId(raw, committee));
       // A retry can arrive after the pool released a committed transaction.
       try {
-        if (await certifiedTransfer(moveId))
+        if (
+          await timedAsync("admission.checkFinalized", () =>
+            certifiedTransfer(moveId),
+          )
+        )
           return { moveId, status: "finalized" };
       } catch (e) {
         if (e?.code === "QUORUM_UNAVAILABLE")
           return { moveId, status: "awaiting-certificate" };
         throw e;
       }
-      return submitTransfer(raw.toLowerCase());
+      return timedAsync("rpc.submit", () => submitTransfer(raw.toLowerCase()));
     }
     if (
       method !== "demos_getTransferStatus" &&
@@ -75,7 +80,7 @@ export function createTransferRpc({
       throw invalidParams();
     let proof;
     try {
-      proof = await certifiedTransfer(moveId);
+      proof = await timedAsync("rpc.receipt", () => certifiedTransfer(moveId));
     } catch (e) {
       if (e?.code !== "QUORUM_UNAVAILABLE") throw e;
       if (method === "demos_getTransferStatus")

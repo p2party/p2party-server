@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -8,6 +9,52 @@ const bin = resolve(process.env.P2PARTY_NATIVE_BIN);
 const verify = createRequire(import.meta.url)(
   join(bin, "ordering-verify.node"),
 );
+test("incremental native state agrees with fresh CLI roots at every boundary", async () => {
+  const tree = verify.createState();
+  let transcript = "",
+    sequence = 0;
+  const kinds = ["spent", "move", "owner"];
+  for (const count of [0, 1, 2, 7, 64, 3]) {
+    const records = [];
+    for (let i = 0; i < count; i++) {
+      const kind = sequence % kinds.length;
+      const id = createHash("sha512").update(String(sequence++)).digest();
+      records.push(Buffer.of(kind + 1), id);
+      transcript += kinds[kind] + " 0x" + id.toString("hex") + "\n";
+    }
+    const input = Buffer.concat(records);
+    const pending = tree.append(input);
+    assert.throws(() => tree.append(Buffer.alloc(0)), /busy/);
+    assert.equal(tree.proveAt(Buffer.alloc(64), 1, Buffer.alloc(64)), null);
+    input.fill(0);
+    const cold = execFileSync(join(bin, "demos-ledger-state"), ["root", "-"], {
+      input: transcript,
+      encoding: "utf8",
+    }).trim();
+    const root = await pending;
+    assert.equal("0x" + root.toString("hex"), cold);
+    for (const i of [0, Math.max(sequence - 1, 0), sequence + 3]) {
+      const kind = i % 3;
+      const id = createHash("sha512").update(String(i)).digest();
+      const witness = execFileSync(
+        join(bin, "demos-ledger-state"),
+        ["prove", "-", kinds[kind], "0x" + id.toString("hex")],
+        { input: transcript },
+      );
+      assert.deepEqual(tree.proveAt(root, kind + 1, id), witness);
+      const stale = Buffer.from(root);
+      stale[0] ^= 1;
+      assert.equal(tree.proveAt(stale, kind + 1, id), null);
+    }
+    assert.throws(() => tree.proveAt(root, 1.5, root));
+    assert.throws(() => tree.proveAt(root, 1, Buffer.alloc(1)));
+    assert.throws(() => tree.proveAt.call({}, root, 1, root));
+  }
+  assert.throws(() => tree.append(Buffer.alloc(1)));
+  const record = Buffer.concat([Buffer.of(3), Buffer.alloc(64, 42)]);
+  await assert.rejects(tree.append(Buffer.concat([record, record])));
+  assert.throws(() => tree.append(Buffer.alloc(0)));
+});
 test("all four suites agree byte for byte with the native verifier executable", async () => {
   const fromHex = (text) => Buffer.from(text.slice(2), "hex");
   function oracle(input) {

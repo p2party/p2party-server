@@ -1,6 +1,6 @@
 # Certified ordering of P2PARTY transfers
 
-Four local stake validators now certify **65.25 independently signed payments per second** in paired 64-payment bursts, up from 30.83 under the same wallet checks. At 256 payments, admission and state replay limit throughput. [Measurements, raw trials and reproduction](native-throughput.md)
+Four stake validators on one M2 Max reached **185.23 wallet-verified payments/s** in 256-payment bursts after retaining the native state tree and reusing SHA-512 paths. The p95 receipt time was **1.007 s**. For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit fell from **891.80 ms to 6.36 ms**. The public Hazel service runs one validator. [Stage timings, alternatives, raw data and reproduction](component-timings.md)
 
 The signed byte-budget profile supports atomic payouts and larger batches of independent payments. A returning wallet can verify its exact output at a fresh checkpoint selected from a stake quorum. [Results and reproduction](payout-scale.md)
 

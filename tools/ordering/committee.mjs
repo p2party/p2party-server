@@ -1,3 +1,4 @@
+import { timed } from "./profile.ts";
 // Local fixed-committee experiment; all wire encodings below are versioned.
 import { createHash, createPublicKey, sign, verify } from "node:crypto";
 import { operatorId, parsePolicy } from "../checkpoint-crypto.mjs";
@@ -118,14 +119,20 @@ export function memberIndex(committee, privateKey) {
 }
 export function signSubject(committee, domain, subject, index, key) {
   return hex(
-    sign(null, signatureMessage(committee, domain, subject, index), key),
+    timed("crypto.signCommittee", () =>
+      sign(null, signatureMessage(committee, domain, subject, index), key),
+    ),
   );
 }
 export function checkSignature(committee, domain, subject, index, signature) {
   const message = signatureMessage(committee, domain, subject, index);
   const operator = committee.operators[index];
   const size = signatureSuites.find((s) => s.id === operator.suite).signature;
-  if (!verify(null, message, operator.publicKey, fixed(signature, size)))
+  if (
+    !timed("crypto.verifyCommittee", () =>
+      verify(null, message, operator.publicKey, fixed(signature, size)),
+    )
+  )
     throw Error("Invalid " + domain + " signature");
 }
 export function checkVotes(committee, domain, subject, votes) {

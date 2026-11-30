@@ -4,12 +4,12 @@ The local ordering experiment accepts the existing ML-DSA and SLH-DSA transfer w
 
 ## Run locally
 
-Build the libdemos ledger with CMake 3.28 or later, a C17 compiler, OpenSSL 3.5 or later, pkg-config and libsodium. From this server checkout, the commands below place the pinned native source and binaries in a temporary directory. The directory in `P2PARTY_NATIVE_BIN` must contain `demos-ledger-verify`, `demos-ledger-fixture`, `demos-ledger-state` and `demos-ledger-log`. Only the test uses the signing fixture. [Native source](https://github.com/p2party/libdemos/tree/03615e6aeb54b3233e011504db636cee9fb689cc/ledger)
+Build the libdemos ledger with CMake 3.28 or later, a C17 compiler, OpenSSL 3.5 or later, pkg-config and libsodium. From this server checkout, the commands below place the pinned native source and binaries in a temporary directory. The directory in `P2PARTY_NATIVE_BIN` must contain `demos-ledger-verify`, `demos-ledger-fixture`, `demos-ledger-state` and `demos-ledger-log`. Only the test uses the signing fixture. [Native source](https://github.com/p2party/libdemos/tree/2e2dcfc9ec19197d3994b11f7f73fa4f0af074dc/ledger)
 
 ```sh
 LIBDEMOS=$(mktemp -d)/libdemos
 git clone --branch feat/ledger-sparse-state --single-branch https://github.com/p2party/libdemos.git "$LIBDEMOS"
-git -C "$LIBDEMOS" checkout --detach 03615e6aeb54b3233e011504db636cee9fb689cc
+git -C "$LIBDEMOS" checkout --detach 2e2dcfc9ec19197d3994b11f7f73fa4f0af074dc
 cmake -S "$LIBDEMOS/ledger" -B "$LIBDEMOS/build/ledger" -DBUILD_TESTING=ON
 cmake --build "$LIBDEMOS/build/ledger" --parallel
 ctest --test-dir "$LIBDEMOS/build/ledger" --output-on-failure
@@ -28,11 +28,11 @@ node --test "$test_bundle/native-replay.test.mjs"
 
 ## Execution rules
 
-`createOrderedLedger(config, committee, nativeBin)` requires a config loaded by the server's `ledgerConfig` and the committee descriptor pinned by the operator. It recomputes the canonical genesis hash from the chain ID, RPC chain ID, suite policy and allocations. The resulting hash must match the pinned committee. It snapshots that configuration before replay. Each call to `replay(wires)` derives `{height, logRoot, stateRoot}` from scratch. `snapshot(wires)` returns the same roots and a `prove(unitId)` method.
+`createOrderedLedger(config, committee, nativeBin)` requires a config loaded by the server's `ledgerConfig` and the committee descriptor pinned by the operator. It recomputes the canonical genesis hash from the chain ID, RPC chain ID, suite policy and allocations. The resulting hash must match the pinned committee. It snapshots that configuration before replay. A cold `replay(wires)` derives `{height, logRoot, stateRoot}` from the pinned genesis. An exact extension of the latest completed native snapshot appends the new claims, under the same admission policy. An exact repeat shares one replay. A shorter or divergent history starts from genesis. The verifier-only CLI path supports a full replay. `snapshot(wires)` returns the same roots and a `prove(unitId)` method.
 
 Genesis creates its configured units and inserts their full owner commitments into the sparse tree. A candidate wire receives one execution opportunity at its first ordered position. The native verifier checks the current unit, signature, chain, expiry, weight and suite rules at the next accepted height. A missing or spent input, rejected transfer or reused recipient commitment consumes no height. Execution retains commitment markers for spent units. Each accepted transfer appends its move ID to the receipt log and inserts three state markers for the spent input, applied move and new recipient commitment. The output receives the input's entire weight. A native executable failure, a successful reply inconsistent with the submitted wire, or exceeded snapshot capacity aborts replay before an execution vote can be issued. A local OpenSSL provider failure returns exit 2 and aborts replay.
 
-The offline proof generator accepts at most 65,536 markers including genesis and three per accepted transfer. It rebuilds the native sparse tree when producing a proof. Full-prefix replay and these process-based tools are intended for local experiments.
+The offline proof generator accepts at most 65,536 markers including genesis and three per accepted transfer. With the optional binding, a wallet proof reads the completed native tree only if its 64-byte root matches the requested checkpoint. A stale, busy, or absent tree uses the immutable historical claim transcript and the reference executable. [Native binding build](native-throughput.md#reproduce) · [Timing results](component-timings.md)
 
 ## Wallet inputs
 
