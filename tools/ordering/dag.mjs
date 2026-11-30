@@ -22,6 +22,39 @@ import {
 import { executionSubject } from "./execution.mjs";
 
 const PREFIX = Buffer.from("move/id", "ascii");
+// The existing sixteen largest legacy payments fit. Four full-size payouts fit.
+export const MAX_PROPOSAL_BYTES = 512 * 1024;
+const smallestPayment = Math.min(
+  ...signatureSuites.map((suite) => 244 + suite.key + suite.signature),
+);
+export const proposalCapacity = (payoutWireBytes) =>
+  payoutWireBytes === undefined
+    ? 16
+    : Math.floor(MAX_PROPOSAL_BYTES / smallestPayment);
+export const wireBytes = (wire) => (wire.length - 2) / 2;
+export function signedWireId(chainId, wire, payoutWireBytes) {
+  if (
+    payoutWireBytes &&
+    typeof wire === "string" &&
+    wire.startsWith("0x504c0301") &&
+    wireBytes(wire) <= payoutWireBytes
+  ) {
+    const raw = fixed(wire, wireBytes(wire));
+    if (!raw.subarray(4, 36).equals(fixed(chainId, 32)))
+      throw Error("Wrong payout chain");
+    // Availability votes must bind the signature even when the payment ID
+    // deliberately stays stable across randomized signatures of the same body.
+    return hex(digest("signed-payout-wire", raw));
+  }
+  return nativeMoveId(chainId, wire);
+}
+function checkBatchBytes(wires) {
+  if (
+    wires.some((w) => typeof w !== "string") ||
+    wires.reduce((size, wire) => size + wireBytes(wire), 0) > MAX_PROPOSAL_BYTES
+  )
+    throw Error("Proposal exceeds signed byte budget");
+}
 export function nativeMoveId(chainId, wire) {
   if (typeof wire !== "string" || !hasTransferHexLength(wire.length))
     throw Error("Invalid native transfer size");
@@ -65,7 +98,7 @@ export function vertexId(committee, header) {
     throw Error("Wrong parent count");
   if (
     !Array.isArray(header.moves) ||
-    header.moves.length > 16 ||
+    header.moves.length > proposalCapacity(committee.payoutWireBytes) ||
     (committee.activeThroughRound !== undefined &&
       header.round > committee.activeThroughRound &&
       header.moves.length !== 0) ||
@@ -98,10 +131,14 @@ function checkedProposal(committee, proposal) {
     proposal.wires.length !== proposal.header.moves.length
   )
     throw Error("Incomplete vertex payload");
+  checkBatchBytes(proposal.wires);
   for (let i = 0; i < proposal.wires.length; i++)
     if (
-      nativeMoveId(committee.chainId, proposal.wires[i]) !==
-      proposal.header.moves[i]
+      signedWireId(
+        committee.chainId,
+        proposal.wires[i],
+        committee.payoutWireBytes,
+      ) !== proposal.header.moves[i]
     )
       throw Error("Payload commitment mismatch");
   checkSignature(
@@ -450,15 +487,21 @@ export class Validator {
     }
   }
   propose(round, parents, wires) {
-    if (!Array.isArray(wires) || wires.length > 16)
+    if (
+      !Array.isArray(wires) ||
+      wires.length > proposalCapacity(this.committee.payoutWireBytes)
+    )
       throw Error("Invalid batch");
+    checkBatchBytes(wires);
     const committee = this.committee;
     const header = {
       committeeId: committee.committeeId,
       round,
       author: this.index,
       parents: [...parents].sort(),
-      moves: wires.map((w) => nativeMoveId(committee.chainId, w)),
+      moves: wires.map((w) =>
+        signedWireId(committee.chainId, w, committee.payoutWireBytes),
+      ),
     };
     const id = vertexId(committee, header);
     this.#dag.checkParents(header);

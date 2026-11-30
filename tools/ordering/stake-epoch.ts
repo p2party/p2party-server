@@ -10,13 +10,14 @@ import {
   type LocalSigner,
 } from "../../clients/evm/src/wire.ts";
 import { isSuite } from "../../clients/evm/src/suites.ts";
+import { PAYOUT_BYTE_BUDGET } from "../../clients/evm/src/payout.ts";
 import {
   checkPinnedGenesis,
   type LedgerConfig,
 } from "../../src/ledger/config.ts";
 import { readOperator } from "../checkpoint-crypto.mjs";
 import { digest, fields, fixed, hex, u32 } from "./committee.mjs";
-import { anchorAuthor, nativeMoveId, vertexId } from "./dag.mjs";
+import { anchorAuthor, signedWireId, vertexId } from "./dag.mjs";
 import { executionSubject, verifyExecutionCertificate } from "./execution.mjs";
 import { createOrderedLedger } from "./native-replay.ts";
 
@@ -24,6 +25,7 @@ type Terms = {
   epoch: number;
   activeThroughRound: number;
   exitDelayRounds: number;
+  payoutWireBytes?: number;
 };
 type Network = { chainId: Hex; genesisHash: Hex };
 type Bond = {
@@ -71,6 +73,7 @@ type StakeEpoch = {
       operators: readonly ReturnType<typeof readOperator>[];
       weights: readonly bigint[];
       totalWeight: bigint;
+      payoutWireBytes?: number;
       bondedOutputs: readonly string[];
       replay: Ledger["replay"];
       successorRegistry: (step: Succession) => Promise<string>;
@@ -84,7 +87,12 @@ type Predecessor = {
   orderHash: string;
 };
 
-function checkedTerms({ epoch, activeThroughRound, exitDelayRounds }: Terms) {
+function checkedTerms({
+  epoch,
+  activeThroughRound,
+  exitDelayRounds,
+  payoutWireBytes,
+}: Terms) {
   const encoded = [u32(epoch), u32(activeThroughRound), u32(exitDelayRounds)];
   if (
     activeThroughRound < 2 ||
@@ -96,6 +104,11 @@ function checkedTerms({ epoch, activeThroughRound, exitDelayRounds }: Terms) {
     throw Error(
       "Stake epoch requires even active and delay rounds of at least two",
     );
+  if (payoutWireBytes !== undefined) {
+    if (payoutWireBytes !== PAYOUT_BYTE_BUDGET)
+      throw Error("Unsupported stake payout byte budget");
+    encoded.push(Buffer.from("PL3", "ascii"), u32(payoutWireBytes));
+  }
   return encoded;
 }
 function bondIntent(
@@ -180,7 +193,13 @@ async function makeEpoch(
   };
   checkPinnedGenesis(config, network);
   const manifest = structuredClone(sourceManifest);
-  fields(manifest, ["epoch", "activeThroughRound", "exitDelayRounds", "bonds"]);
+  fields(manifest, [
+    "epoch",
+    "activeThroughRound",
+    "exitDelayRounds",
+    "bonds",
+    ...(manifest.payoutWireBytes === undefined ? [] : ["payoutWireBytes"]),
+  ]);
   const encodedTerms = checkedTerms(manifest);
   if (
     !Array.isArray(manifest.bonds) ||
@@ -268,7 +287,11 @@ async function makeEpoch(
     ...(previous?.accepted ?? []),
     ...deposits.map((deposit) => deposit.wire),
   ];
-  const ledger = createOrderedLedger(config, network, nativeBin);
+  const ledger = createOrderedLedger(
+    config,
+    { ...network, payoutWireBytes: manifest.payoutWireBytes },
+    nativeBin,
+  );
   const registryId = hex(
     digest(
       previous ? "successor-stake-registry" : "stake-registry",
@@ -293,19 +316,48 @@ async function makeEpoch(
   const initial = await ledger.replay(prefix);
   if (BigInt(initial.height) !== BigInt(prefix.length))
     throw Error("Native replay rejected a funding transfer");
-  const isLockedSpend = (wire: string) =>
-    typeof wire === "string" && locked.has("0x" + wire.slice(70, 198));
+  const isLockedSpend = (wire: string) => {
+    if (typeof wire !== "string") return false;
+    const start = wire.startsWith("0x504c0301") ? 118 : 70;
+    return locked.has("0x" + wire.slice(start, start + 128));
+  };
   const epochPrefix = (ordered: readonly string[]) => [
     ...prefix,
     ...ordered.filter((wire) => !isLockedSpend(wire)),
   ];
-  const snapshot = (ordered: readonly string[]) =>
-    ledger.snapshot(epochPrefix(ordered), (wire) => !isLockedSpend(wire));
-  const replay = (ordered: readonly string[]) =>
-    ledger.replay(epochPrefix(ordered));
+  // Empty DAG rounds and simultaneous wallet reads often request exactly the
+  // same finalized history. Reuse one local replay, including work in flight.
+  let lastView:
+    { wires: string[]; view: ReturnType<Ledger["snapshot"]> } | undefined;
+  const snapshot = (ordered: readonly string[]) => {
+    if (
+      lastView &&
+      ordered.length === lastView.wires.length &&
+      ordered.every((wire, index) => wire === lastView!.wires[index])
+    )
+      return lastView.view;
+    const wires = [...ordered];
+    const view = ledger
+      .snapshot(epochPrefix(wires), (wire) => !isLockedSpend(wire))
+      .then((result) => {
+        Object.freeze(result.roots);
+        return Object.freeze(result);
+      });
+    lastView = { wires, view };
+    view.catch(() => {
+      if (lastView?.view === view) lastView = undefined;
+    });
+    return view;
+  };
+  const replay = async (ordered: readonly string[]) => ({
+    ...(await snapshot(ordered)).roots,
+  });
 
   const committee = Object.freeze({
     ...network,
+    ...(manifest.payoutWireBytes && {
+      payoutWireBytes: manifest.payoutWireBytes,
+    }),
     epoch: manifest.epoch,
     activeThroughRound: manifest.activeThroughRound,
     terminalRound: manifest.activeThroughRound + manifest.exitDelayRounds,
@@ -361,7 +413,11 @@ async function makeEpoch(
       certificate,
       ordered,
     );
-    if (!exits.every(isLockedSpend))
+    if (
+      !exits.every(
+        (wire) => isLockedSpend(wire) && !wire.startsWith("0x504c0301"),
+      )
+    )
       throw Error("Settlement accepts only bonded inputs");
     // An early spend is discarded from the active prefix. Release requires
     // an explicit submission after the certified close.
@@ -383,7 +439,11 @@ async function makeEpoch(
     } = structuredClone(input);
     if (next.epoch !== manifest.epoch + 1)
       throw Error("Expected the next stake epoch");
-    const moveIds = ordered.map((wire) => nativeMoveId(network.chainId, wire));
+    if (next.payoutWireBytes !== manifest.payoutWireBytes)
+      throw Error("Successor replay requires the same payout profile");
+    const moveIds = ordered.map((wire) =>
+      signedWireId(network.chainId, wire, manifest.payoutWireBytes),
+    );
     if (new Set(moveIds).size !== moveIds.length)
       throw Error("Repeated move in ordered prefix");
     const orderHash = hex(

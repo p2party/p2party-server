@@ -12,7 +12,7 @@ import { VerifierBusyError, type VerifierPool } from "./v2/verifierPool";
 export async function validatePayout(
   config: LedgerConfig,
   network: PayoutNetwork,
-  worker: VerifierPool,
+  worker: Pick<VerifierPool, "verifySignature">,
   height: bigint,
   input: StoredUnit,
   wire: Buffer,
@@ -20,7 +20,7 @@ export async function validatePayout(
   const reject = () => new RpcError(-32010, "Transfer rejected");
   let move, authorization;
   try {
-    move = parsePayout(wire, network.chainId);
+    move = parsePayout(wire, network.chainId, network.payoutWireBytes);
     authorization = payoutAuthorization(
       move,
       network,

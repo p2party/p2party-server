@@ -1,6 +1,6 @@
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
 import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
-import { isPayoutHex, MAX_PAYOUT_OUTPUTS } from "../../clients/evm/src/payout";
+import { isPayoutHex } from "../../clients/evm/src/payout";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -139,23 +139,26 @@ export async function verifyPeer(
   for (let n = 1n; n <= height; ++n) {
     const number = hexQuantity(n);
     const peer = object(await ask("demos_getTransferByHeight", [number]));
+    const payout =
+      store.config.upgrade?.payoutHeight &&
+      isPayoutHex(peer.wire, store.config.upgrade.payoutWireBytes);
     if (
       peer.height !== number ||
       typeof peer.wire !== "string" ||
       !(
         hasTransferHexLength(peer.wire.length) ||
         (store.config.upgrade && hasUpgradeHexLength(peer.wire.length)) ||
-        (store.config.upgrade?.payoutHeight && isPayoutHex(peer.wire))
+        payout
       )
     )
       throw new Error("Peer supplied an invalid receipt or a gap in history");
     const count = peer.outputCount;
     if (
-      isPayoutHex(peer.wire)
+      payout
         ? typeof count !== "number" ||
           !Number.isInteger(count) ||
           count < 1 ||
-          count > MAX_PAYOUT_OUTPUTS
+          count !== Number.parseInt(peer.wire.slice(110, 114), 16)
         : count !== undefined
     )
       throw new Error("Peer supplied an invalid receipt output count");

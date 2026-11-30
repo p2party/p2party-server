@@ -1,5 +1,10 @@
 import { nativeStatement } from "../native/wallet.mjs";
-import { isPayoutHex, parsePayout, payoutOutputId } from "./payout.js";
+import {
+  isPayoutHex,
+  parsePayout,
+  payoutOutputId,
+  PAYOUT_BYTE_BUDGET,
+} from "./payout.js";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   bytes,
@@ -202,8 +207,12 @@ export function checkUpgradeInput(
   }
 }
 export function ledgerTransferIds(wire: Hex, chainId: Hex) {
-  if (isPayoutHex(wire)) {
-    const move = parsePayout(bytes(wire, (wire.length - 2) / 2), chainId);
+  if (isPayoutHex(wire, PAYOUT_BYTE_BUDGET)) {
+    const move = parsePayout(
+      bytes(wire, (wire.length - 2) / 2),
+      chainId,
+      PAYOUT_BYTE_BUDGET,
+    );
     return {
       id: move.id,
       inputId: move.inputId,

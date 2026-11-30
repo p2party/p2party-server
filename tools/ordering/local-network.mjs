@@ -83,5 +83,15 @@ export async function createLocalNetwork(
   await Promise.all(
     sockets.map((s) => new Promise((resolve) => s.close(resolve))),
   );
-  return { genesis, network, epoch, ops, owners, bonds, manifest, ports };
+  return {
+    source,
+    genesis,
+    network,
+    epoch,
+    ops,
+    owners,
+    bonds,
+    manifest,
+    ports,
+  };
 }

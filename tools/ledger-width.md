@@ -9,7 +9,9 @@ The study paid 1,024 and 4,096 different disposable ML-DSA-65 keys using the exi
 
 For 1,024 recipients, one funding input split four ways, each resulting unit split sixteen ways and each of those split sixteen ways again. For 4,096 recipients all three levels split sixteen ways. The consolidation grouped at most eight inputs per move. The worker verified the owners’ openings, signatures and value conservation at each step. The fixture consumed each input once, rejected previously used commitments, counted distinct recipient public keys, and checked the final supply. Each move has its own outcome. A payout split across many moves can stop partway and would need a durable progress record for retries. This run measured neither database commits nor consensus TPS.
 
-### What a single atomic transaction would cost
+#The 0.7.0 byte-budget profile and the four-validator certification measurements extend the original width studies below. [Payout series, checkpoints and transaction rates](ordering/payout-scale.md)
+
+## What a single atomic transaction would cost
 
 The two v2 count fields are one byte each. A new encoding using two 16-bit counts would add two bytes to the 56-byte header. With ordinary unit outputs and otherwise identical fields, its raw signed size would be 58 bytes plus 74 per output plus the input costs below. These are layout calculations checked against the byte lengths of signed v2 vectors. Existing validators cannot decode these wider counts. [Native wire specification](https://github.com/p2party/libdemos/blob/44a0687b7290b6d658888d6b5a771a11ffde67fe/include/demos_ledger.h)
 

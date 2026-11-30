@@ -7,30 +7,60 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { createLocalNetwork } from "./local-network.mjs";
+import { proposalCapacity } from "./dag.mjs";
 import { verifyCertifiedTransfer } from "./certified-transfer.ts";
-import { nodeSigner } from "../../clients/evm/src/node.ts";
 import {
-  receiveOwner,
-  signTransfer,
-  transferIds,
-} from "../../clients/evm/src/wire.ts";
+  PAYOUT_BYTE_BUDGET,
+  payoutCapacity,
+  payoutOutputId,
+  signPayout,
+} from "../../clients/evm/src/payout.ts";
+import {
+  ledgerTransferIds,
+  receiveOwnerV2,
+} from "../../clients/evm/src/upgrade.ts";
+import { readCheckpointUnit, verifyWalletUnit } from "./wallet-proof.ts";
+import { readFreshTip } from "./fresh-tip.mjs";
+import { nodeSigner } from "../../clients/evm/src/node.ts";
+import { receiveOwner, signTransfer } from "../../clients/evm/src/wire.ts";
 
-const [sizeList = "1,8,16", repeatCount = "5"] = process.argv.slice(2);
+const [
+  sizeList = "1,8,16",
+  repeatCount = "5",
+  outputsArg = "1",
+  onlineArg = "4",
+] = process.argv.slice(2);
 const sizes = sizeList.split(",").map(Number);
 const repeats = Number(repeatCount);
+const recipients = Number(outputsArg),
+  online = Number(onlineArg);
 if (
-  sizes.some((size) => !Number.isInteger(size) || size < 1 || size > 16) ||
+  !Number.isInteger(recipients) ||
+  recipients < 1 ||
+  recipients > payoutCapacity(1, PAYOUT_BYTE_BUDGET) ||
+  ![3, 4].includes(online)
+)
+  throw Error("Invalid recipient count or online committee size");
+if (
+  sizes.some(
+    (size) =>
+      !Number.isInteger(size) ||
+      size < 1 ||
+      size > proposalCapacity(PAYOUT_BYTE_BUDGET),
+  ) ||
   !Number.isInteger(repeats) ||
   repeats < 1 ||
   repeats > 100
 )
-  throw Error("Use burst sizes 1–16 and a repeat count 1–100");
+  throw Error(
+    "Use a burst that fits the signed proposal budget and a repeat count 1–100",
+  );
 if (!process.env.P2PARTY_NATIVE_BIN || !process.env.P2PARTY_PEER_BUNDLE)
   throw Error("Set P2PARTY_NATIVE_BIN and P2PARTY_PEER_BUNDLE");
 const nativeBin = resolve(process.env.P2PARTY_NATIVE_BIN);
 const peerBundle = resolve(process.env.P2PARTY_PEER_BUNDLE);
 const tick = 70;
-const requestTimeout = 6000;
+const requestTimeout = recipients > 1 ? 30000 : 6000;
 const hexRandom = (n) => "0x" + randomBytes(n).toString("hex");
 async function run(size, trial) {
   const dir = mkdtempSync(join(tmpdir(), "p2party-burst-"));
@@ -42,32 +72,68 @@ async function run(size, trial) {
   try {
     for (let j = 0; j < size; j++) {
       const nonce = randomBytes(32);
+      const funded = 2 ** Math.ceil(Math.log2(recipients));
       const unit = {
         ...receiveOwner(key, nonce),
         id: hexRandom(64),
-        weight: "0x1",
+        weight: "0x" + funded.toString(16),
       };
-      const to = receiveOwner(receiver, randomBytes(32));
-      const wire = await signTransfer(
-        {
-          chainId,
-          input: { ...unit, createdHeight: "0x0", spentHeight: null },
-          recipient: to,
-          expiryHeight: 0n,
-        },
-        key,
-        nonce,
-      );
-      txns.push({ unit, wire, ...transferIds(wire, chainId) });
+      txns.push({ unit, nonce, funded });
     }
     const net = await createLocalNetwork(
       dir,
       nativeBin,
       chainId,
       txns.map((t) => t.unit),
-      { epoch: 1, activeThroughRound: 28, exitDelayRounds: 2 },
+      {
+        epoch: 1,
+        activeThroughRound: 28,
+        exitDelayRounds: 2,
+        ...((recipients > 1 || size > 16) && {
+          payoutWireBytes: PAYOUT_BYTE_BUDGET,
+        }),
+      },
     );
-    for (const [i, keyPair] of net.ops.entries()) {
+    for (const tx of txns) {
+      const input = { ...tx.unit, createdHeight: "0x0", spentHeight: null };
+      if (recipients === 1) {
+        tx.wire = await signTransfer(
+          {
+            chainId,
+            input,
+            recipient: receiveOwner(receiver, randomBytes(32)),
+            expiryHeight: 0n,
+          },
+          key,
+          tx.nonce,
+        );
+      } else {
+        const outputs = Array.from({ length: recipients }, (_, i) => ({
+          ...receiveOwnerV2(
+            chainId,
+            nodeSigner(generateKeyPairSync("ml-dsa-65").privateKey),
+            randomBytes(32),
+          ),
+          weight: BigInt(i === 0 ? tx.funded - recipients + 1 : 1),
+        }));
+        tx.last = outputs.at(-1);
+        tx.wire = await signPayout(
+          {
+            ...net.network,
+            payoutHeight: "0x1",
+            payoutWireBytes: PAYOUT_BYTE_BUDGET,
+          },
+          input,
+          outputs,
+          5n,
+          5000n,
+          key,
+          tx.nonce,
+        );
+      }
+      Object.assign(tx, ledgerTransferIds(tx.wire, chainId));
+    }
+    for (const [i, keyPair] of net.ops.slice(0, online).entries()) {
       const keyFile = join(dir, i + ".pem");
       writeFileSync(
         keyFile,
@@ -87,7 +153,7 @@ async function run(size, trial) {
           journal: join(dir, i + ".sqlite"),
           keyFile,
           roundIntervalMs: tick,
-          roundLimit: 32,
+          roundLimit: recipients > 1 ? 16 : 32,
           create: true,
         }),
         { mode: 0o600 },
@@ -103,7 +169,7 @@ async function run(size, trial) {
       if (children.some((c) => c.exitCode !== null))
         throw Error("child exited before readiness");
       const ready = await Promise.all(
-        net.ports.map(async (_, i) => {
+        net.ports.slice(0, online).map(async (_, i) => {
           try {
             return (
               await (
@@ -138,11 +204,19 @@ async function run(size, trial) {
     }
     const started = performance.now();
     await Promise.all(
-      net.ports.map(async (_, i) => {
-        for (let j = i; j < size; j += net.ports.length) {
+      net.ports.slice(0, online).map(async (_, i) => {
+        for (let j = i; j < size; j += online) {
           const tx = txns[j];
           tx.sent = performance.now();
-          const ack = await rpc(i, "demos_submitTransfer", tx.wire);
+          let ack;
+          for (let attempt = 0; !ack; attempt++) {
+            try {
+              ack = await rpc(i, "demos_submitTransfer", tx.wire);
+            } catch (error) {
+              if (error.code !== -32005 || attempt >= 40) throw error;
+              await sleep(25);
+            }
+          }
           assert.equal(ack.moveId, tx.id);
           tx.ack = performance.now();
         }
@@ -172,6 +246,7 @@ async function run(size, trial) {
         assert.equal(verified.inputId, tx.unit.id);
         assert.equal(verified.outputId, tx.outputId);
         tx.done = performance.now();
+        tx.proof = proof;
         anchors.add(verified.checkpoint.anchorId);
         remaining.delete(tx);
       }
@@ -181,6 +256,96 @@ async function run(size, trial) {
       await sleep(20);
     }
     const elapsed = Math.max(...txns.map((t) => t.done)) - started;
+    const unitProofMs = [];
+    let freshCheckpointMs;
+    if (recipients > 1) {
+      const start = performance.now();
+      let fresh;
+      while (!fresh) {
+        try {
+          fresh = await readFreshTip(
+            net.epoch.committee,
+            async (i, nonce, signal) => {
+              const tipResponse = await fetch(endpoint(i, "/fresh-tip"), {
+                method: "POST",
+                body: JSON.stringify({ nonce }),
+                signal,
+              });
+              if (!tipResponse.ok) throw Error("Peer has no current tip");
+              const tip = await tipResponse.json();
+              const response = await fetch(
+                endpoint(i, "/execution/" + tip.checkpoint.anchorId),
+                { signal },
+              );
+              if (!response.ok) throw Error("Peer has no execution vote");
+              return { tip, attestation: await response.json() };
+            },
+          );
+          if (
+            txns.some(
+              (tx) =>
+                BigInt(tx.proof.certificate.checkpoint.height) >
+                BigInt(fresh.pin.checkpoint.height),
+            )
+          )
+            fresh = undefined;
+        } catch (error) {
+          if (performance.now() - start > 30000) throw error;
+        }
+        if (!fresh) {
+          if (performance.now() - start > 30000)
+            throw Error("Timed out waiting for a fresh payout checkpoint");
+          await sleep(30);
+        }
+      }
+      freshCheckpointMs = performance.now() - start;
+      for (const tx of txns) {
+        const { certificate } = fresh,
+          cp = fresh.pin.checkpoint;
+        const id = payoutOutputId(tx.id, recipients - 1);
+        const start = performance.now();
+        const expected = {
+          id,
+          suite: tx.last.suite,
+          commitment: tx.last.commitment,
+          weight: "0x1",
+        };
+        const { proof } = await readCheckpointUnit(
+          net.source,
+          net.epoch.committee,
+          fresh.pin,
+          certificate,
+          expected,
+          async (index, anchor, unit, signal) => {
+            const response = await fetch(
+              endpoint(index, "/unit/" + anchor + "/" + unit),
+              { signal },
+            );
+            if (!response.ok) throw Error("Peer cannot serve this unit");
+            return response.json();
+          },
+        );
+        unitProofMs.push(performance.now() - start);
+        assert.throws(() =>
+          verifyWalletUnit(
+            net.source,
+            net.epoch.committee,
+            cp,
+            certificate,
+            expected,
+            { ...proof, outputIndex: 0 },
+          ),
+        );
+        const changed =
+          tx.wire.slice(0, -2) + (tx.wire.endsWith("00") ? "01" : "00");
+        assert.throws(() =>
+          verifyCertifiedTransfer(net.epoch.committee, tx.id, {
+            ...tx.proof,
+            receipt: { ...tx.proof.receipt, wire: changed },
+          }),
+        );
+      }
+    }
     const result = {
       size,
       trial,
@@ -188,6 +353,12 @@ async function run(size, trial) {
       wireBytes: (txns[0].wire.length - 2) / 2,
       roundIntervalMs: tick,
       peerCount: 4,
+      onlinePeers: online,
+      recipientsPerTransaction: recipients,
+      recipientCredits: size * recipients,
+      creditsPerSecond: (size * recipients * 1000) / elapsed,
+      unitProofMs,
+      freshCheckpointMs,
       certified: size,
       distinctAnchors: anchors.size,
       elapsedMs: elapsed,

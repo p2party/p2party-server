@@ -7,4 +7,5 @@ bun build tools/ordering/peer.mjs --target=node --format=esm --outfile="$dir/pee
 bun build tools/ordering/peer-network.test.mjs --target=node --format=esm --outfile="$dir/test.mjs"
 bun build tools/ordering/transfer-pool.test.mjs --target=node --format=esm --outfile="$dir/pool.mjs"
 bun build tools/ordering/transfer-rpc.test.mjs --target=node --format=esm --outfile="$dir/rpc.mjs"
-P2PARTY_PEER_BUNDLE="$dir/peer.mjs" node --test "$dir/test.mjs" "$dir/pool.mjs" "$dir/rpc.mjs" tools/ordering/local-handoff.test.mjs
+bun build tools/ordering/payout.test.mjs --target=node --format=esm --outfile="$dir/payout.mjs"
+P2PARTY_PEER_BUNDLE="$dir/peer.mjs" node --test "$dir/test.mjs" "$dir/pool.mjs" "$dir/rpc.mjs" "$dir/payout.mjs" tools/ordering/local-handoff.test.mjs

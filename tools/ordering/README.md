@@ -1,5 +1,7 @@
 # Certified ordering of P2PARTY transfers
 
+The signed byte-budget profile supports atomic payouts and larger batches of independent payments. A returning wallet can verify its exact output at a fresh checkpoint selected from a stake quorum. [Results and reproduction](payout-scale.md)
+
 This local experiment lets a fixed committee agree on the order in which to execute signed native transfers. Each validator stores complete batches and signs its own votes with a post-quantum key. The signaling server's public Testnet 1 RPC still uses its existing PostgreSQL sequencer. [Public validator](../../src/ledger/README.md)
 
 A fixed stake-backed epoch can also derive voting power from native signed bonds, close after a round-based delay and verify an owner withdrawal. [Stake-backed epoch and reproduction](stake-epoch.md)

@@ -39,6 +39,7 @@ export type NativeRpcSchema = [
       directSpendHeight?: Hex | null;
       rulesDigest: Hex | null;
       payoutHeight?: Hex;
+      payoutWireBytes?: number;
       maxPayoutOutputs?: number;
     };
   },

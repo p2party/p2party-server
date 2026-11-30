@@ -9,6 +9,8 @@ import {
 } from "../../src/ledger/config.ts";
 import { isSuite } from "../../clients/evm/src/suites.ts";
 import { transferIds, type Hex } from "../../clients/evm/src/wire.ts";
+import { isPayoutHex, payoutOutputId } from "../../clients/evm/src/payout.ts";
+import { readCertifiedPayout } from "./payout-witness.ts";
 import { fields, type makeCommittee } from "./committee.mjs";
 import { verifyExecutionCertificate } from "./execution.mjs";
 import type { ReplayRoots } from "./native-replay.ts";
@@ -119,6 +121,7 @@ export type WalletProof = Witnesses &
         origin: "transfer";
         index: string;
         wire: string;
+        outputIndex?: number;
         inclusion: string[];
         move: string;
       }
@@ -147,6 +150,7 @@ export function verifyWalletUnit(
     bondedOutputs?: readonly string[];
     registryId?: string;
     terminalRound?: number;
+    payoutWireBytes?: number;
   },
   expected: Checkpoint,
   certificate: unknown,
@@ -181,6 +185,9 @@ export function verifyWalletUnit(
     ({ id, suite, commitment, weight } = unit);
     createdHeight = "0x0";
   } else if (proof.origin === "transfer") {
+    const payout =
+      committee.payoutWireBytes !== undefined &&
+      isPayoutHex(proof.wire, committee.payoutWireBytes);
     fields(proof, [
       "origin",
       "spent",
@@ -189,24 +196,43 @@ export function verifyWalletUnit(
       "index",
       "move",
       "inclusion",
+      ...(payout ? ["outputIndex"] : []),
     ]);
-    const move = transferIds(proof.wire as Hex, config.chainId as Hex);
-    // transferIds validates wire length, suite IDs, version and chain. Inclusion
-    // in this certified execution binds the entire wire to an accepted move.
-    const wire = bytes(proof.wire, (proof.wire.length - 2) / 2);
+    let moveId: string;
+    if (payout) {
+      const move = readCertifiedPayout(proof.wire, committee);
+      const outputIndex = proof.outputIndex;
+      if (
+        typeof outputIndex !== "number" ||
+        !Number.isInteger(outputIndex) ||
+        outputIndex < 0 ||
+        outputIndex >= move.outputs.length
+      )
+        throw Error("Invalid certified payout output index");
+      const output = move.outputs[outputIndex]!;
+      moveId = move.id;
+      id = payoutOutputId(move.id, outputIndex);
+      suite = output.suite;
+      commitment = output.commitment;
+      weight = hexQuantity(output.weight);
+    } else {
+      const move = transferIds(proof.wire as Hex, config.chainId as Hex);
+      const wire = bytes(proof.wire, (proof.wire.length - 2) / 2);
+      moveId = move.id;
+      id = move.outputId;
+      suite = wire[115]!;
+      commitment = hex(wire.subarray(116, 180));
+      weight = hexQuantity(wire.readBigUInt64BE(98));
+    }
     const index = quantity(proof.index);
     verifyInclusion(
       cp.logRoot,
       quantity(cp.height),
       index,
-      move.id,
+      moveId,
       proof.inclusion,
     );
-    verifyClaim(cp.stateRoot, "move", move.id, true, proof.move);
-    id = move.outputId;
-    suite = wire[115]!;
-    commitment = hex(wire.subarray(116, 180));
-    weight = hexQuantity(wire.readBigUInt64BE(98));
+    verifyClaim(cp.stateRoot, "move", moveId, true, proof.move);
     createdHeight = hexQuantity(index + 1n);
   } else throw new Error("Unknown wallet proof origin");
   if (
@@ -235,4 +261,48 @@ export function verifyWalletUnit(
       },
     };
   return unit;
+}
+
+/** Use a checkpoint the wallet already selected with readFreshTip. A
+ * lagging or unavailable proof source can be replaced by another signer. */
+export async function readCheckpointUnit(
+  config: LedgerConfig,
+  committee: Parameters<typeof verifyWalletUnit>[1],
+  pin: { checkpoint: Checkpoint },
+  certificate: { checkpoint: Checkpoint; votes: { voter: number }[] },
+  expected: ExpectedUnit,
+  fetchProof: (
+    voter: number,
+    anchor: string,
+    unit: string,
+    signal: AbortSignal,
+  ) => Promise<WalletProof>,
+) {
+  const cp = verifyExecutionCertificate(committee, pin.checkpoint, certificate);
+  checkPinnedGenesis(config, cp);
+  bytes(expected.id, 64);
+  for (const { voter } of certificate.votes) {
+    try {
+      const proof = await fetchProof(
+        voter,
+        cp.anchorId,
+        expected.id,
+        AbortSignal.timeout(15000),
+      );
+      const unit = verifyWalletUnit(
+        config,
+        committee,
+        pin.checkpoint,
+        certificate,
+        expected,
+        proof,
+      );
+      return { unit, proof };
+    } catch {
+      /* Try the next signer of this exact checkpoint. */
+    }
+  }
+  throw Error(
+    "No signer supplied a valid proof for this unit at the pinned checkpoint",
+  );
 }

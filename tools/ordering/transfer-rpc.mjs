@@ -1,6 +1,7 @@
 import { invalidParams, RpcError } from "../../src/ledger/config.ts";
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
-import { transferIds } from "../../clients/evm/src/wire.ts";
+import { isPayoutHex } from "../../clients/evm/src/payout.ts";
+import { submittedMove } from "./payout-witness.ts";
 
 const moveIdPattern = /^0x[0-9a-f]{128}$/;
 const error = (id, code, message) => ({
@@ -15,9 +16,13 @@ function argumentsOf(params, count) {
   return params;
 }
 
-function getMoveId(wire, chainId) {
+function getMoveId(wire, committee) {
   try {
-    return transferIds(wire, chainId).id;
+    return submittedMove(
+      committee.chainId,
+      typeof wire === "string" ? wire.toLowerCase() : wire,
+      committee.payoutWireBytes,
+    ).id;
   } catch {
     throw invalidParams();
   }
@@ -39,9 +44,16 @@ export function createTransferRpc({
     }
     if (method === "demos_submitTransfer") {
       const [raw] = argumentsOf(params, 1);
-      if (typeof raw !== "string" || !hasTransferHexLength(raw.length))
+      if (
+        typeof raw !== "string" ||
+        !(
+          hasTransferHexLength(raw.length) ||
+          (committee.payoutWireBytes &&
+            isPayoutHex(raw, committee.payoutWireBytes))
+        )
+      )
         throw invalidParams();
-      const moveId = getMoveId(raw, committee.chainId);
+      const moveId = getMoveId(raw, committee);
       // A retry can arrive after the pool released a committed transaction.
       try {
         if (await certifiedTransfer(moveId))
@@ -150,7 +162,7 @@ export function createPoolSync({
       Array.from({ length: Math.min(ids.length, 2) }, async (_, i) => {
         const id = ids[(pos + i) % ids.length];
         const wire = await request("/mempool/" + id);
-        if (getMoveId(wire, committee.chainId) !== id)
+        if (getMoveId(wire, committee) !== id)
           throw Error("Pending transfer ID differs from its advertisement");
         await submitTransfer(wire.toLowerCase());
       }),

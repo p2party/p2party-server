@@ -4,6 +4,8 @@ import {
   type LedgerConfig,
 } from "../../src/ledger/config.ts";
 import { transferIds, type Hex } from "../../clients/evm/src/wire.ts";
+import { isPayoutHex, payoutOutputId } from "../../clients/evm/src/payout.ts";
+import { readCertifiedPayout } from "./payout-witness.ts";
 import { checkSignature, fields, fixed, hasQuorum } from "./committee.mjs";
 import {
   collectExecution,
@@ -19,7 +21,7 @@ type Committee = Ledger["committee"];
 type Certificate = ReturnType<typeof collectExecution>;
 type PinnedCommittee = Pick<
   Committee,
-  "committeeId" | "chainId" | "genesisHash" | "operators"
+  "committeeId" | "chainId" | "genesisHash" | "operators" | "payoutWireBytes"
 > &
   ({ weights: readonly bigint[]; totalWeight: bigint } | { quorum: number });
 export type ReceiptProof = {
@@ -29,6 +31,7 @@ export type ReceiptProof = {
     inputId: string;
     outputId: string;
     wire: Hex;
+    outputCount?: number;
     index: string;
   };
   inclusion: string[];
@@ -44,19 +47,41 @@ export function verifyCertifiedTransfer(
 ) {
   fixed(expectedId, 64);
   fields(proof, ["certificate", "receipt", "inclusion"]);
-  fields(proof.receipt, ["id", "inputId", "outputId", "wire", "index"]);
   const { certificate, receipt, inclusion } = proof;
+  const payout =
+    committee.payoutWireBytes !== undefined &&
+    isPayoutHex(receipt.wire, committee.payoutWireBytes);
+  fields(receipt, [
+    "id",
+    "inputId",
+    "outputId",
+    "wire",
+    "index",
+    ...(payout ? ["outputCount"] : []),
+  ]);
   const checkpoint = verifyExecutionCertificate(
     committee,
     certificate.checkpoint,
     certificate,
   );
-  const ids = transferIds(receipt.wire, committee.chainId as Hex);
+  const move = payout
+    ? readCertifiedPayout(receipt.wire, committee)
+    : undefined;
+  const ids = move
+    ? {
+        id: move.id,
+        inputId: move.inputId,
+        outputId: payoutOutputId(move.id, 0),
+        outputCount: move.outputs.length,
+      }
+    : transferIds(receipt.wire, committee.chainId as Hex);
   if (
     ids.id !== expectedId ||
     ids.id !== receipt.id ||
     ids.inputId !== receipt.inputId ||
-    ids.outputId !== receipt.outputId
+    ids.outputId !== receipt.outputId ||
+    (payout &&
+      (!("outputCount" in ids) || ids.outputCount !== receipt.outputCount))
   )
     throw Error("Receipt differs from the requested signed transfer");
   verifyInclusion(

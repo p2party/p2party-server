@@ -1,6 +1,10 @@
 import { nativeKeccak } from "../../clients/evm/native/wallet.mjs";
 import { validateUpgrade } from "./v2/upgrade";
 import { validatePayout } from "./payout";
+import {
+  MAX_PAYOUT_WIRE_BYTES,
+  PAYOUT_BYTE_BUDGET,
+} from "../../clients/evm/src/payout";
 import { createVerifierPool, type VerifierPool } from "./v2/verifierPool";
 import { Pool, type PoolClient } from "pg";
 import { postgresConnection } from "../db/ssl";
@@ -199,11 +203,15 @@ export class LedgerStore {
         if (head.rows[0] && BigInt(head.rows[0].height) >= BigInt(payoutHeight))
           throw new Error("Cannot activate payouts retroactively");
         // Widen the wire constraint only on the network activating this format.
+        const maxBytes =
+          cfg.payoutWireBytes === PAYOUT_BYTE_BUDGET
+            ? PAYOUT_BYTE_BUDGET
+            : MAX_PAYOUT_WIRE_BYTES;
         await c.query(`ALTER TABLE p2party_ledger.transfers DROP CONSTRAINT transfers_known_wire,
           ADD CONSTRAINT transfers_known_wire_v3 CHECK (
             (get_byte(wire,0)=1 AND octet_length(wire) IN (5505,16516,7463,30100))
             OR (get_byte(wire,0)=80 AND get_byte(wire,2)=2 AND octet_length(wire) BETWEEN 212 AND 32768)
-            OR (substring(wire from 1 for 4)=decode('504c0301','hex') AND octet_length(wire) BETWEEN 5522 AND 105819))`);
+            OR (substring(wire from 1 for 4)=decode('504c0301','hex') AND octet_length(wire) BETWEEN 5522 AND ${maxBytes}))`);
         await c.query(
           "UPDATE p2party_ledger.protocol_upgrade SET payout_height=$1 WHERE singleton",
           [BigInt(payoutHeight).toString()],

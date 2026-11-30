@@ -4,8 +4,13 @@ All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.6.0
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.7.0
 speak signaling protocol 5.
+
+## [0.7.0] — 2026-11-30
+
+- Funded networks can pin a 128 KiB payout envelope in genesis. Ledger client 0.5.0-testnet.1 exposes suite-specific capacity and signs longer lists with recoverable change. A 4,096-recipient test settled in three payments and reproduced every credit on a second PostgreSQL database.
+- The opt-in stake experiment binds full signed bytes into DAG availability votes, reserves every queued recipient, applies payouts atomically, and serves indexed recipient proofs at a quorum-selected checkpoint. The benchmark reports both independently signed payments and recipient credits, including one validator offline. [Results, limits and reproduction](tools/ordering/payout-scale.md)
 
 ## [0.6.0] — 2026-11-30
 

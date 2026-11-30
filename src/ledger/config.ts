@@ -1,4 +1,5 @@
 import { isSuite, signatureSuites } from "../../clients/evm/src/suites.ts";
+import { PAYOUT_BYTE_BUDGET } from "../../clients/evm/src/payout";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -52,6 +53,7 @@ export type LedgerConfig = {
   spendMask: number;
   receiveMask: number;
   units: GenesisUnit[];
+  payoutWireBytes?: number;
   genesisHash: string;
   verifier: string;
   corsOrigins: string[];
@@ -60,6 +62,7 @@ export type LedgerConfig = {
     sha256: string;
     rulesDigest: string;
     payoutHeight?: `0x${string}`;
+    payoutWireBytes?: number;
   };
 };
 
@@ -67,7 +70,12 @@ export type LedgerConfig = {
 export function genesisFingerprint(
   config: Pick<
     LedgerConfig,
-    "chainId" | "rpcChainId" | "spendMask" | "receiveMask" | "units"
+    | "chainId"
+    | "rpcChainId"
+    | "spendMask"
+    | "receiveMask"
+    | "units"
+    | "payoutWireBytes"
   >,
 ) {
   const { chainId, rpcChainId, spendMask, receiveMask } = config;
@@ -79,7 +87,14 @@ export function genesisFingerprint(
   }));
   return createHash("sha256")
     .update(
-      JSON.stringify({ chainId, rpcChainId, spendMask, receiveMask, units }),
+      JSON.stringify({
+        chainId,
+        rpcChainId,
+        spendMask,
+        receiveMask,
+        units,
+        payoutWireBytes: config.payoutWireBytes,
+      }),
     )
     .digest("hex");
 }
@@ -178,9 +193,13 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       "spendSuites",
       "receiveSuites",
       "units",
+      "payoutWireBytes",
     ]) ||
     g.version !== 1 ||
     g.chainId !== chainId ||
+    (g.payoutWireBytes !== undefined &&
+      (g.payoutWireBytes !== PAYOUT_BYTE_BUDGET ||
+        !env.LEDGER_PAYOUT_GENESIS_SHA256)) ||
     !Number.isSafeInteger(g.rpcChainId) ||
     g.rpcChainId < 1 ||
     !Array.isArray(g.units) ||
@@ -226,6 +245,9 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
     spendMask,
     receiveMask,
     units,
+    ...(g.payoutWireBytes !== undefined && {
+      payoutWireBytes: PAYOUT_BYTE_BUDGET,
+    }),
   };
   const genesisHash = genesisFingerprint(config);
   let upgrade: LedgerConfig["upgrade"];
@@ -261,6 +283,9 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
         activationHeight: "0x1" as const,
         directSpendHeight: "0x1" as const,
         payoutHeight: "0x1" as const,
+        ...(config.payoutWireBytes && {
+          payoutWireBytes: config.payoutWireBytes,
+        }),
       }),
       executable: env.LEDGER_V2_WORKER,
       sha256: env.LEDGER_V2_SHA256!,

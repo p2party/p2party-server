@@ -1,6 +1,6 @@
 # Native transfer validator
 
-The signaling process can expose a JSON-RPC 2.0 transfer validator backed by PostgreSQL. On Hazel each transfer spends one unit and credits its weight to one fresh owner commitment. A separately funded ledger can activate a payment that divides one input among up to 1,024 recipients. The same database orders submissions across signaling workers. Recipients can recover their individual units by commitment and spend them after reconnecting. [Payout format, activation and replay](../../tools/ledger-width.md#one-signed-payout-on-a-funded-network)
+The signaling process can expose a PostgreSQL-backed JSON-RPC 2.0 validator. On Hazel a transfer spends one whole unit. A separately funded genesis can enable atomic payouts. Legacy funded deployments admit 1,024 outputs per envelope. A fresh funded genesis with `payoutWireBytes: 131072` binds the wire budget into its canonical fingerprint and signatures. Wallets can pay a longer list in independently settled envelopes. [Activation and replay](../../tools/ledger-width.md#one-signed-payout-on-a-funded-network) · [Sizing and certification](../../tools/ordering/payout-scale.md)
 
 The local fixed-committee experiment certifies batches, orders their committed causal history using Bullshark anchors, and collects separate signatures over independently replayed execution roots. [Ordering protocol and tests](../../tools/ordering/README.md)
 

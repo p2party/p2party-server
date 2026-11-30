@@ -1,6 +1,6 @@
 # p2party-server
 
-One funded input can pay 1,024 recipients in one signed transaction on a separately configured ledger. The validator credits everyone at the same height. A conflict on the last credit rolls back the entire payment. Hazel has 128 indivisible units and uses its existing single-recipient payment format. [Payout format, measurements and reproduction](tools/ledger-width.md#one-signed-payout-on-a-funded-network)
+A funded ledger can settle 4,096 recipients in three signed payments. A network that pins a 128 KiB wire budget fits 1,697 recipients in one ML-DSA-65 payment. Local stake validators certify the payment, and a returning wallet can verify its own credit at a fresh checkpoint. Public Hazel has 128 indivisible units and one active validator. [Payout series, certified throughput and reproduction](tools/ordering/payout-scale.md)
 
 The local validator network can certify funding for a named shop before the payer goes offline. With every validator stopped, the shop verified and recorded one payment, recognized a duplicate after reopening its till and later spent the output. A separate four-process timing study verified 125 payments. Sixteen-payment bursts delivered 15.4 wallet-verified payments per second on one host. [Offline payment and trust assumptions](tools/ordering/offline-payments.md) · [Raw timing data and reproduction](tools/ordering/payment-bursts.md) · [Protocol review and roadmap](https://p2party.com/protocol/#what-hazel-still-needs)
 

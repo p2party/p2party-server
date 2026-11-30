@@ -7,6 +7,8 @@ import {
 import {
   isPayoutHex,
   MAX_PAYOUT_OUTPUTS,
+  PAYOUT_BYTE_BUDGET,
+  payoutCapacity,
   parsePayout,
   payoutAuthorization,
   payoutOutputId,
@@ -39,6 +41,20 @@ const nativeTag = (name: string, ...data: Uint8Array[]) => {
   return h.digest();
 };
 export function registerPayoutCodecTests() {
+  test("payout capacity follows each signing suite's wire cost", () => {
+    for (const [suite, base, count] of [
+      [1, 5448, 1697],
+      [2, 16459, 1548],
+      [3, 7406, 1671],
+      [4, 30043, 1365],
+    ] as const) {
+      expect(payoutCapacity(suite)).toBe(1024);
+      expect(payoutCapacity(suite, PAYOUT_BYTE_BUDGET)).toBe(count);
+      expect(base + count * 74).toBeLessThanOrEqual(PAYOUT_BYTE_BUDGET);
+      expect(base + (count + 1) * 74).toBeGreaterThan(PAYOUT_BYTE_BUDGET);
+      expect(() => payoutCapacity(suite, PAYOUT_BYTE_BUDGET + 1)).toThrow();
+    }
+  });
   for (const [suite, seedBytes, wireBytes, signatureBytes] of [
     [1, 32, 81224, 3309],
     [2, 72, 92235, 16224],

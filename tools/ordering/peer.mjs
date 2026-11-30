@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ledgerConfig } from "../../src/ledger/config.ts";
 import { checkSignature, hasQuorum, memberIndex } from "./committee.mjs";
+import { submittedMove } from "./payout-witness.ts";
 import { certifyVertex, Validator, vertexId } from "./dag.mjs";
 import { buildStakeEpoch } from "./stake-epoch.ts";
 import { verifyStakeHandoff } from "./successor-epoch.ts";
@@ -91,13 +92,18 @@ const lastProposed = new Map();
 let lastSignedRound = 0;
 function rememberProposal(p) {
   lastSignedRound = Math.max(lastSignedRound, p.header.round);
-  for (const id of p.header.moves) lastProposed.set(id, p.header.round);
+  for (const wire of p.wires)
+    lastProposed.set(
+      submittedMove(committee.chainId, wire, committee.payoutWireBytes).id,
+      p.header.round,
+    );
 }
 for (let round = 1; round <= roundLimit; round++) {
   const p = v.ownProposal(round);
   if (p) rememberProposal(p);
 }
 const pool = new TransferPool(config.journal, committee.chainId, {
+  payoutWireBytes: committee.payoutWireBytes,
   head: latestAnchor,
   snapshot: snapshotFor,
   accepting: () =>
@@ -179,7 +185,12 @@ async function route(req) {
     try {
       let input;
       try {
-        input = await json(req, 68 * 1024);
+        input = await json(
+          req,
+          committee.payoutWireBytes
+            ? 2 * committee.payoutWireBytes + 2048
+            : 68 * 1024,
+        );
       } catch (e) {
         if (e instanceof RangeError)
           throw Object.assign(e, { httpStatus: 413 });
@@ -232,7 +243,16 @@ async function route(req) {
       closingAnchor: firstClosingAnchor() ?? null,
       registryId: ledger.registryId,
     };
-  const [, action, id, extra] = req.url.split("/");
+  const [, action, id, extra, tail] = req.url.split("/");
+  if (
+    action === "unit" &&
+    tail === undefined &&
+    idPattern.test(id) &&
+    idPattern.test(extra) &&
+    v.anchorIds.includes(id)
+  ) {
+    return (await snapshotFor(id)).prove(extra);
+  }
   if (extra !== undefined || !idPattern.test(id)) throw Error("Unknown path");
   if (action === "mempool") return pendingTransfer(id);
   if (action === "certificate") return v.certificate(id);

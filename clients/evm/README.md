@@ -8,6 +8,32 @@ This testnet package connects an ethers `BrowserProvider` or a viem `custom` tra
 
 For a funded network that advertises `payoutHeight` and `maxPayoutOutputs`, use `signPayout` with the independently pinned chain ID and genesis hash. Supply an unspent input, one fresh receive commitment and positive integer weight per recipient, the anticipated inclusion height, expiry height, signer and receive nonce. The signed list can include a change output. Submit the result through `demos_sendRawTransfer`. A recipient can use `demos_listUnspent` with their own commitment, or recover their unit ID from the verified receipt and its zero-based index with `payoutOutputId`. Hazel uses `signPaymentV2`. [Wire format, byte sizes and database tests](https://p2party.com/protocol/#paying-a-thousand-recipients)
 
+A new funded genesis may advertise `payoutWireBytes`. Pin the profile with the network's genesis fingerprint and pass it to `payoutCapacity(signer.suite, payoutWireBytes)` and `signPayout`. For a larger list use the async generator `signPayoutSeries`. It checks the recipient commitments, amounts, funding and earliest feasible expiry, then carries the balance between payments. A transaction settles every credit in that envelope together. Earlier envelopes stay settled if a later one expires.
+
+```ts
+const series = signPayoutSeries(
+  network,
+  input,
+  recipients,
+  nextHeight,
+  expiryHeight,
+  signer,
+  receiveNonce,
+  () => crypto.getRandomValues(new Uint8Array(32)),
+);
+for await (const part of series) {
+  // Keep the signed bytes, recipient range and private change opening in the wallet.
+  await wallet.savePending(part);
+  await transport.request({
+    method: "demos_sendRawTransfer",
+    params: [part.wire],
+  });
+  await wallet.recordReceipt(part.id);
+}
+```
+
+Here `wallet.savePending` and `wallet.recordReceipt` are application storage callbacks. After a lost reply, recover the receipt by ID or resubmit the saved signed bytes. Use a fresh commitment for each recipient and keep change nonces inside the wallet. [Benchmarks and proof verification](../../tools/ordering/payout-scale.md)
+
 ```ts
 const wire = await signPayout(
   { chainId, genesisHash, payoutHeight },
@@ -25,14 +51,14 @@ const id = await provider.send("demos_sendRawTransfer", [wire]);
 const aliceUnit = await provider.send("demos_getUnit", [payoutOutputId(id, 0)]);
 ```
 
-Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.4.0-testnet.1.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.4.0-testnet.1.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
+Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
 
 ```sh
-shasum -a 256 -c p2party-ledger-client-0.4.0-testnet.1.tgz.sha256
-npm install ./p2party-ledger-client-0.4.0-testnet.1.tgz
+shasum -a 256 -c p2party-ledger-client-0.5.0-testnet.1.tgz.sha256
+npm install ./p2party-ledger-client-0.5.0-testnet.1.tgz
 ```
 
-The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.4.0-testnet.1-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.4.0-testnet.1-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
+The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
 
 The public, valueless testnet manifest is [genesis.json](https://p2party.com/downloads/testnet-1/genesis.json) ([SHA-256](https://p2party.com/downloads/testnet-1/genesis.json.sha256)). Its RPC URL is `https://signaling.p2party.com/rpc`, native chain ID is `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760`, and numeric provider ID is `1345474644` (`0x50325054`). Wallets should pin this pair before signing. Request a valueless unit from the public testnet operator using the steps below.
 

@@ -8,11 +8,14 @@ import {
   createLedgerTransport,
   ledgerTransferIds,
   payoutOutputId,
+  payoutCapacity,
+  PAYOUT_BYTE_BUDGET,
   readHandle,
   receiveOwner,
   receiveOwnerV2,
   signPaymentV2,
   signPayout,
+  signPayoutSeries,
   type Hex,
   type LocalSigner,
   type PayoutOutput,
@@ -44,7 +47,11 @@ export async function checkPayoutPostgres(
     id: Hex;
     lastUnit: Hex;
   }) => Promise<void>,
+  wireBudget?: number,
 ) {
+  const count = payoutCapacity(1, wireBudget);
+  const funded = wireBudget ? 2048 : 1024;
+  const profile = wireBudget ? { payoutWireBytes: wireBudget } : {};
   const db = await freshDatabase([]),
     copy = await freshDatabase([]);
   const dir = mkdtempSync(join(tmpdir(), "p2party-funded-genesis-"));
@@ -67,11 +74,29 @@ export async function checkPayoutPostgres(
   const input: Unit = {
     ...source,
     id: id(),
-    weight: "0x400",
+    weight: `0x${funded.toString(16)}`,
+    createdHeight: "0x0",
+    spentHeight: null,
+  };
+  const seriesNonce = randomBytes(32);
+  const seriesInput: Unit = {
+    ...receiveOwnerV2(chainId, payer, seriesNonce),
+    id: id(),
+    weight: "0x1000",
     createdHeight: "0x0",
     spentHeight: null,
   };
   const units: GenesisUnit[] = [
+    ...(wireBudget
+      ? [
+          {
+            id: seriesInput.id,
+            suite: seriesInput.suite,
+            weight: seriesInput.weight,
+            commitment: seriesInput.commitment,
+          },
+        ]
+      : []),
     { ...source, id: input.id, weight: input.weight },
     {
       suite: reserve.suite,
@@ -86,6 +111,7 @@ export async function checkPayoutPostgres(
     file,
     JSON.stringify({
       version: 1,
+      ...profile,
       chainId,
       rpcChainId,
       spendSuites: [1, 2],
@@ -94,6 +120,7 @@ export async function checkPayoutPostgres(
     }),
   );
   const pin = genesisFingerprint({
+    ...profile,
     chainId,
     rpcChainId,
     spendMask: 3,
@@ -113,6 +140,21 @@ export async function checkPayoutPostgres(
   expect(() =>
     ledgerConfig({ ...env, LEDGER_PAYOUT_GENESIS_SHA256: "0".repeat(64) }),
   ).toThrow();
+  if (wireBudget) {
+    expect(wireBudget).toBe(PAYOUT_BYTE_BUDGET);
+    expect(pin).not.toBe(
+      genesisFingerprint({
+        chainId,
+        rpcChainId,
+        spendMask: 3,
+        receiveMask: 3,
+        units,
+      }),
+    );
+    expect(() =>
+      ledgerConfig({ ...env, LEDGER_PAYOUT_GENESIS_SHA256: undefined }),
+    ).toThrow();
+  }
   const config = ledgerConfig(env)!;
   const network = {
     ...config.upgrade!,
@@ -147,27 +189,28 @@ export async function checkPayoutPostgres(
     const submit = (wire: Hex) => call("demos_sendRawTransfer", wire);
     expect(await call("demos_getProtocol")).toMatchObject({
       payoutHeight: "0x1",
-      maxPayoutOutputs: 1024,
+      maxPayoutOutputs: count,
+      ...profile,
     });
     const outputs: PayoutOutput[] = [],
       distinctKeys = new Set<string>();
-    for (let i = 0; i < 1024; i++) {
-      const recipient = i === 1023 ? lastKey : key();
-      const opening = i === 1023 ? lastNonce : randomBytes(32);
+    for (let i = 0; i < count; i++) {
+      const recipient = i === count - 1 ? lastKey : key();
+      const opening = i === count - 1 ? lastNonce : randomBytes(32);
       outputs.push({
         ...receiveOwnerV2(
           chainId,
           { suite: 1, publicKey: recipient.publicKey },
           opening,
         ),
-        weight: 1n,
+        weight: i === 0 ? BigInt(funded - count + 1) : 1n,
       });
       distinctKeys.add(
         createHash("sha256").update(recipient.publicKey).digest("hex"),
       );
-      if (i !== 1023) recipient.lock();
+      if (i !== count - 1) recipient.lock();
     }
-    expect(distinctKeys.size).toBe(1024);
+    expect(distinctKeys.size).toBe(count);
     const sign = (list: PayoutOutput[]) =>
       signPayout(network, input, list, 1n, 64n, payer, nonce);
     // A valid signature and a collision with an existing unit on the last database row.
@@ -183,11 +226,11 @@ export async function checkPayoutPostgres(
           "SELECT count(*)::int AS n FROM p2party_ledger.units",
         )
       ).rows[0].n,
-    ).toBe(2);
+    ).toBe(units.length);
     const wire = await sign(outputs);
-    expect(raw(wire).length).toBe(81224);
+    expect(raw(wire).length).toBe(5448 + count * 74);
     const corrupt = raw(wire),
-      lastCommitmentByte = 187 + payer.publicKey.length + 1023 * 74 + 65;
+      lastCommitmentByte = 187 + payer.publicKey.length + (count - 1) * 74 + 65;
     corrupt[lastCommitmentByte] ^= 1;
     await expect(submit(`0x${corrupt.toString("hex")}`)).rejects.toThrow(
       "Transfer rejected",
@@ -210,20 +253,20 @@ export async function checkPayoutPostgres(
     expect(receipt).toMatchObject({
       id: accepted,
       outputId: payoutOutputId(accepted, 0),
-      outputCount: 1024,
+      outputCount: count,
     });
     expect(ledgerTransferIds(wire, chainId).id).toBe(accepted);
     const stored = await db.client.query(
       "SELECT id,commitment,weight FROM p2party_ledger.units WHERE created=1",
     );
     const byId = new Map(stored.rows.map((r) => [r.id.toString("hex"), r]));
-    expect(byId.size).toBe(1024);
+    expect(byId.size).toBe(count);
     for (let i = 0; i < outputs.length; i++) {
       const row = byId.get(payoutOutputId(accepted, i).slice(2));
       expect(row.commitment.toString("hex")).toBe(
         outputs[i]!.commitment.slice(2),
       );
-      expect(row.weight).toBe("1");
+      expect(row.weight).toBe(outputs[i]!.weight.toString());
     }
     wrongReceiptCount = true;
     await expect(verifyPeer(replica, http.url.href, 1n)).rejects.toThrow();
@@ -233,7 +276,7 @@ export async function checkPayoutPostgres(
     await verifyPeer(replica, http.url.href, 1n);
     const replayMs = performance.now() - replayStart;
     expect(await replica.transfer(1n)).toEqual(receipt);
-    const lastId = payoutOutputId(accepted, 1023);
+    const lastId = payoutOutputId(accepted, count - 1);
     if (checkClients)
       await checkClients({
         url: http.url.href,
@@ -245,10 +288,10 @@ export async function checkPayoutPostgres(
       });
     const received = (await call("demos_getUnit", lastId)) as Unit;
     expect(
-      await call("demos_listUnspent", 1, outputs[1023]!.commitment, 1),
+      await call("demos_listUnspent", 1, outputs[count - 1]!.commitment, 1),
     ).toEqual([received]);
     expect(
-      await call("eth_getBalance", readHandle(outputs[1023]!), "latest"),
+      await call("eth_getBalance", readHandle(outputs[count - 1]!), "latest"),
     ).toBe("0x1");
     const next = receiveOwnerV2(chainId, last, randomBytes(32));
     const ordinary = await signPaymentV2(
@@ -317,12 +360,67 @@ export async function checkPayoutPostgres(
           "SELECT sum(weight)::text AS supply FROM p2party_ledger.units WHERE spent IS NULL",
         )
       ).rows[0].supply,
-    ).toBe("1028");
+    ).toBe(String(funded + 4 + (wireBudget ? 4096 : 0)));
+    if (wireBudget) {
+      const list = Array.from({ length: 4096 }, () => ({
+        ...receiveOwnerV2(chainId, last, randomBytes(32)),
+        weight: 1n,
+      }));
+      const batches: number[] = [];
+      let through = 4n;
+      let lastOutput: Hex | undefined;
+      const series = signPayoutSeries(
+        network,
+        seriesInput,
+        list,
+        5n,
+        64n,
+        payer,
+        seriesNonce,
+        () => randomBytes(32),
+      );
+      for await (const part of series) {
+        expect(part.firstRecipient).toBe(batches.reduce((a, b) => a + b, 0));
+        expect(await submit(part.wire)).toBe(part.id);
+        expect(await submit(part.wire)).toBe(part.id);
+        through++;
+        batches.push(part.recipientCount);
+        lastOutput = payoutOutputId(part.id, part.recipientCount - 1);
+        if (part.change)
+          expect((await writer.unit(raw(part.change.unit.id)))?.weight).toBe(
+            part.change.unit.weight,
+          );
+      }
+      expect(batches).toEqual([1696, 1696, 704]);
+      await verifyPeer(replica, http.url.href, through);
+      expect(await replica.unit(raw(lastOutput!))).toMatchObject({
+        weight: "0x1",
+        commitment: list.at(-1)!.commitment,
+        spentHeight: null,
+      });
+      expect(
+        (
+          await db.client.query(
+            "SELECT count(*)::int AS n, sum(weight)::text AS total FROM p2party_ledger.units WHERE created>4 AND spent IS NULL",
+          )
+        ).rows[0],
+      ).toEqual({ n: 4096, total: "4096" });
+      const storedCredits =
+        "SELECT encode(id,'hex') AS id, encode(commitment,'hex') AS commitment,weight FROM p2party_ledger.units WHERE created>4 AND spent IS NULL ORDER BY id";
+      const [primaryCredits, replicaCredits] = await Promise.all([
+        db.client.query(storedCredits),
+        copy.client.query(storedCredits),
+      ]);
+      expect(replicaCredits.rows).toEqual(primaryCredits.rows);
+      expect(
+        new Set(replicaCredits.rows.map((row) => "0x" + row.commitment)),
+      ).toEqual(new Set(list.map((o) => o.commitment)));
+    }
     if (process.env.P2PARTY_REPORT_PAYOUT === "1")
       console.log(
         JSON.stringify({
-          recipients: 1024,
-          wireBytes: 81224,
+          recipients: count,
+          wireBytes: raw(wire).length,
           loopbackCommitMs: commitMs,
           replicaReplayMs: replayMs,
         }),

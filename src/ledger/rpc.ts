@@ -1,6 +1,10 @@
-import { hasTransferHexLength, isSuite } from "../../clients/evm/src/suites.ts";
+import {
+  hasTransferHexLength,
+  isSuite,
+  signatureSuites,
+} from "../../clients/evm/src/suites.ts";
 import { hasUpgradeHexLength } from "../../clients/evm/src/upgrade";
-import { isPayoutHex, MAX_PAYOUT_OUTPUTS } from "../../clients/evm/src/payout";
+import { isPayoutHex, payoutCapacity } from "../../clients/evm/src/payout";
 import {
   bytes,
   hexQuantity,
@@ -16,7 +20,11 @@ const responseHeaders = { "cache-control": "no-store" };
 const normalBodyBytes = 68 * 1024;
 /** Includes hex expansion and the JSON envelope of the largest permitted payout. */
 export const ledgerBodyLimit = (config: LedgerConfig) =>
-  config.upgrade?.payoutHeight ? 208 * 1024 : normalBodyBytes;
+  config.upgrade?.payoutHeight
+    ? config.upgrade.payoutWireBytes
+      ? 2 * config.upgrade.payoutWireBytes + 2048
+      : 208 * 1024
+    : normalBodyBytes;
 /**
  * A request body must arrive whole within this: 68 KiB at 34 KiB/s, about
  * 272 kbit/s, slower than any link a wallet would use. The body is read
@@ -506,7 +514,14 @@ async function call(
         rulesDigest: policy?.rulesDigest ?? null,
         ...(policy?.payoutHeight && {
           payoutHeight: policy.payoutHeight,
-          maxPayoutOutputs: MAX_PAYOUT_OUTPUTS,
+          maxPayoutOutputs: Math.max(
+            ...signatureSuites
+              .filter(({ id }) => store.config.spendMask & (1 << (id - 1)))
+              .map(({ id }) => payoutCapacity(id, policy.payoutWireBytes)),
+          ),
+          ...(policy.payoutWireBytes && {
+            payoutWireBytes: policy.payoutWireBytes,
+          }),
         }),
       };
     }
@@ -555,7 +570,8 @@ async function call(
         !(
           hasTransferHexLength(raw.length) ||
           (store.config.upgrade && hasUpgradeHexLength(raw.length)) ||
-          (store.config.upgrade?.payoutHeight && isPayoutHex(raw))
+          (store.config.upgrade?.payoutHeight &&
+            isPayoutHex(raw, store.config.upgrade.payoutWireBytes))
         )
       )
         throw invalidParams();

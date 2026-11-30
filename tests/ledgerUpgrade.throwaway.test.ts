@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { PAYOUT_BYTE_BUDGET } from "../clients/evm/src/payout";
 import { registerPayoutCodecTests } from "./ledgerPayoutCodec";
 import { checkPayoutPostgres } from "./ledgerPayoutPostgres";
 import { randomBytes } from "node:crypto";
@@ -40,6 +41,11 @@ const raw = (wire: string) => Buffer.from(wire.slice(2), "hex");
 check(
   "one signed HTTP payout creates 1,024 spendable credits, rolls back a late conflict and replays on PostgreSQL",
   () => checkPayoutPostgres(),
+  60000,
+);
+check(
+  "a genesis-pinned byte budget permits 1,697 spendable recipients and independently replays their payment",
+  () => checkPayoutPostgres(undefined, PAYOUT_BYTE_BUDGET),
   60000,
 );
 check(

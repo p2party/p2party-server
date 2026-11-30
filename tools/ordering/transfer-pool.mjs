@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { RpcError } from "../../src/ledger/config.ts";
-import { nativeMoveId } from "./dag.mjs";
+import { submittedMove } from "./payout-witness.ts";
+import { MAX_PROPOSAL_BYTES, proposalCapacity, wireBytes } from "./dag.mjs";
 
 export const MAX_PENDING_TRANSFERS = 64;
 const MAX_CHECKS = 2;
@@ -12,24 +13,36 @@ const rejected = () => new RpcError(-32010, "Transfer rejected");
 export class TransferPool {
   #db;
   #chainId;
+  #payoutWireBytes;
   #head;
   #snapshot;
   #accepting;
   #checks = new Map();
   #cleanHead;
-  constructor(journal, chainId, { head, snapshot, accepting }) {
+  constructor(
+    journal,
+    chainId,
+    { head, snapshot, accepting, payoutWireBytes },
+  ) {
     this.#chainId = chainId;
+    this.#payoutWireBytes = payoutWireBytes;
     this.#head = head;
     this.#snapshot = snapshot;
     this.#accepting = accepting;
     this.#db = new DatabaseSync(journal);
     this.#db.exec(`
       PRAGMA synchronous=FULL;
+      PRAGMA foreign_keys=ON;
       PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS pending_transfers (
         id TEXT PRIMARY KEY, wire TEXT NOT NULL,
         input TEXT NOT NULL UNIQUE, recipient TEXT NOT NULL UNIQUE
       );
+      CREATE TABLE IF NOT EXISTS pending_recipients (
+        recipient TEXT PRIMARY KEY, transfer_id TEXT NOT NULL REFERENCES pending_transfers(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS pending_by_transfer ON pending_recipients(transfer_id);
+      INSERT OR IGNORE INTO pending_recipients(recipient,transfer_id) SELECT recipient,id FROM pending_transfers;
     `);
   }
   get(id) {
@@ -80,19 +93,23 @@ export class TransferPool {
     const view = await this.#snapshot(head);
     if (this.#head() === head) this.#refresh(head, view);
   }
-  #checkRoom(id, input, recipient) {
+  #checkRoom(id, input, recipientsJson) {
     const other = this.#db
-      .prepare("SELECT id FROM pending_transfers WHERE input=? OR recipient=?")
-      .get(input, recipient);
-    if (other && other.id !== id) throw rejected();
+      .prepare(
+        `SELECT id FROM pending_transfers WHERE input=? AND id<>?
+        UNION ALL SELECT transfer_id FROM pending_recipients
+        WHERE recipient IN (SELECT value FROM json_each(?)) AND transfer_id<>? LIMIT 1`,
+      )
+      .get(input, id, recipientsJson, id);
+    if (other) throw rejected();
     if (
-      !other &&
+      !this.get(id) &&
       this.#db.prepare("SELECT count(*) AS n FROM pending_transfers").get().n >=
         MAX_PENDING_TRANSFERS
     )
       throw busy();
   }
-  async #insert(id, wire) {
+  async #insert({ id, input, recipients }, wire) {
     const head = this.#head();
     const view = await this.#snapshot(head);
     if (!this.#accepting())
@@ -100,9 +117,8 @@ export class TransferPool {
     this.#refresh(head, view);
     const queued = { moveId: id, status: "queued" };
     if (this.get(id)) return queued;
-    const input = wire.slice(70, 198),
-      recipient = wire.slice(234, 362);
-    this.#checkRoom(id, input, recipient);
+    const recipientsJson = JSON.stringify(recipients);
+    this.#checkRoom(id, input, recipientsJson);
     const valid = await view.canAccept(wire);
     // Check the validation context again before the durable acknowledgement.
     if (!this.#accepting())
@@ -111,12 +127,17 @@ export class TransferPool {
     if (!valid) throw rejected();
     this.#db.exec("BEGIN IMMEDIATE");
     try {
-      this.#checkRoom(id, input, recipient);
+      this.#checkRoom(id, input, recipientsJson);
       this.#db
         .prepare(
           "INSERT INTO pending_transfers VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
         )
-        .run(id, wire, input, recipient);
+        .run(id, wire, input, recipients[0]);
+      this.#db
+        .prepare(
+          "INSERT OR IGNORE INTO pending_recipients(recipient,transfer_id) SELECT value,? FROM json_each(?)",
+        )
+        .run(id, recipientsJson);
       this.#db.exec("COMMIT");
     } catch (error) {
       this.#db.exec("ROLLBACK");
@@ -125,24 +146,28 @@ export class TransferPool {
     return queued;
   }
   async submit(wire) {
-    let id;
+    let move;
     try {
-      id = nativeMoveId(this.#chainId, wire);
+      move = submittedMove(this.#chainId, wire, this.#payoutWireBytes);
     } catch {
       throw rejected();
     }
+    const { id } = move;
     if (!this.#accepting())
       throw new RpcError(-32004, "Stake epoch is closed to submissions");
     if (this.#cleanHead === this.#head() && this.get(id))
       return { moveId: id, status: "queued" };
     if (this.#checks.has(id)) return this.#checks.get(id);
     if (this.#checks.size >= MAX_CHECKS) throw busy();
-    const check = this.#insert(id, wire).finally(() => this.#checks.delete(id));
+    const check = this.#insert(move, wire).finally(() =>
+      this.#checks.delete(id),
+    );
     this.#checks.set(id, check);
     return check;
   }
   async batch(seeded, lastProposed) {
-    if (!Array.isArray(seeded) || seeded.length > 16)
+    const capacity = proposalCapacity(this.#payoutWireBytes);
+    if (!Array.isArray(seeded) || seeded.length > capacity)
       throw Error("Invalid configured batch");
     if (!this.ids().length) return seeded;
     const head = this.#head();
@@ -158,9 +183,16 @@ export class TransferPool {
       (a, b) => (lastProposed.get(a.id) ?? 0) - (lastProposed.get(b.id) ?? 0),
     );
     const wires = [...seeded];
+    let size = wires.reduce((n, wire) => n + wireBytes(wire), 0);
     for (const { wire } of queued) {
-      if (wires.length === 16) break;
-      if (!wires.includes(wire)) wires.push(wire);
+      if (wires.length === capacity) break;
+      if (
+        !wires.includes(wire) &&
+        size + wireBytes(wire) <= MAX_PROPOSAL_BYTES
+      ) {
+        wires.push(wire);
+        size += wireBytes(wire);
+      }
     }
     return wires;
   }

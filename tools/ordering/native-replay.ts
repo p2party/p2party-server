@@ -1,3 +1,4 @@
+import { verifyPayoutSignature } from "./payout-witness.ts";
 import { execFileSync } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import {
@@ -11,6 +12,9 @@ import {
 import { validateTransfer, type StoredUnit } from "../../src/ledger/native.ts";
 import { ReceiptFrontier } from "../../src/ledger/receiptFrontier.ts";
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
+import { isPayoutHex, parsePayout } from "../../clients/evm/src/payout.ts";
+import { ledgerTransferIds } from "../../clients/evm/src/upgrade.ts";
+import { validatePayout } from "../../src/ledger/payout.ts";
 import { transferIds, type Hex } from "../../clients/evm/src/wire.ts";
 import type { WalletProof } from "./wallet-proof.ts";
 
@@ -19,7 +23,11 @@ export type ReplayRoots = {
   logRoot: string;
   stateRoot: string;
 };
-type Network = { chainId: string; genesisHash: string };
+type Network = {
+  chainId: string;
+  genesisHash: string;
+  payoutWireBytes?: number;
+};
 
 function readHashRecords(raw: Buffer) {
   // The native log and root CLIs promise exactly 0x + 128 lowercase hex + LF
@@ -67,6 +75,7 @@ export function createOrderedLedger(
     const owners = new Set<string>();
     const receipts: { id: string; wire: string }[] = [];
     const moves = new Set<string>();
+    const payoutIndices = new Map<string, number>();
     const seenWires = new Set<string>();
     const frontier = new ReceiptFrontier();
     const claims = [];
@@ -83,78 +92,131 @@ export function createOrderedLedger(
       claims.push("owner " + unit.commitment + "\n");
     }
     function nextInput(candidate: string, ordered: boolean) {
+      const payout =
+        committee.payoutWireBytes !== undefined &&
+        isPayoutHex(candidate, committee.payoutWireBytes);
       if (
         typeof candidate !== "string" ||
-        !hasTransferHexLength(candidate.length) ||
+        (!payout && !hasTransferHexLength(candidate.length)) ||
         !/^0x[0-9a-f]+$/.test(candidate)
       )
         return;
-      // The DAG gives each wire one ordered position, including rejected wires.
       if (seenWires.has(candidate)) return;
       if (ordered) seenWires.add(candidate);
       const wire = Buffer.from(candidate.slice(2), "hex");
-      const source = units.get(hex(wire.subarray(34, 98)));
+      const offset = payout ? 58 : 34;
+      const source = units.get(hex(wire.subarray(offset, offset + 64)));
       if (!source || source.spent !== null) return;
       const height = BigInt(receipts.length) + 1n;
-      const expiry = wire.readBigUInt64BE(106);
-      if (
-        !ordered &&
-        ((expiry !== 0n && expiry < height) ||
-          owners.has(hex(wire.subarray(116, 180))))
-      )
-        return;
-      return { wire, source, height };
+      if (!ordered) {
+        if (payout) {
+          let move;
+          try {
+            move = parsePayout(
+              wire,
+              config.chainId as Hex,
+              committee.payoutWireBytes,
+            );
+          } catch {
+            return;
+          }
+          if (
+            move.expiry < height * 1000n ||
+            move.outputs.some((o) => owners.has(o.commitment))
+          )
+            return;
+        } else {
+          const expiry = wire.readBigUInt64BE(106);
+          if (
+            (expiry !== 0n && expiry < height) ||
+            owners.has(hex(wire.subarray(116, 180)))
+          )
+            return;
+        }
+      }
+      return { wire, source, height, payout };
     }
     async function check(candidate: string, ordered: boolean) {
       const next = nextInput(candidate, ordered);
       if (!next) return;
       const { wire, source, height } = next;
-      let result;
+      let move;
       try {
-        result = await validateTransfer(config, height, source, wire);
+        if (next.payout) {
+          move = await validatePayout(
+            config,
+            {
+              chainId: config.chainId as Hex,
+              genesisHash: committee.genesisHash as Hex,
+              payoutHeight: "0x1",
+              payoutWireBytes: committee.payoutWireBytes,
+            },
+            {
+              async verifySignature(check) {
+                return verifyPayoutSignature(check);
+              },
+            },
+            height,
+            source,
+            wire,
+          );
+        } else {
+          const single = await validateTransfer(config, height, source, wire);
+          const expected = transferIds(candidate as Hex, config.chainId as Hex);
+          if (
+            hex(single.id) !== expected.id ||
+            hex(single.outputId) !== expected.outputId ||
+            single.suite !== wire[115] ||
+            !single.commitment.equals(wire.subarray(116, 180))
+          )
+            throw new Error(
+              "Native verifier response disagrees with signed wire",
+            );
+          move = {
+            id: single.id,
+            outputs: [{ ...single, weight: source.weight }],
+          };
+        }
       } catch (err) {
         if (err instanceof RpcError && err.code === -32010) return;
         throw err;
       }
-      const owner = hex(result.commitment),
-        id = hex(result.id),
-        output = hex(result.outputId);
-      const expected = transferIds(candidate as Hex, config.chainId as Hex);
+      const id = hex(move.id);
       if (
-        id !== expected.id ||
-        output !== expected.outputId ||
-        result.suite !== wire[115] ||
-        !result.commitment.equals(wire.subarray(116, 180))
+        moves.has(id) ||
+        move.outputs.some(
+          (o) => owners.has(hex(o.commitment)) || units.has(hex(o.outputId)),
+        )
       )
-        throw new Error("Native verifier response disagrees with signed wire");
-      if (owners.has(owner) || moves.has(id) || units.has(output)) return;
-      // The native offline set generator permits at most 65,536 distinct claims.
-      if (claims.length + 3 > 65536)
+        return;
+      if (claims.length + 2 + move.outputs.length > 65536)
         throw new Error("Local state snapshot capacity exceeded");
-      return { ...next, result, owner, id, output };
+      return { ...next, move, id };
     }
     for (const candidate of orderedWires) {
       const checked = await check(candidate, true);
       if (!checked) continue;
-      const { source, height, result, owner, id, output } = checked;
-      units.set(output, {
-        id: result.outputId,
-        weight: source.weight,
-        suite: result.suite,
-        commitment: result.commitment,
-        created: height.toString(),
-        spent: null,
-      });
+      const { source, height, move, id, payout } = checked;
       source.spent = height.toString();
-      owners.add(owner);
       moves.add(id);
       receipts.push({ id, wire: candidate });
-      claims.push(
-        "spent " + hex(source.id) + "\n",
-        "move " + id + "\n",
-        "owner " + owner + "\n",
-      );
-      frontier.append(result.id);
+      claims.push("spent " + hex(source.id) + "\n", "move " + id + "\n");
+      for (const [index, item] of move.outputs.entries()) {
+        const output = hex(item.outputId),
+          owner = hex(item.commitment);
+        units.set(output, {
+          id: item.outputId,
+          weight: item.weight,
+          suite: item.suite,
+          commitment: item.commitment,
+          created: height.toString(),
+          spent: null,
+        });
+        owners.add(owner);
+        if (payout) payoutIndices.set(output, index);
+        claims.push("owner " + owner + "\n");
+      }
+      frontier.append(move.id);
     }
     const exported = claims.join("");
     const hashes = readHashRecords(tool("state", ["root", "-"], exported));
@@ -180,7 +242,7 @@ export function createOrderedLedger(
       const wire = receipts[pos]!.wire as Hex;
       return {
         receipt: {
-          ...transferIds(wire, config.chainId as Hex),
+          ...ledgerTransferIds(wire, config.chainId as Hex),
           wire,
           index: hexQuantity(pos),
         },
@@ -203,6 +265,9 @@ export function createOrderedLedger(
         origin: "transfer",
         index: hexQuantity(pos),
         wire: receipt.wire,
+        ...(payoutIndices.has(unitId) && {
+          outputIndex: payoutIndices.get(unitId)!,
+        }),
         inclusion: inclusion(pos),
         move: proof("move", receipt.id),
         ...witnesses,
