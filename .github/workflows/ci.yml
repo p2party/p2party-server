@@ -10,7 +10,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       DATABASE_URL: "postgresql://postgres:postgres@127.0.0.1:55432/p2party_ci?schema=public&sslmode=disable"
       P2PARTY_TEST_POSTGRES_URL: "postgresql://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
@@ -83,6 +83,18 @@ jobs:
           ctest --test-dir "$RUNNER_TEMP/ledger-build" --output-on-failure
           echo "P2PARTY_TEST_LEDGER_VERIFIER=$RUNNER_TEMP/ledger-build/demos-ledger-verify" >> "$GITHUB_ENV"
           echo "P2PARTY_TEST_LEDGER_FIXTURE=$RUNNER_TEMP/ledger-build/demos-ledger-fixture" >> "$GITHUB_ENV"
+      - name: Verify the distributed Testnet 1 worker for the migration test
+        if: matrix.verifier.release == 'production'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 https://github.com/p2party/libdemos/releases/download/ledger-worker-v2-preview.2/p2party-ledger-worker-linux-x86_64.tar.gz -o ledger-worker.tar.gz
+          echo 'db811a27001355ba812cafe3aa92410353083e6340176c7d4396813cc4dd93b6  ledger-worker.tar.gz' | sha256sum -c -
+          tar -xzf ledger-worker.tar.gz demos-ledger-worker
+          checksum=609f6db306e427a6249c4dbdc82be62a65e0a3b8dd86d2426a3fa909a1ca1cef
+          echo "$checksum  demos-ledger-worker" | sha256sum -c -
+          echo "P2PARTY_TEST_V2_WORKER=$RUNNER_TEMP/demos-ledger-worker" >> "$GITHUB_ENV"
+          echo "P2PARTY_TEST_V2_SHA256=$checksum" >> "$GITHUB_ENV"
       - name: Test ledger RPC through real signaling workers and PostgreSQL
         run: |
           set -euo pipefail
@@ -94,10 +106,14 @@ jobs:
           bun install --frozen-lockfile
           bun run db:generate
           python3 deploy/ansible/files/check-ledger-verifier.py "$P2PARTY_TEST_LEDGER_VERIFIER" deploy/ansible/files/ledger-verifier-v1-vectors.json
-          bun test tests/ledgerRpc.test.ts tests/ledgerValidator.throwaway.test.ts tests/ledgerEthReads.throwaway.test.ts
+          bun test tests/ledgerRpc.test.ts tests/ledgerValidator.throwaway.test.ts tests/ledgerEthReads.throwaway.test.ts tests/ledgerUpgrade.throwaway.test.ts
           npm ci --prefix clients/evm
           npm test --prefix clients/evm
           npm run test:validator --prefix clients/evm
+          if [[ -n "${P2PARTY_TEST_V2_WORKER:-}" ]]; then
+            node --test deploy/testnet/grant-unit.test.mjs
+            bun test clients/evm/tests/upgrade.test.ts
+          fi
 
   ledger-v2:
     name: Ledger v2 worker and commitment vectors
