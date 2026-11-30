@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.0
 speak signaling protocol 5.
 
+## Ledger client 0.7.0-testnet.1
+
+Wallet developers can import the compiled receipt proof verifier in browsers and Node. [Package, source and usage](clients/evm/README.md)
+
 ## Local validator timing, 30 November 2026
 
 Grouped durable admission, shared quorum certificates and the portable WASM inclusion verifier took four local validators to a median 496.51 wallet-verified payments/s in 1,024-payment bursts. Scheduling 1,000 arrivals/s for 2,048 payments yielded a median 463.38/s through the final wallet check. [Capacity study and reproduction](tools/ordering/payment-capacity.md)

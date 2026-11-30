@@ -51,14 +51,24 @@ const id = await provider.send("demos_sendRawTransfer", [wire]);
 const aliceUnit = await provider.send("demos_getUnit", [payoutOutputId(id, 0)]);
 ```
 
-Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.6.0-testnet.1.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.6.0-testnet.1.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
+Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
 
 ```sh
-shasum -a 256 -c p2party-ledger-client-0.6.0-testnet.1.tgz.sha256
-npm install ./p2party-ledger-client-0.6.0-testnet.1.tgz
+shasum -a 256 -c p2party-ledger-client-0.7.0-testnet.1.tgz.sha256
+npm install ./p2party-ledger-client-0.7.0-testnet.1.tgz
 ```
 
-The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.6.0-testnet.1-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.6.0-testnet.1-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
+The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
+
+Applications with an authenticated log root can import the same compiled SHA-512 inclusion verifier used by the validator wallet tests. Pass the certified log size, the zero-based receipt index, the 64-byte root, the 64-byte native move ID and the ordered sibling hashes. Authenticate the checkpoint under the expected chain and committee first. Check the recipient and amount against the signed payment before crediting it. Public Hazel still serves single-operator transfer history. [Quorum receipt methods and example](https://github.com/p2party/p2party-server/blob/3cb12ba06ba3f57ecccab78a9615ae6e192c99c8/tools/ordering/peer-network.md)
+
+```js
+import { verifyLogInclusion } from "@p2party/ledger-client/receipt";
+
+if (!verifyLogInclusion(logSize, index, certifiedRoot, moveId, siblings)) {
+  throw new Error("The requested payment is missing from this certified log");
+}
+```
 
 The public, valueless testnet manifest is [genesis.json](https://p2party.com/downloads/testnet-1/genesis.json) ([SHA-256](https://p2party.com/downloads/testnet-1/genesis.json.sha256)). Its RPC URL is `https://signaling.p2party.com/rpc`, native chain ID is `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760`, and numeric provider ID is `1345474644` (`0x50325054`). Wallets should pin this pair before signing. Request a valueless unit from the public testnet operator using the steps below.
 

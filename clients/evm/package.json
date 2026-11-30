@@ -1,6 +1,6 @@
 {
   "name": "@p2party/ledger-client",
-  "version": "0.6.0-testnet.1",
+  "version": "0.7.0-testnet.1",
   "private": true,
   "description": "Native post-quantum ledger transport for ethers and viem",
   "type": "module",
