@@ -1,0 +1,16 @@
+{{ rendezvous_public.stores | map('regex_replace', '^https://', '') | join(', ') }} {
+    @ledger path /rpc /rpc/health
+    handle @ledger {
+        reverse_proxy {% for port in signaling_ports | default([app_port]) %}127.0.0.1:{{ port }} {% endfor %}
+
+    }
+    handle {
+        reverse_proxy 127.0.0.1:5920
+    }
+    header {
+        Referrer-Policy no-referrer
+        X-Content-Type-Options nosniff
+        Strict-Transport-Security "max-age=31536000"
+        -Server
+    }
+}

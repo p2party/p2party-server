@@ -57,11 +57,15 @@ resource "cloudflare_dns_record" "stun_aaaa" {
 # Signaling: signaling.p2party.com
 # ============================================================================
 
+locals {
+  signaling_dns_name = "signaling.p2party.com"
+}
+
 resource "cloudflare_dns_record" "signaling_a" {
   count = var.deploy_signaling ? 1 : 0
 
   zone_id = var.cloudflare_zone_id_p2party
-  name    = "signaling.p2party.com"
+  name    = local.signaling_dns_name
   content = hcloud_server.p2party_signaling[0].ipv4_address
   type    = "A"
   ttl     = 1
@@ -72,7 +76,7 @@ resource "cloudflare_dns_record" "signaling_aaaa" {
   count = var.deploy_signaling ? 1 : 0
 
   zone_id = var.cloudflare_zone_id_p2party
-  name    = "signaling.p2party.com"
+  name    = local.signaling_dns_name
   content = hcloud_server.p2party_signaling[0].ipv6_address
   type    = "AAAA"
   ttl     = 1

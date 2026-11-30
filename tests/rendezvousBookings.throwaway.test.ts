@@ -1,0 +1,240 @@
+import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { Bookings, pilot, rotationPause } from "../src/rendezvous/bookings";
+import { gateway } from "../src/rendezvous/gateway";
+import { freshDatabase, throwawayServerUrl } from "./db/throwawayPostgres";
+import ledgerSchema from "../src/ledger/schema.sql" with { type: "text" };
+import { LedgerStore } from "../src/ledger/store";
+import { genesisFingerprint } from "../src/ledger/config";
+import { openNativeKey } from "../clients/evm/native/wallet.mjs";
+import {
+  receiveOwnerV2,
+  signPaymentV2,
+  testnet1Upgrade,
+} from "../clients/evm/src/upgrade";
+import {
+  hex,
+  receiveOwner,
+  type Hex,
+  type Unit,
+  type LocalSigner,
+} from "../clients/evm/src/wire";
+
+const key = () => randomBytes(32).toString("base64url");
+const raw = (value: string) => Buffer.from(value.slice(2), "hex");
+test("rotation drains reservations across month and year boundaries", () => {
+  for (const stamp of [
+    "2026-02-14T23:57:00Z",
+    "2026-02-15T00:00:03Z",
+    "2026-12-31T23:59:50Z",
+  ])
+    expect(rotationPause(new Date(stamp))).toBe(true);
+  for (const stamp of ["2026-02-14T23:54:00Z", "2027-01-01T00:00:10Z"])
+    expect(rotationPause(new Date(stamp))).toBe(false);
+});
+const local = test.skipIf(!throwawayServerUrl);
+local(
+  "two gateways enforce the same seats, store budgets, expiry and sponsored quota",
+  async () => {
+    const db = await freshDatabase([]),
+      first = new Bookings(db.url, 1, 2),
+      second = new Bookings(db.url, 1, 2);
+    try {
+      await db.client.query(ledgerSchema);
+      await db.client.query(
+        "INSERT INTO p2party_ledger.chain VALUES(true,$1,$2,0)",
+        [raw(pilot.chainId), raw(pilot.ledgerGenesis)],
+      );
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await first.initialize();
+      await second.initialize();
+      const checkout = key();
+      await expect(first.reserve(checkout, 1, 0)).rejects.toMatchObject({
+        status: 400,
+      });
+      const record = await Promise.all([
+        first.reserve(checkout, 0, 0),
+        second.reserve(checkout, 0, 0),
+      ]);
+      expect(record[0]).toEqual(record[1]);
+      const seats = record[0].participants!;
+      expect(seats.host).not.toBe(seats.guest);
+      await expect(first.reserve(checkout, 1, 1)).rejects.toMatchObject({
+        status: 409,
+      });
+      await expect(first.reserve(key(), 0, 0)).rejects.toMatchObject({
+        status: 429,
+      });
+      const duplicates = await Promise.all([
+        first.activate(seats.host),
+        second.activate(seats.host),
+      ]);
+      expect(duplicates[0]).toEqual(duplicates[1]);
+      const guest = await second.activate(seats.guest);
+      expect(new Set([...guest.tickets, ...duplicates[0].tickets]).size).toBe(
+        4,
+      );
+      const token = guest.tickets[0];
+      await expect(first.allot(token, 1, 1, 1)).rejects.toMatchObject({
+        status: 403,
+      });
+      const debit = () => second.allot(token, 0, 1024 * 1024, 1);
+      const attempts = await Promise.allSettled(
+        Array.from({ length: 34 }, debit),
+      );
+      expect(attempts.filter((x) => x.status === "fulfilled")).toHaveLength(32);
+      const proxy = gateway(first, pilot.stores, [
+        "http://127.0.0.1:59991",
+        "http://127.0.0.1:59992",
+      ]);
+      expect(
+        (
+          await proxy(
+            new Request(pilot.stores[0] + "/p2party/prototype-v1/head"),
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await proxy(
+            new Request(pilot.stores[1] + "/service/reserve", {
+              method: "POST",
+            }),
+          )
+        ).status,
+      ).toBe(404);
+      await db.client.query(
+        "UPDATE p2party_rendezvous.seats SET ends_at=now()-interval '1 hour'",
+      );
+      await expect(second.activate(seats.host)).rejects.toMatchObject({
+        status: 410,
+      });
+      await expect(second.reserve(checkout, 0, 0)).rejects.toMatchObject({
+        status: 410,
+      });
+      await expect(
+        second.allot(guest.tickets[1], 1, 1, 1),
+      ).rejects.toMatchObject({ status: 403 });
+    } finally {
+      await first.pool.end();
+      await second.pool.end();
+      await db.drop();
+    }
+  },
+);
+
+const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
+  worker = process.env.P2PARTY_TEST_V2_WORKER,
+  sha = process.env.P2PARTY_TEST_V2_SHA256;
+test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
+  "a native-verified one-unit payment releases one recoverable two-person reservation",
+  async () => {
+    const db = await freshDatabase([]),
+      chainId = hex(randomBytes(32)),
+      payer = openNativeKey(1, randomBytes(32)),
+      recipient = openNativeKey(1, randomBytes(32));
+    const signer: LocalSigner = { ...payer, suite: 1 },
+      nonce = randomBytes(32);
+    const source: Unit = {
+      ...receiveOwner(signer, nonce),
+      id: hex(randomBytes(64)),
+      weight: "0x1",
+      createdHeight: "0x0",
+      spentHeight: null,
+    };
+    const dest = receiveOwnerV2(
+      chainId,
+      { ...recipient, suite: 1 },
+      randomBytes(32),
+    );
+    const base = {
+      chainId,
+      rpcChainId: 20261130,
+      spendMask: 3,
+      receiveMask: 3,
+      units: [source],
+    };
+    const genesisHash = genesisFingerprint(base),
+      network = {
+        ...testnet1Upgrade,
+        chainId,
+        genesisHash: ("0x" + genesisHash) as Hex,
+        activationHeight: "0x1" as Hex,
+        directSpendHeight: "0x1" as Hex,
+      };
+    const ledger = new LedgerStore(
+      {
+        ...base,
+        genesisHash,
+        verifier: verifier!,
+        corsOrigins: [],
+        upgrade: { ...network, executable: worker!, sha256: sha! },
+      },
+      db.url,
+    );
+    const bookings = new Bookings(db.url, 0, 1, {
+      chainId,
+      ledgerGenesis: network.genesisHash,
+      genesisFileSha256: pilot.genesisFileSha256,
+    });
+    try {
+      await ledger.initialize();
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await bookings.initialize([dest]);
+      const checkout = key();
+      const quote = await bookings.reserve(checkout, 1, 1);
+      expect(quote).toMatchObject({
+        price: 1,
+        paymentRequest: {
+          recipient: dest,
+          chainId,
+          genesis: pilot.genesisFileSha256,
+          weight: "0x1",
+        },
+      });
+      expect(quote.participants).toBeUndefined();
+      expect(await bookings.reserve(checkout, 1, 1)).toEqual(quote);
+      await expect(bookings.reserve(key(), 1, 1)).rejects.toMatchObject({
+        status: 503,
+      });
+      const wire = await signPaymentV2(
+        network,
+        source,
+        dest,
+        1n,
+        10n,
+        signer,
+        nonce,
+      );
+      const receipt = await ledger.submit(raw(wire));
+      expect(await ledger.submit(raw(wire))).toBe(receipt);
+      const redeemed = await bookings.reserve(checkout, 1, 1);
+      expect(redeemed.participants).toBeDefined();
+      await db.client.query(
+        "UPDATE p2party_rendezvous.seats SET start_by=now()-interval '1 hour'",
+      );
+      expect(await bookings.reserve(checkout, 1, 1)).toEqual(redeemed);
+      await bookings.activate(redeemed.participants!.guest);
+      await db.client.query(
+        "UPDATE p2party_rendezvous.seats SET start_by=now()-interval '1 hour', ends_at=now()-interval '1 hour'",
+      );
+      await expect(bookings.reserve(checkout, 1, 1)).rejects.toMatchObject({
+        status: 410,
+      });
+      expect(
+        (
+          await db.client.query(
+            "SELECT sum(admitted)::int AS count FROM p2party_rendezvous.days",
+          )
+        ).rows[0].count,
+      ).toBe(1);
+    } finally {
+      payer.lock();
+      recipient.lock();
+      await bookings.pool.end();
+      await ledger.close();
+      await db.drop();
+    }
+  },
+  30000,
+);

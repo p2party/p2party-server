@@ -1,0 +1,211 @@
+---
+- name: Check this machine's toolchain before any host is contacted
+  import_playbook: local-preflight.yml
+
+- name: Serve the two Hazel stores and existing RPC with a sponsored and paid admission gateway
+  hosts: signaling_production
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all/vars.yml"
+    - "{{ playbook_dir }}/../group_vars/production/vars.yml"
+    - "{{ playbook_dir }}/../group_vars/all/vault.yml"
+  vars:
+    rendezvous_public: "{{ lookup('file', playbook_dir ~ '/../../rendezvous/pilot.json') | from_json }}"
+    bundle_files: [store.mjs, libcrypto.wasm, gateway.mjs, run-store.sh]
+    bundle_dir: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_BUILD') }}"
+    receiver_file: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_PUBLIC_RECEIVERS') }}"
+  tasks:
+    - name: Confirm the pinned Bun runtime before selecting the store build
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-bun.yml"
+    - name: Require the tested build and public-only operator payment inventory
+      ansible.builtin.assert:
+        that:
+          - bundle_dir | length > 0
+          - receiver_file | length > 0
+          - lookup('file',receiver_file) | from_json | length > 0
+          - inventory_hostname in groups['applications']
+          - groups['databases_production'] | length == 1
+    - name: Require the public inventory to contain only Hazel payment requests
+      ansible.builtin.assert:
+        that:
+          - item.keys() | sort == ['chainId','genesis','recipient','type','version','weight']
+          - item.recipient.keys() | sort == ['commitment','suite']
+          - item.type == 'p2party.payment-request' and item.version == 2 and item.weight == '0x1'
+          - item.chainId == rendezvous_public.chainId and item.genesis == rendezvous_public.genesisFileSha256
+          - item.recipient.commitment is match('^0x[0-9a-f]{128}$')
+      loop: "{{ lookup('file',receiver_file) | from_json }}"
+      no_log: true
+    - name: Determine release identity from the tested artifacts
+      ansible.builtin.stat:
+        path: "{{ bundle_dir }}/{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ bundle_files }}"
+      register: local_artifacts
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+    - ansible.builtin.set_fact:
+        release_dir: "/opt/p2party-rendezvous/{{ local_artifacts.results | map(attribute='stat.checksum') | join | hash('sha256') }}"
+    - name: Create operator directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        ["{{ release_dir }}", /etc/p2party-rendezvous, /etc/caddy/p2party-sites]
+    - name: Install tested artifacts
+      ansible.builtin.copy:
+        src: "{{ bundle_dir }}/{{ item }}"
+        dest: "{{ release_dir }}/{{ item }}"
+        mode: "0644"
+      loop: "{{ bundle_files }}"
+    - name: Create a dedicated database password once on the signaling host
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        openssl rand -hex 32 > /etc/p2party-rendezvous/database-password.new
+        mv /etc/p2party-rendezvous/database-password.new /etc/p2party-rendezvous/database-password
+      args:
+        creates: /etc/p2party-rendezvous/database-password
+    - ansible.builtin.slurp:
+        src: /etc/p2party-rendezvous/database-password
+      register: gate_password
+      no_log: true
+    - name: Provision a database role that can read confirmed payments and only write its own service schema
+      ansible.builtin.command:
+        argv:
+          [
+            runuser,
+            -u,
+            postgres,
+            --,
+            psql,
+            -X,
+            -v,
+            ON_ERROR_STOP=1,
+            -p,
+            "{{ ports.postgres }}",
+            -d,
+            "{{ database.name }}",
+          ]
+        stdin: |
+          BEGIN;
+          SELECT 'CREATE ROLE p2party_rendezvous LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='p2party_rendezvous')
+          \gexec
+          ALTER ROLE p2party_rendezvous PASSWORD '{{ gate_password.content | b64decode | trim }}';
+          CREATE SCHEMA IF NOT EXISTS p2party_rendezvous AUTHORIZATION p2party_rendezvous;
+          GRANT USAGE ON SCHEMA p2party_ledger TO p2party_rendezvous;
+          GRANT SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain TO p2party_rendezvous;
+          GRANT SELECT(commitment,suite,weight,created) ON p2party_ledger.units TO p2party_rendezvous;
+          COMMIT;
+      delegate_to: "{{ groups['databases_production'][0] }}"
+      no_log: true
+    - name: Install only public receiving commitments
+      ansible.builtin.copy:
+        src: "{{ receiver_file }}"
+        dest: /etc/p2party-rendezvous/receivers.json
+        mode: "0644"
+      register: receive_config
+    - name: Configure the dedicated gateway
+      ansible.builtin.copy:
+        dest: /etc/p2party-rendezvous/gateway.env
+        mode: "0600"
+        content: |
+          DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          RENDEZVOUS_RECEIVERS=/etc/p2party-rendezvous/receivers.json
+      register: gateway_config
+      no_log: true
+    - name: Configure each signed store origin and its own durable state
+      ansible.builtin.copy:
+        dest: "/etc/p2party-rendezvous/{{ item }}.env"
+        mode: "0600"
+        content: |
+          P2PARTY_STORE_PROTOTYPE=1
+          P2PARTY_STORE_OPEN_ALLOCATION=1
+          P2PARTY_STORE_DELIVERY_PROFILE={{ (lookup('file', playbook_dir ~ '/../../rendezvous/sdk.json') | from_json).deliveryProfile }}
+          P2PARTY_STORE_WINDOW_MS={{ rendezvous_public.windowMs }}
+          P2PARTY_STORE_PORT={{ 5910 + item }}
+          P2PARTY_STORE_PUBLIC_ORIGIN={{ rendezvous_public.stores[item-1] }}
+      loop: [1, 2]
+      register: store_config
+    - name: Install the two service definitions
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+      loop:
+        [
+          "p2party-rendezvous-store@.service",
+          p2party-rendezvous-gateway.service,
+        ]
+      register: service_units
+    - name: Compare the currently selected files before switching release directories
+      ansible.builtin.stat:
+        path: "/opt/p2party-rendezvous/current/{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ bundle_files }}"
+      register: previous_artifacts
+    - name: Determine which service processes need the new build
+      ansible.builtin.set_fact:
+        store_build_changed: >-
+          {{ previous_artifacts.results[0].stat.checksum | default('') != local_artifacts.results[0].stat.checksum or
+             previous_artifacts.results[1].stat.checksum | default('') != local_artifacts.results[1].stat.checksum or
+             previous_artifacts.results[3].stat.checksum | default('') != local_artifacts.results[3].stat.checksum }}
+        gateway_build_changed: "{{ previous_artifacts.results[2].stat.checksum | default('') != local_artifacts.results[2].stat.checksum }}"
+    - name: Select this exact build for the three services
+      ansible.builtin.file:
+        src: "{{ release_dir }}"
+        dest: /opt/p2party-rendezvous/current
+        state: link
+    - name: Bring up both independently keyed stores
+      ansible.builtin.systemd_service:
+        name: "p2party-rendezvous-store@{{ item }}"
+        state: "{{ 'restarted' if store_build_changed or service_units.results[0].changed or store_config.results[item-1].changed else 'started' }}"
+        enabled: true
+        daemon_reload: true
+      loop: [1, 2]
+    - name: Bring up the booking and metering gateway
+      ansible.builtin.systemd_service:
+        name: p2party-rendezvous-gateway
+        state: "{{ 'restarted' if gateway_build_changed or service_units.results[1].changed or gateway_config.changed or receive_config.changed else 'started' }}"
+        enabled: true
+        daemon_reload: true
+    - name: Require a signed descriptor from each private store
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v1"
+        status_code: 200
+      register: ready_store
+      until: ready_store.status == 200
+      retries: 12
+      delay: 2
+      loop: [1, 2]
+    - name: Require the configured admission gateway
+      ansible.builtin.uri:
+        url: http://127.0.0.1:5920/service/terms
+        headers:
+          Host: "{{ rendezvous_public.stores[0] | regex_replace('^https://','') }}"
+      register: ready_gateway
+      until: ready_gateway.status == 200
+      retries: 10
+      delay: 2
+    - name: Install the two Caddy virtual hosts
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/rendezvous.caddy.j2"
+        dest: /etc/caddy/p2party-sites/rendezvous.caddy
+        mode: "0644"
+    - name: Import the managed services on the running host
+      ansible.builtin.lineinfile:
+        path: /etc/caddy/Caddyfile
+        line: "import /etc/caddy/p2party-sites/*.caddy"
+        validate: "caddy validate --config %s --adapter caddyfile"
+    - name: Validate the complete Caddy configuration including any updated import
+      ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      changed_when: false
+    - name: Reload Caddy without interrupting existing room sockets
+      ansible.builtin.systemd_service:
+        name: caddy
+        state: reloaded

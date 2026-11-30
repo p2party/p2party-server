@@ -21,6 +21,8 @@ The pinned sparse-state implementation uses native OpenSSL SHA-512. A 1,024-clai
 
 ## Unreleased
 
+- Serve two signed rendezvous stores and the existing Hazel RPC on validator subdomains. A sponsored or explicitly capped one-unit reservation covers two participants. The gateway checks the confirmed ledger output and enforces time and traffic limits across workers. [Operator guide](deploy/rendezvous/README.md)
+
 - Ordering validators index execution certificates by height when they open a journal. With 4,096 stored checkpoints, reading and decoding the latest certificate took a median 0.017 ms per call, down from 14.083 ms. [Method and raw timing records](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
 
 - The local stake committee retains its latest completed libdemos sparse tree and verifies current wallet proofs directly against the full checkpoint root. Four validators reached 185.23 wallet-verified payments/s in 256-payment bursts, with 1.007 s p95 receipts. Retrieving and verifying one unit in a 1,024-recipient payout took a median 6.36 ms, down from 891.80 ms. Historical checkpoints still use their immutable claims. [Paired studies and native source](tools/ordering/component-timings.md)

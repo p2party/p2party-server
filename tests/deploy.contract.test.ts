@@ -1736,6 +1736,7 @@ describe("toolchain pins", () => {
       "playbooks/initial-setup.yml",
       "playbooks/install-postgres.yml",
       "playbooks/postgres-tls.yml",
+      "playbooks/rendezvous.yml",
       "playbooks/setup-coturn.yml",
       "playbooks/setup-wireguard.yml",
       "playbooks/site.yml",

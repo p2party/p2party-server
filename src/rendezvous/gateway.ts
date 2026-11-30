@@ -1,0 +1,232 @@
+import { readFileSync } from "node:fs";
+import { Bookings, ServiceError, pilot, validBearer } from "./bookings";
+
+const descriptorPath = "/.well-known/p2party-store/prototype-v1";
+const storePrefix = "/p2party/prototype-v1/";
+const cors = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "authorization, content-type",
+  "access-control-expose-headers": "x-p2party-store",
+  "access-control-max-age": "600",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+};
+type Block = { bytes: number; calls: number; endsAt: number };
+
+class TrafficBudget {
+  private blocks = new Map<string, Block>();
+  private pending = new Map<string, Promise<void>>();
+  constructor(private readonly ledger: Bookings) {}
+  async take(raw: string, store: number, bytes: number, calls: number) {
+    if (!validBearer(raw))
+      throw new ServiceError(401, "A valid introduction pass is required.");
+    const k = store + ":" + raw;
+    for (;;) {
+      const now = Date.now(),
+        b = this.blocks.get(k);
+      if (b && b.endsAt > now && b.bytes >= bytes && b.calls >= calls) {
+        b.bytes -= bytes;
+        b.calls -= calls;
+        return;
+      }
+      let request = this.pending.get(k);
+      if (!request) {
+        if (this.pending.size >= 32)
+          throw new ServiceError(429, "Store is busy. Retry shortly.");
+        const available = b && b.endsAt > now ? b : undefined;
+        request = this.ledger
+          .allot(
+            raw,
+            store,
+            Math.max(0, bytes - (available?.bytes ?? 0)),
+            Math.max(0, calls - (available?.calls ?? 0)),
+          )
+          .then((more) => {
+            const previous = this.blocks.get(k);
+            if (previous && previous.endsAt === more.endsAt) {
+              previous.bytes += more.bytes;
+              previous.calls += more.calls;
+            } else {
+              for (const [key, value] of this.blocks)
+                if (value.endsAt <= Date.now()) this.blocks.delete(key);
+              this.blocks.set(k, more);
+            }
+          })
+          .finally(() => {
+            this.pending.delete(k);
+          });
+        this.pending.set(k, request);
+      }
+      await request;
+    }
+  }
+}
+
+export function gateway(
+  bookings: Bookings,
+  origins: readonly string[],
+  upstreams: readonly string[],
+) {
+  if (
+    origins.length !== 2 ||
+    new Set(origins).size !== 2 ||
+    upstreams.length !== 2
+  )
+    throw Error("Expected two different hosted stores");
+  const hosts = origins.map((value) => new URL(value).host);
+  const budget = new TrafficBudget(bookings);
+  const json = (value: unknown, status = 200) =>
+    Response.json(value, { status, headers: cors });
+  const getBearer = (r: Request) =>
+    r.headers
+      .get("authorization")
+      ?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1] ?? "";
+  return async (request: Request): Promise<Response> => {
+    try {
+      const url = new URL(request.url),
+        store = hosts.indexOf(url.host);
+      if (store < 0 || url.search)
+        return json({ error: "Unknown endpoint." }, 404);
+      if (request.method === "OPTIONS")
+        return new Response(null, { status: 204, headers: cors });
+      if (request.method === "GET" && url.pathname === "/service/terms")
+        return json(pilot);
+      if (
+        request.method === "POST" &&
+        store === 0 &&
+        url.pathname === "/service/reserve"
+      ) {
+        const raw = getBearer(request);
+        if (!validBearer(raw))
+          throw new ServiceError(401, "Invalid checkout key.");
+        const body = await request.text();
+        if (body.length > 256) throw new ServiceError(400, "Invalid checkout.");
+        let input;
+        try {
+          input = JSON.parse(body);
+        } catch {
+          throw new ServiceError(400, "Invalid checkout.");
+        }
+        if (
+          !input ||
+          typeof input !== "object" ||
+          Object.keys(input).sort().join() !== "maxCharge,price"
+        )
+          throw new ServiceError(400, "Invalid checkout terms.");
+        return json(await bookings.reserve(raw, input.price, input.maxCharge));
+      }
+      if (
+        request.method === "POST" &&
+        store === 0 &&
+        url.pathname === "/service/activate"
+      )
+        return json(await bookings.activate(getBearer(request)));
+      const descriptor =
+        request.method === "GET" && url.pathname === descriptorPath;
+      if (
+        !descriptor &&
+        (!url.pathname.startsWith(storePrefix) ||
+          !["POST", "GET"].includes(request.method))
+      )
+        return json({ error: "Unknown endpoint." }, 404);
+      const raw = getBearer(request);
+      if (!descriptor) await budget.take(raw, store, 0, 1);
+      const headers = new Headers();
+      for (const field of ["content-type", "accept"]) {
+        const value = request.headers.get(field);
+        if (value) headers.set(field, value);
+      }
+      const upstream = await fetch(upstreams[store] + url.pathname, {
+        method: request.method,
+        headers,
+        body: request.method === "POST" ? request.body : undefined,
+        redirect: "error",
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)]),
+      });
+      const responseHeaders = new Headers(cors);
+      for (const field of ["content-type", "x-p2party-store", "retry-after"]) {
+        const value = upstream.headers.get(field);
+        if (value) responseHeaders.set(field, value);
+      }
+      const declared = upstream.headers.get("content-length");
+      const size = declared === null ? undefined : Number(declared);
+      if (
+        size !== undefined &&
+        (!Number.isSafeInteger(size) || size < 0 || size > 1048576)
+      ) {
+        await upstream.body?.cancel();
+        throw new ServiceError(502, "Unexpected store response size.");
+      }
+      let body: BodyInit | null = upstream.body;
+      const buffer =
+        size === undefined ? await upstream.arrayBuffer() : undefined;
+      const count = size ?? buffer!.byteLength;
+      if (count > 1048576)
+        throw new ServiceError(502, "Unexpected store response size.");
+      if (buffer) body = buffer;
+      if (!descriptor) {
+        try {
+          await budget.take(raw, store, count, 0);
+        } catch (error) {
+          if (!buffer) await upstream.body?.cancel();
+          throw error;
+        }
+      }
+      responseHeaders.set("content-length", String(count));
+      return new Response(body, {
+        status: upstream.status,
+        headers: responseHeaders,
+      });
+    } catch (error) {
+      if (error instanceof ServiceError)
+        return json({ error: error.message }, error.status);
+      // Request bodies, authorizations, payment recipients and IPs are private.
+      return json(
+        {
+          error:
+            "The operator is temporarily unavailable. Retry with the same checkout.",
+        },
+        503,
+      );
+    }
+  };
+}
+
+if (import.meta.main) {
+  const filename = process.env.RENDEZVOUS_RECEIVERS;
+  const receivers = filename ? JSON.parse(readFileSync(filename, "utf8")) : [];
+  if (!Array.isArray(receivers))
+    throw Error("Expected an array of public one-unit receive requests");
+  const bookings = new Bookings(process.env.DATABASE_URL ?? "");
+  await bookings.initialize(
+    receivers.map((r) => {
+      if (
+        r.type !== "p2party.payment-request" ||
+        r.version !== 2 ||
+        r.chainId !== pilot.chainId ||
+        r.genesis !== pilot.genesisFileSha256 ||
+        r.weight !== "0x1"
+      )
+        throw Error("Invalid Hazel operator inventory");
+      return r.recipient;
+    }),
+  );
+  const ports = (process.env.RENDEZVOUS_STORE_PORTS ?? "5911,5912").split(",");
+  if (
+    ports.length !== 2 ||
+    ports.some((p) => !/^\d{4,5}$/.test(p) || Number(p) > 65535)
+  )
+    throw Error("Invalid internal ports");
+  Bun.serve({
+    hostname: "127.0.0.1",
+    port: Number(process.env.RENDEZVOUS_PORT ?? 5920),
+    maxRequestBodySize: 1052672,
+    fetch: gateway(
+      bookings,
+      pilot.stores,
+      ports.map((p) => "http://127.0.0.1:" + p),
+    ),
+  });
+}

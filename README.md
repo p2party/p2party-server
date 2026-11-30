@@ -1,5 +1,7 @@
 # p2party-server
 
+Hazel’s validator host can earn a test P2PARTY by supplying a timed two-person blind introduction. Both store origins serve the same existing Hazel RPC. Browsers can also reserve a sponsored introduction. Each store has its own key and SQLite chain. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
+
 Four stake-weighted validators on one M2 Max verified **521.53 independently signed payments/s** with 2,048 payments offered at 1,000/s. The preceding revision reached 468.19/s in the matched runs. Public Hazel has one operator. [Timing records, work remaining and reproducible commands](tools/ordering/payment-capacity.md)
 
 For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit previously fell from **891.80 ms to 6.36 ms**. [Wallet proof study](tools/ordering/component-timings.md#receiving-a-payment-to-1024-recipients)
