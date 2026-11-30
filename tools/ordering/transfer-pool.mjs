@@ -2,9 +2,12 @@ import { timed, timedAsync, beginStage, endStage } from "./profile.ts";
 import { DatabaseSync } from "node:sqlite";
 import { RpcError } from "../../src/ledger/config.ts";
 import { submittedMove } from "./payout-witness.ts";
+import { transferWireSizes } from "../../clients/evm/src/suites.ts";
 import { MAX_PROPOSAL_BYTES, proposalCapacity, wireBytes } from "./dag.mjs";
 
-export const MAX_PENDING_TRANSFERS = 64;
+export const MAX_PENDING_TRANSFERS = 256;
+export const largestLegacyWire = Math.max(...transferWireSizes);
+export const MAX_SUBMISSION_BATCH = 8;
 const MAX_CHECKS = 2;
 const busy = () => new RpcError(-32005, "Validator busy; retry");
 const rejected = () => new RpcError(-32010, "Transfer rejected");
@@ -15,11 +18,13 @@ export class TransferPool {
   #db;
   #chainId;
   #payoutWireBytes;
+  #pendingByteBudget;
   #head;
   #snapshot;
   #accepting;
   #checks = new Map();
   #cleanHead;
+  #groupBusy = false;
   constructor(
     journal,
     chainId,
@@ -27,6 +32,10 @@ export class TransferPool {
   ) {
     this.#chainId = chainId;
     this.#payoutWireBytes = payoutWireBytes;
+    // Keep the original 64 maximum-size wires' storage bound, while fitting
+    // more smaller, independently authorized payments into the same budget.
+    this.#pendingByteBudget =
+      64 * Math.max(largestLegacyWire, payoutWireBytes ?? 0);
     this.#head = head;
     this.#snapshot = snapshot;
     this.#accepting = accepting;
@@ -94,7 +103,7 @@ export class TransferPool {
     const view = await this.#snapshot(head);
     if (this.#head() === head) this.#refresh(head, view);
   }
-  #checkRoom(id, input, recipientsJson) {
+  #checkRoom(id, input, recipientsJson, wire) {
     const other = this.#db
       .prepare(
         `SELECT id FROM pending_transfers WHERE input=? AND id<>?
@@ -103,10 +112,16 @@ export class TransferPool {
       )
       .get(input, id, recipientsJson, id);
     if (other) throw rejected();
+    if (this.get(id)) return;
+    // SQLite can read octet_length from the record header without loading its text.
+    const { count, bytes } = this.#db
+      .prepare(
+        "SELECT count(*) AS count, coalesce(sum((octet_length(wire)-2)/2),0) AS bytes FROM pending_transfers",
+      )
+      .get();
     if (
-      !this.get(id) &&
-      this.#db.prepare("SELECT count(*) AS n FROM pending_transfers").get().n >=
-        MAX_PENDING_TRANSFERS
+      count >= MAX_PENDING_TRANSFERS ||
+      bytes + wireBytes(wire) > this.#pendingByteBudget
     )
       throw busy();
   }
@@ -122,7 +137,7 @@ export class TransferPool {
     if (this.get(id)) return queued;
     const recipientsJson = JSON.stringify(recipients);
     timed("admission.conflictCheck", () =>
-      this.#checkRoom(id, input, recipientsJson),
+      this.#checkRoom(id, input, recipientsJson, wire),
     );
     const valid = await timedAsync("admission.validate", () =>
       view.canAccept(wire),
@@ -132,20 +147,24 @@ export class TransferPool {
       throw new RpcError(-32004, "Stake epoch is closed to submissions");
     if (this.#head() !== head) throw busy();
     if (!valid) throw rejected();
+    this.#commit([{ id, input, recipients, recipientsJson, wire }]);
+    return queued;
+  }
+  #commit(moves) {
     const start = beginStage();
     this.#db.exec("BEGIN IMMEDIATE");
     try {
-      this.#checkRoom(id, input, recipientsJson);
-      this.#db
-        .prepare(
-          "INSERT INTO pending_transfers VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
-        )
-        .run(id, wire, input, recipients[0]);
-      this.#db
-        .prepare(
-          "INSERT OR IGNORE INTO pending_recipients(recipient,transfer_id) SELECT value,? FROM json_each(?)",
-        )
-        .run(id, recipientsJson);
+      const insert = this.#db.prepare(
+        "INSERT INTO pending_transfers VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
+      );
+      const reserve = this.#db.prepare(
+        "INSERT OR IGNORE INTO pending_recipients(recipient,transfer_id) SELECT value,? FROM json_each(?)",
+      );
+      for (const { id, input, recipients, recipientsJson, wire } of moves) {
+        this.#checkRoom(id, input, recipientsJson, wire);
+        insert.run(id, wire, input, recipients[0]);
+        reserve.run(id, recipientsJson);
+      }
       this.#db.exec("COMMIT");
       endStage("journal.admission", start);
     } catch (error) {
@@ -153,7 +172,63 @@ export class TransferPool {
       endStage("journal.admission", start, true);
       throw error;
     }
-    return queued;
+  }
+  /** Each payment retains its own authorization and receipt. Only the local
+   * durable queue write is shared. A conflict rolls back every new reservation. */
+  async submitGroup(wires) {
+    if (
+      !Array.isArray(wires) ||
+      !wires.length ||
+      wires.length > MAX_SUBMISSION_BATCH
+    )
+      throw rejected();
+    if (this.#groupBusy) throw busy();
+    this.#groupBusy = true;
+    try {
+      const moves = wires.map((wire) => {
+        let move;
+        try {
+          move = submittedMove(this.#chainId, wire, this.#payoutWireBytes);
+        } catch {
+          throw rejected();
+        }
+        return {
+          ...move,
+          wire,
+          recipientsJson: JSON.stringify(move.recipients),
+        };
+      });
+      if (new Set(moves.map((m) => m.id)).size !== moves.length)
+        throw rejected();
+      if (!this.#accepting())
+        throw new RpcError(-32004, "Stake epoch is closed to submissions");
+      const head = this.#head();
+      const view = await timedAsync("admission.snapshot", () =>
+        this.#snapshot(head),
+      );
+      this.#refresh(head, view);
+      const fresh = moves.filter((m) => !this.get(m.id));
+      for (const m of fresh)
+        this.#checkRoom(m.id, m.input, m.recipientsJson, m.wire);
+      // Bound worker pressure independently of the RPC group size.
+      for (let first = 0; first < fresh.length; first += MAX_CHECKS) {
+        const results = await Promise.all(
+          fresh
+            .slice(first, first + MAX_CHECKS)
+            .map((m) =>
+              timedAsync("admission.validate", () => view.canAccept(m.wire)),
+            ),
+        );
+        if (results.some((valid) => !valid)) throw rejected();
+      }
+      if (!this.#accepting())
+        throw new RpcError(-32004, "Stake epoch is closed to submissions");
+      if (head !== this.#head()) throw busy();
+      if (fresh.length) this.#commit(fresh);
+      return moves.map(({ id }) => ({ moveId: id, status: "queued" }));
+    } finally {
+      this.#groupBusy = false;
+    }
   }
   async submit(wire) {
     let move;

@@ -17,7 +17,10 @@ import {
 import { createLocalNetwork } from "./local-network.mjs";
 import { collectExecution } from "./execution.mjs";
 import { newChallenge, readFreshTip, verifyFreshTip } from "./fresh-tip.mjs";
-import { verifyCertifiedTransfer } from "./certified-transfer.ts";
+import {
+  verifyCertifiedTransfer,
+  verifyCertifiedTransfers,
+} from "./certified-transfer.ts";
 import {
   openOfflineInvoices,
   prepareOfflineFunding,
@@ -264,6 +267,35 @@ test(
     assert.equal(received.inputId, unit.id);
     assert.equal(received.index, "0x4");
     assert.deepEqual(received.checkpoint, live.pin.checkpoint);
+    const requested = [conflictId, firstId];
+    const batch = await rpc(0, "demos_getCertifiedTransfers", requested);
+    assert.deepEqual(
+      verifyCertifiedTransfers(epoch.committee, requested, batch),
+      [null, received],
+    );
+    assert.throws(() =>
+      verifyCertifiedTransfers(epoch.committee, [firstId, conflictId], batch),
+    );
+    assert.throws(() =>
+      verifyCertifiedTransfers(epoch.committee, requested, {
+        ...batch,
+        receipts: [null, { ...batch.receipts[1], inclusion: [] }],
+      }),
+    );
+    const unsigned = { ...batch.certificate, votes: [] };
+    assert.throws(() =>
+      verifyCertifiedTransfers(epoch.committee, requested, {
+        ...batch,
+        certificate: unsigned,
+      }),
+    );
+    await assert.rejects(
+      rpc(0, "demos_getCertifiedTransfers", [firstId, firstId]),
+      { code: -32602 },
+    );
+    assert.deepEqual(await rpc(0, "demos_submitTransfers", [first]), [
+      { moveId: firstId, status: "finalized" },
+    ]);
     assert.deepEqual(await rpc(0, "demos_submitTransfer", first), {
       moveId: firstId,
       status: "finalized",

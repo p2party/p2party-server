@@ -13,3 +13,7 @@ EM_CACHE=/tmp/p2party-emcache bash native/build-wallet.sh /path/to/libdemos /pat
 ```
 
 The corresponding sources and licenses for the compiled provider are distributed with this release. The adapter source retains its existing Apache license. [libdemos source](https://github.com/p2party/libdemos/tree/44a0687b7290b6d658888d6b5a771a11ffde67fe) · [OpenSSL 3.5.9 source](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) · [libsodium source](https://github.com/jedisct1/libsodium/tree/77e1ce5d6dee871c49ef211222ba18ef0c486bda)
+
+## Receipt inclusion
+
+The `@p2party/ledger-client/receipt` entry point verifies SHA-512 log inclusion using the same C implementation as the validator CLI. Supply the authenticated log size, zero-based index, root, expected move ID and leaf-to-root sibling hashes to `verifyLogInclusion`. Your wallet must also authenticate the checkpoint and bind the wire to the intended payment. Rebuild with Emscripten 7.0.1 and `bash clients/evm/native/build-receipt.sh LIBDEMOS_CHECKOUT`. [Byte parity, timings and pinned source](../../../tools/ordering/payment-capacity.md)

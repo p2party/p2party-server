@@ -1,3 +1,5 @@
+import { MAX_SUBMISSION_BATCH } from "./transfer-pool.mjs";
+import { validReceiptIds } from "./certified-transfer.ts";
 import { timed, timedAsync } from "./profile.ts";
 import { invalidParams, RpcError } from "../../src/ledger/config.ts";
 import { hasTransferHexLength } from "../../clients/evm/src/suites.ts";
@@ -33,9 +35,41 @@ function getMoveId(wire, committee) {
 export function createTransferRpc({
   committee,
   submitTransfer,
+  submitGroup,
   pendingTransfer,
   certifiedTransfer,
+  mayHaveReceipt = () => true,
 }) {
+  function submission(raw) {
+    if (
+      typeof raw !== "string" ||
+      !(
+        hasTransferHexLength(raw.length) ||
+        (committee.payoutWireBytes &&
+          isPayoutHex(raw, committee.payoutWireBytes))
+      )
+    )
+      throw invalidParams();
+    const wire = raw.toLowerCase();
+    const moveId = timed("rpc.decodeMove", () => getMoveId(wire, committee));
+    return { wire, moveId };
+  }
+  async function prior({ wire, moveId }) {
+    if (!mayHaveReceipt(moveId, wire)) return null;
+    try {
+      if (
+        await timedAsync("admission.checkFinalized", () =>
+          certifiedTransfer(moveId),
+        )
+      )
+        return { moveId, status: "finalized" };
+    } catch (e) {
+      if (e?.code === "QUORUM_UNAVAILABLE")
+        return { moveId, status: "awaiting-certificate" };
+      throw e;
+    }
+    return null;
+  }
   async function call(method, params) {
     if (method === "demos_chainId" || method === "demos_getGenesisHash") {
       argumentsOf(params, 0);
@@ -45,30 +79,43 @@ export function createTransferRpc({
     }
     if (method === "demos_submitTransfer") {
       const [raw] = argumentsOf(params, 1);
+      const move = submission(raw);
+      return (
+        (await prior(move)) ??
+        timedAsync("rpc.submit", () => submitTransfer(move.wire))
+      );
+    }
+    if (method === "demos_submitTransfers") {
+      const [wires] = argumentsOf(params, 1);
       if (
-        typeof raw !== "string" ||
-        !(
-          hasTransferHexLength(raw.length) ||
-          (committee.payoutWireBytes &&
-            isPayoutHex(raw, committee.payoutWireBytes))
-        )
+        !Array.isArray(wires) ||
+        !wires.length ||
+        wires.length > MAX_SUBMISSION_BATCH
       )
         throw invalidParams();
-      const moveId = timed("rpc.decodeMove", () => getMoveId(raw, committee));
-      // A retry can arrive after the pool released a committed transaction.
+      const moves = Array.from(wires, submission);
+      if (new Set(moves.map((m) => m.moveId)).size !== moves.length)
+        throw invalidParams();
+      const known = await Promise.all(moves.map(prior));
+      const fresh = moves.filter((_, i) => !known[i]).map((m) => m.wire);
+      const queued = fresh.length
+        ? await timedAsync("rpc.submitGroup", () => submitGroup(fresh))
+        : [];
+      let next = 0;
+      return known.map((result) => result ?? queued[next++]);
+    }
+    if (method === "demos_getCertifiedTransfers") {
+      const [ids] = argumentsOf(params, 1);
+      if (!validReceiptIds(ids)) throw invalidParams();
       try {
-        if (
-          await timedAsync("admission.checkFinalized", () =>
-            certifiedTransfer(moveId),
-          )
-        )
-          return { moveId, status: "finalized" };
+        return await timedAsync("rpc.receiptBatch", () =>
+          certifiedTransfer.batch(ids),
+        );
       } catch (e) {
         if (e?.code === "QUORUM_UNAVAILABLE")
-          return { moveId, status: "awaiting-certificate" };
+          throw new RpcError(-32005, "Execution quorum unavailable; retry");
         throw e;
       }
-      return timedAsync("rpc.submit", () => submitTransfer(raw.toLowerCase()));
     }
     if (
       method !== "demos_getTransferStatus" &&

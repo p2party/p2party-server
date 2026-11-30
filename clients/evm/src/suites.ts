@@ -6,6 +6,10 @@ export const signatureSuites = [
   { id: 4, algorithm: "slh-dsa-shake-256s", key: 64, signature: 29792 },
 ] as const;
 
+export const transferWireSizes = Object.freeze(
+  signatureSuites.map(({ key, signature }) => 244 + key + signature),
+);
+
 export type Suite = (typeof signatureSuites)[number]["id"];
 
 /** The first ledger height at which new outputs or signatures are refused. */
@@ -38,7 +42,5 @@ export function isSuite(id: unknown): id is Suite {
 }
 
 export function hasTransferHexLength(length: number): boolean {
-  return signatureSuites.some(
-    ({ key, signature }) => length === 2 + 2 * (244 + key + signature),
-  );
+  return transferWireSizes.some((size) => length === 2 + 2 * size);
 }

@@ -17,6 +17,7 @@ import {
 } from "./committee.mjs";
 import {
   signatureSuites,
+  transferWireSizes,
   hasTransferHexLength,
 } from "../../clients/evm/src/suites.ts";
 
@@ -25,9 +26,7 @@ import { executionSubject } from "./execution.mjs";
 const PREFIX = Buffer.from("move/id", "ascii");
 // The existing sixteen largest legacy payments fit. Four full-size payouts fit.
 export const MAX_PROPOSAL_BYTES = 512 * 1024;
-const smallestPayment = Math.min(
-  ...signatureSuites.map((suite) => 244 + suite.key + suite.signature),
-);
+const smallestPayment = Math.min(...transferWireSizes);
 export const proposalCapacity = (payoutWireBytes) =>
   payoutWireBytes === undefined
     ? 16
@@ -212,6 +211,9 @@ export class CertifiedDag {
   }
   get anchorIds() {
     return [...this.#ends.keys()];
+  }
+  hasOrderedWireId(id) {
+    return this.#seenMoves.has(id);
   }
   isClosingAnchor(id) {
     if (
@@ -398,6 +400,9 @@ export class Validator {
   }
   orderedWires(anchor) {
     return this.#dag.orderedWires(anchor);
+  }
+  hasOrderedWireId(id) {
+    return this.#dag.hasOrderedWireId(id);
   }
   get epochClosed() {
     return Boolean(

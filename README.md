@@ -1,6 +1,6 @@
 # p2party-server
 
-Four local validators reached a median **204.44 wallet-verified payments/s** in 256-payment bursts on an M2 Max after moving sparse branch hashing to OpenSSL. Six paired reference runs measured 166.37/s. All 3,072 payments verified. The public Hazel service has one operator. [Measurements, raw timings and native source](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)
+Four local validators completed a median **496.51 wallet-verified payments/s** in 1,024-payment bursts on an M2 Max. With 2,048 independently signed payments offered at 1,000/s, the wallet verified a median **463.38/s**. Public Hazel has one operator. [Bottlenecks, raw results and the path to 1,000/s](tools/ordering/payment-capacity.md)
 
 For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit previously fell from **891.80 ms to 6.36 ms**. [Wallet proof study](tools/ordering/component-timings.md#receiving-a-payment-to-1024-recipients)
 

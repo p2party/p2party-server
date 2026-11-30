@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## Local validator timing, 30 November 2026
 
+Grouped durable admission, shared quorum certificates and the portable WASM inclusion verifier took four local validators to a median 496.51 wallet-verified payments/s in 1,024-payment bursts. Scheduling 1,000 arrivals/s for 2,048 payments yielded a median 463.38/s through the final wallet check. [Capacity study and reproduction](tools/ordering/payment-capacity.md)
+
 The pinned sparse-state implementation uses native OpenSSL SHA-512. A 1,024-claim append took a median 142.75 ms, down from 270.91 ms. Four validators verified 204.44 payments/s at the median in the paired wallet study. [Methods and results](tools/ordering/component-timings.md#hashing-the-sparse-commitment-with-the-native-provider)
 
 ## Unreleased

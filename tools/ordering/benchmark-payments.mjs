@@ -7,8 +7,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
+import { MAX_SUBMISSION_BATCH } from "./transfer-pool.mjs";
 import { createLocalNetwork } from "./local-network.mjs";
-import { verifyCertifiedTransfer } from "./certified-transfer.ts";
+import {
+  MAX_CERTIFIED_TRANSFERS,
+  verifyCertifiedTransfer,
+  verifyCertifiedTransfers,
+} from "./certified-transfer.ts";
 import {
   PAYOUT_BYTE_BUDGET,
   payoutCapacity,
@@ -29,9 +34,33 @@ const [
   repeatCount = "5",
   outputsArg = "1",
   onlineArg = "4",
+  receiptBatchArg = "1",
+  submissionBatchArg = "1",
+  offeredRateArg = "0",
 ] = process.argv.slice(2);
 const sizes = sizeList.split(",").map(Number);
 const repeats = Number(repeatCount);
+const receiptBatch = Number(receiptBatchArg);
+const submissionBatch = Number(submissionBatchArg);
+const offeredRate = Number(offeredRateArg);
+if (
+  !Number.isSafeInteger(offeredRate) ||
+  offeredRate < 0 ||
+  offeredRate > 100000
+)
+  throw Error("Invalid offered payments per second");
+if (
+  !Number.isInteger(submissionBatch) ||
+  submissionBatch < 1 ||
+  submissionBatch > MAX_SUBMISSION_BATCH
+)
+  throw Error("Invalid submission batch size");
+if (
+  !Number.isInteger(receiptBatch) ||
+  receiptBatch < 1 ||
+  receiptBatch > MAX_CERTIFIED_TRANSFERS
+)
+  throw Error("Invalid receipt batch size");
 const recipients = Number(outputsArg),
   online = Number(onlineArg);
 if (
@@ -42,12 +71,12 @@ if (
 )
   throw Error("Invalid recipient count or online committee size");
 if (
-  sizes.some((size) => !Number.isInteger(size) || size < 1 || size > 256) ||
+  sizes.some((size) => !Number.isInteger(size) || size < 1 || size > 2048) ||
   !Number.isInteger(repeats) ||
   repeats < 1 ||
   repeats > 100
 )
-  throw Error("Use a workload of 1–256 payments and a repeat count of 1–100");
+  throw Error("Use a workload of 1–2048 payments and a repeat count of 1–100");
 if (!process.env.P2PARTY_NATIVE_BIN || !process.env.P2PARTY_PEER_BUNDLE)
   throw Error("Set P2PARTY_NATIVE_BIN and P2PARTY_PEER_BUNDLE");
 const nativeBin = resolve(process.env.P2PARTY_NATIVE_BIN);
@@ -67,6 +96,8 @@ async function profileCommand(child, command) {
 const requestTimeout = recipients > 1 ? 30000 : 6000;
 const hexRandom = (n) => "0x" + randomBytes(n).toString("hex");
 async function run(size, trial) {
+  // Allow the larger workload to finish admission before the local epoch closes.
+  const activeThroughRound = size > 256 ? 120 : 28;
   const dir = mkdtempSync(join(tmpdir(), "p2party-burst-"));
   const children = [];
   const setupStart = performance.now();
@@ -93,7 +124,7 @@ async function run(size, trial) {
       txns.map((t) => t.unit),
       {
         epoch: 1,
-        activeThroughRound: 28,
+        activeThroughRound,
         exitDelayRounds: 2,
         ...((recipients > 1 || size > 16) && {
           payoutWireBytes: PAYOUT_BYTE_BUDGET,
@@ -161,7 +192,8 @@ async function run(size, trial) {
           journal: join(dir, i + ".sqlite"),
           keyFile,
           roundIntervalMs: tick,
-          roundLimit: recipients > 1 ? 16 : 32,
+          roundLimit:
+            recipients > 1 && size <= 256 ? 16 : activeThroughRound + 4,
           create: true,
         }),
         { mode: 0o600 },
@@ -225,41 +257,74 @@ async function run(size, trial) {
       startProfile();
     }
     const started = performance.now();
-    await Promise.all(
+    txns.forEach((tx, i) => {
+      tx.offered = started + (offeredRate ? (i * 1000) / offeredRate : 0);
+    });
+    let allQueuedMs, submissionError;
+    const submissions = Promise.all(
       net.ports.slice(0, online).map(async (_, i) => {
-        for (let j = i; j < size; j += online) {
-          const tx = txns[j];
-          tx.sent = performance.now();
-          let ack;
-          for (let attempt = 0; !ack; attempt++) {
+        const assigned = txns.filter((_, j) => j % online === i);
+        for (let j = 0; j < assigned.length; j += submissionBatch) {
+          const group = assigned.slice(j, j + submissionBatch);
+          const availableIn = group.at(-1).offered - performance.now();
+          if (availableIn > 0) await sleep(availableIn);
+          const sent = performance.now();
+          group.forEach((tx) => {
+            tx.sent = sent;
+          });
+          let acks;
+          for (let attempt = 0; !acks; attempt++) {
             try {
-              ack = await timedAsync("client.submitRoundTrip", () =>
-                rpc(i, "demos_submitTransfer", tx.wire),
+              acks = await timedAsync("client.submitRoundTrip", async () =>
+                submissionBatch === 1
+                  ? [await rpc(i, "demos_submitTransfer", group[0].wire)]
+                  : rpc(
+                      i,
+                      "demos_submitTransfers",
+                      group.map((tx) => tx.wire),
+                    ),
               );
             } catch (error) {
               if (error.code !== -32005 || attempt >= 40) throw error;
               await sleep(25);
             }
           }
-          assert.equal(ack.moveId, tx.id);
-          tx.ack = performance.now();
+          assert.equal(acks.length, group.length);
+          for (const [index, tx] of group.entries()) {
+            assert.equal(acks[index].moveId, tx.id);
+            tx.ack = performance.now();
+          }
         }
       }),
+    ).then(
+      () => {
+        allQueuedMs = performance.now() - started;
+      },
+      (error) => {
+        submissionError = error;
+      },
     );
-    const allQueuedMs = performance.now() - started;
+    if (!offeredRate) await submissions;
     let walletVerifyMs = 0;
     // Single wallet endpoint; receive and verify every certificate and inclusion.
     const remaining = new Set(txns);
     const deadline = performance.now() + 55000;
     const anchors = new Set();
     while (remaining.size) {
+      if (submissionError) throw submissionError;
       if (children.some((c) => c.exitCode !== null))
         throw Error("child exited while processing submitted payments");
-      for (const tx of remaining) {
+      const waiting = [...remaining].filter((tx) => tx.ack !== undefined);
+      for (let first = 0; first < waiting.length; first += receiptBatch) {
+        const group = waiting.slice(first, first + receiptBatch);
+        const ids = group.map((tx) => tx.id);
+        const single = receiptBatch === 1;
         let proof;
         try {
           proof = await timedAsync("client.receiptRoundTrip", () =>
-            rpc(0, "demos_getCertifiedTransfer", tx.id),
+            single
+              ? rpc(0, "demos_getCertifiedTransfer", ids[0])
+              : rpc(0, "demos_getCertifiedTransfers", ids),
           );
         } catch (err) {
           if (err.code === -32005) continue;
@@ -267,24 +332,30 @@ async function run(size, trial) {
         }
         if (!proof) continue;
         const verifyStart = performance.now();
-        const verified = verifyCertifiedTransfer(
-          net.epoch.committee,
-          tx.id,
-          proof,
-        );
+        const accepted = single
+          ? [verifyCertifiedTransfer(net.epoch.committee, ids[0], proof)]
+          : verifyCertifiedTransfers(net.epoch.committee, ids, proof);
         walletVerifyMs += performance.now() - verifyStart;
-        assert.equal(verified.inputId, tx.unit.id);
-        assert.equal(verified.outputId, tx.outputId);
-        tx.done = performance.now();
-        tx.proof = proof;
-        anchors.add(verified.checkpoint.anchorId);
-        remaining.delete(tx);
+        for (const [i, verified] of accepted.entries()) {
+          if (verified === null) continue;
+          const tx = group[i];
+          assert.equal(verified.inputId, tx.unit.id);
+          assert.equal(verified.outputId, tx.outputId);
+          tx.done = performance.now();
+          tx.proof = single
+            ? proof
+            : { certificate: proof.certificate, ...proof.receipts[i] };
+          anchors.add(verified.checkpoint.anchorId);
+          remaining.delete(tx);
+        }
       }
       if (!remaining.size) break;
       if (performance.now() > deadline)
         throw Error("incomplete receipt count: " + remaining.size);
       await timedAsync("client.pollWait", () => sleep(20));
     }
+    await submissions;
+    if (submissionError) throw submissionError;
     const elapsed = Math.max(...txns.map((t) => t.done)) - started;
     const unitProofMs = [];
     let freshCheckpointMs;
@@ -391,8 +462,12 @@ async function run(size, trial) {
       suite: "ML-DSA-65",
       wireBytes: (txns[0].wire.length - 2) / 2,
       roundIntervalMs: tick,
+      activeThroughRound,
       peerCount: 4,
       onlinePeers: online,
+      receiptBatch,
+      submissionBatch,
+      offeredRate,
       recipientsPerTransaction: recipients,
       recipientCredits: size * recipients,
       creditsPerSecond: (size * recipients * 1000) / elapsed,
@@ -406,6 +481,10 @@ async function run(size, trial) {
       firstReceiptMs: Math.min(...txns.map((t) => t.done)) - started,
       finalizedPerSecond: (size * 1000) / elapsed,
       receiptMs: txns.map((t) => t.done - t.sent),
+      verifiedAtMs: txns.map((t) => t.done - started),
+      ...(offeredRate && {
+        offeredToVerifiedMs: txns.map((t) => t.done - t.offered),
+      }),
       ackMs: txns.map((t) => t.ack - t.sent),
     };
     console.log(JSON.stringify(result));

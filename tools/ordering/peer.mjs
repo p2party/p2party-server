@@ -10,10 +10,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ledgerConfig } from "../../src/ledger/config.ts";
 import { checkSignature, hasQuorum, memberIndex } from "./committee.mjs";
 import { submittedMove } from "./payout-witness.ts";
+import { isPayoutHex } from "../../clients/evm/src/payout.ts";
 import { certifyVertex, Validator, vertexId } from "./dag.mjs";
 import { buildStakeEpoch } from "./stake-epoch.ts";
 import { verifyStakeHandoff } from "./successor-epoch.ts";
-import { MAX_PENDING_TRANSFERS, TransferPool } from "./transfer-pool.mjs";
+import {
+  largestLegacyWire,
+  MAX_PENDING_TRANSFERS,
+  MAX_SUBMISSION_BATCH,
+  TransferPool,
+} from "./transfer-pool.mjs";
 import { signTip } from "./fresh-tip.mjs";
 import { createCertifiedTransferReader } from "./certified-transfer.ts";
 import { createPoolSync, createTransferRpc } from "./transfer-rpc.mjs";
@@ -62,7 +68,7 @@ if (
   !ports.every((p) => Number.isInteger(p) && p >= 1024 && p <= 65535) ||
   !Number.isInteger(roundLimit) ||
   roundLimit < 4 ||
-  roundLimit > 32 ||
+  roundLimit > 128 ||
   !Number.isInteger(roundIntervalMs) ||
   roundIntervalMs < 70 ||
   roundIntervalMs > 60_000
@@ -218,9 +224,10 @@ async function route(req) {
         input = await timedAsync("rpc.readJson", () =>
           json(
             req,
-            committee.payoutWireBytes
-              ? 2 * committee.payoutWireBytes + 2048
-              : 68 * 1024,
+            2 *
+              MAX_SUBMISSION_BATCH *
+              Math.max(largestLegacyWire, committee.payoutWireBytes ?? 0) +
+              2048,
           ),
         );
       } catch (e) {
@@ -335,9 +342,18 @@ const certifiedTransfer = createCertifiedTransferReader({
 });
 const transferRpc = createTransferRpc({
   committee,
+  submitGroup: (wires) => pool.submitGroup(wires),
   submitTransfer,
   pendingTransfer,
   certifiedTransfer,
+  // Legacy payment IDs commit to the complete signed wire. A receipt requires
+  // that wire in the ordered DAG or the epoch's verified opening history.
+  // Payout IDs commit to the body and may have a different valid witness.
+  mayHaveReceipt: (id, wire) =>
+    ledger.hasOpeningReceipt(id) ||
+    v.hasOrderedWireId(id) ||
+    (committee.payoutWireBytes &&
+      isPayoutHex(wire.toLowerCase(), committee.payoutWireBytes)),
 });
 let rpcRequests = 0;
 

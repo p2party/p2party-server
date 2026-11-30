@@ -54,6 +54,7 @@ type ActiveSnapshot = (
 ) => ReturnType<Ledger["snapshot"]>;
 type StakeEpoch = {
   registryId: string;
+  hasOpeningReceipt: (id: string) => boolean;
   replay: Ledger["replay"];
   snapshot: ActiveSnapshot;
   prepareSuccessor: (step: Succession) => Promise<StakeEpoch>;
@@ -313,7 +314,8 @@ async function makeEpoch(
   );
   if (expectedRegistryId !== undefined && expectedRegistryId !== registryId)
     throw Error("Stake registry differs from local pin");
-  const initial = await ledger.replay(prefix);
+  const openingSnapshot = await ledger.snapshot(prefix);
+  const initial = openingSnapshot.roots;
   if (BigInt(initial.height) !== BigInt(prefix.length))
     throw Error("Native replay rejected a funding transfer");
   const isLockedSpend = (wire: string) => {
@@ -447,6 +449,7 @@ async function makeEpoch(
   return Object.freeze({
     committee,
     registryId,
+    hasOpeningReceipt: openingSnapshot.hasReceipt,
     replay,
     snapshot,
     settle,

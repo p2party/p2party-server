@@ -10,6 +10,10 @@
     "native"
   ],
   "exports": {
+    "./receipt": {
+      "types": "./native/receipt.d.mts",
+      "import": "./native/receipt.mjs"
+    },
     "./crypto": {
       "types": "./native/wallet.d.mts",
       "import": "./native/wallet.mjs"

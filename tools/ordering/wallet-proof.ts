@@ -1,9 +1,6 @@
 import { timed } from "./profile.ts";
 import { createHash } from "node:crypto";
-import {
-  receiptBranch,
-  receiptLeaf,
-} from "../../src/ledger/receiptFrontier.ts";
+import { verifyLogInclusion } from "../../clients/evm/native/receipt.mjs";
 import {
   bytes,
   checkPinnedGenesis,
@@ -89,24 +86,23 @@ export function verifyInclusion(
   id: string,
   path: string[],
 ) {
-  if (index >= size || !Array.isArray(path) || path.length > 63)
+  if (
+    size <= 0n ||
+    index < 0n ||
+    index >= size ||
+    !Array.isArray(path) ||
+    path.length > 63
+  )
     throw new Error("Invalid receipt inclusion proof");
-  let consumed = 0;
-  const sibling = () => {
-    if (consumed === path.length)
-      throw new Error("Missing receipt proof sibling");
-    return bytes(path[consumed++], 64);
-  };
-  function fold(n: bigint, i: bigint): Buffer {
-    if (n === 1n) return receiptLeaf(bytes(id, 64));
-    let k = 1n;
-    while (k << 1n < n) k <<= 1n;
-    const left = i < k;
-    const child = left ? fold(k, i) : fold(n - k, i - k);
-    const other = sibling();
-    return left ? receiptBranch(child, other) : receiptBranch(other, child);
-  }
-  if (!fold(size, index).equals(bytes(root, 64)) || consumed !== path.length)
+  if (
+    !verifyLogInclusion(
+      size,
+      index,
+      bytes(root, 64),
+      bytes(id, 64),
+      path.map((sibling) => bytes(sibling, 64)),
+    )
+  )
     throw new Error("Receipt proof differs from checkpoint");
 }
 

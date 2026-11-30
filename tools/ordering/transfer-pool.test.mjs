@@ -24,6 +24,47 @@ function journal(t, callbacks) {
 }
 const code = (n) => (err) => err.code === n;
 
+test("group admission reserves all spends atomically and survives restart", async (t) => {
+  let head = "first";
+  let changeHead = false;
+  let open = true;
+  const bad = envelope(9);
+  const openPool = journal(t, {
+    head: () => head,
+    accepting: () => open,
+    snapshot: async () => ({
+      stillEligible: () => true,
+      canAccept(wire) {
+        if (changeHead) head = "second";
+        return wire !== bad;
+      },
+    }),
+  });
+  let pool = openPool();
+  t.after(() => pool.close());
+  const a = envelope(1),
+    b = envelope(2);
+  for (const conflict of [envelope(1, 3), envelope(3, 1), bad, a]) {
+    await assert.rejects(pool.submitGroup([a, conflict]), code(-32010));
+    assert.deepEqual(pool.ids(), []);
+  }
+  changeHead = true;
+  await assert.rejects(pool.submitGroup([a, b]), code(-32005));
+  assert.deepEqual(pool.ids(), []);
+  changeHead = false;
+  const results = await pool.submitGroup([a, b]);
+  assert.equal(results.length, 2);
+  pool.close();
+  pool = openPool();
+  assert.deepEqual(await pool.submitGroup([a, b]), results);
+  assert.deepEqual(
+    pool.ids(),
+    results.map((r) => r.moveId),
+  );
+  open = false;
+  await assert.rejects(pool.submitGroup([a, b]), code(-32004));
+});
+
 test("queued transfers survive restart, reserve local spends and rotate fairly through bounded proposals", async (t) => {
   let head = null,
     open = true;
