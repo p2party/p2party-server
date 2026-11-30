@@ -380,7 +380,8 @@ export class Validator {
         throw Error("Journal committee or voter mismatch");
       this.#db.exec(
         "CREATE TABLE IF NOT EXISTS executed_certificates(" +
-          "anchor TEXT PRIMARY KEY, height INTEGER NOT NULL, data TEXT NOT NULL)",
+          "anchor TEXT PRIMARY KEY, height INTEGER NOT NULL, data TEXT NOT NULL);" +
+          "CREATE INDEX IF NOT EXISTS executed_certificates_height ON executed_certificates(height)",
       );
       for (const row of this.#db
         .prepare("SELECT data FROM certs ORDER BY rowid")

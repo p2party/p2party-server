@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
+import { DatabaseSync } from "node:sqlite";
 import { makeCommittee, signSubject } from "./committee.mjs";
 import { CertifiedDag, Validator, certifyVertex, vertexId } from "./dag.mjs";
 import {
@@ -42,6 +43,43 @@ function shuffled(values, seed) {
   }
   return out;
 }
+test("an existing journal indexes checkpoint height and preserves the newest tie", (t) => {
+  const { committee, validators, paths, keys } = prepared(t);
+  for (const [anchorId, height] of [
+    ["first", 8],
+    ["tie", 8],
+    ["older", 2],
+  ])
+    validators[0].rememberExecutionCertificate({
+      checkpoint: { anchorId, height },
+    });
+  validators[0].close();
+  const legacy = new DatabaseSync(paths[0]);
+  try {
+    legacy.exec("DROP INDEX executed_certificates_height");
+  } finally {
+    legacy.close();
+  }
+  validators[0] = new Validator(committee, keys[0], paths[0]);
+  assert.equal(
+    validators[0].latestExecutionCertificate().checkpoint.anchorId,
+    "tie",
+  );
+  const reopened = new DatabaseSync(paths[0], { readOnly: true });
+  try {
+    const plan = reopened
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT data FROM executed_certificates ORDER BY height DESC, rowid DESC LIMIT 1",
+      )
+      .all()
+      .map((row) => row.detail)
+      .join(" ");
+    assert.match(plan, /executed_certificates_height/u);
+    assert.doesNotMatch(plan, /TEMP B-TREE/u);
+  } finally {
+    reopened.close();
+  }
+});
 function ingestOutOfOrder(dag, messages) {
   let waiting = messages,
     attempts = 0;

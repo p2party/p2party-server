@@ -17,6 +17,18 @@ Each row uses its own contemporaneous reference. The first study used six comple
 
 **Sparse commitments.** Each keyed leaf has 512 binary levels. When another claim splits a compressed edge, the bottom 480 SHA-512 steps on the existing leaf often have the same inputs as before. Libdemos keeps the digest at depth 32 in the space a branch would use for its children. A deeper split derives its digest from the leaf. Starting from 593 existing claims, an append of 1,024 took a median **273.4 ms**, down from **455.5 ms**. At 64 claims added to 273, the times were **17.2 ms** and **28.8 ms**. Every intermediate root matched the independently built reference executable, including empty, short and non-power-of-two batches in parity tests. [C implementation](https://github.com/p2party/libdemos/blob/2e2dcfc9ec19197d3994b11f7f73fa4f0af074dc/ledger/state.c) · [Raw append and replay measurements](commitment-trials.jsonl)
 
+## Looking up the latest execution certificate
+
+Each wallet receipt request checks the journal for the latest certified execution height. SQLite previously visited the certificate rows and sorted the candidates on every request. An index on height lets it read the last entry directly. For certificates at the same height, the latest insertion still wins. Existing journals gain the index when the ordering validator opens them. [SQLite, _Query Planning_, §2.2, Sorting by Index](https://www.sqlite.org/queryplanner.html#sorting_by_index)
+
+| Stored checkpoints | Previous lookup | Indexed lookup |
+| -----------------: | --------------: | -------------: |
+|                 64 |        0.196 ms |       0.016 ms |
+|              1,024 |        3.463 ms |       0.016 ms |
+|              4,096 |       14.083 ms |       0.017 ms |
+
+These are medians of five paired trials on one M2 Max. Each trial averaged 100 warm calls to the validator’s certificate reader on the same on-disk SQLite journal. Each synthetic certificate contained 13,500 bytes of padding, and two rows shared each height. The experiment timed lookup and JSON decoding. Voting, signature verification and network delivery were outside the timer. Reproduce it with `node tools/ordering/benchmark-certificate-lookup.mjs`. [Benchmark source](benchmark-certificate-lookup.mjs) · [Raw timing records](certificate-lookup-timings.jsonl)
+
 ## Four validators and a wallet, stage by stage
 
 The local benchmark opens a private IPC channel to each validator when profiling is requested. All validators are ready before the parent starts the measurement. The ordinary-payment window ends at the last independently verified receipt. Each process reports only count, elapsed time, failures and latency distribution for fixed stage names. The rows below average three 256-payment bursts per implementation, in rotating order. Validator milliseconds sum the work or wait across four processes per burst. Stages nest and overlap, particularly admission waiting for a state update. They cannot be added to obtain transaction latency. The timing runs above used profiling switched off. [Raw process and wallet profiles](component-profiles.jsonl) · [Summarizer](summarize-profile.mjs)

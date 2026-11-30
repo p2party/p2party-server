@@ -25,6 +25,8 @@ Signaling workers keep their socket connections locally and record ownership in 
 
 ## Production and public testnet
 
+The ordering validator indexes the latest execution certificate for wallet receipt requests. With 4,096 synthetic checkpoint records, the warm lookup fell from 14.083 ms to 0.017 ms per call. The public Hazel signaling service serves its single-operator ledger on version 0.7.1. [Ordering benchmark and scope](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
+
 You can also run a four-validator P2PARTY network locally from this repository. Submit a signed native payment while the validators are running, follow it through ordering, and verify its receipt using your pinned committee. The local network creates its own genesis and uses disposable units. [Run the validators and verify a payment](tools/ordering/peer-network.md)
 
 On November 27, 2026, two browsers on the public site exchanged a message and verified every byte of a 32 KiB file over a direct connection, then repeated the check with TURN forced. Signaling uses protocol 5. The fleet ran Ubuntu 24.04.5 with kernel 6.8.0-151, Caddy 2.11.9, coturn 4.19.2 and PostgreSQL 19.0. [P2Party app](https://p2party.com) · [Signaling health](https://signaling.p2party.com/health) · [Deployment guide](deploy/README.md)

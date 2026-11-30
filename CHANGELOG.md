@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## Unreleased
 
+- Ordering validators index execution certificates by height when they open a journal. With 4,096 stored checkpoints, reading and decoding the latest certificate took a median 0.017 ms per call, down from 14.083 ms. [Method and raw timing records](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
+
 - The local stake committee retains its latest completed libdemos sparse tree and verifies current wallet proofs directly against the full checkpoint root. Four validators reached 185.23 wallet-verified payments/s in 256-payment bursts, with 1.007 s p95 receipts. Retrieving and verifying one unit in a 1,024-recipient payout took a median 6.36 ms, down from 891.80 ms. Historical checkpoints still use their immutable claims. [Paired studies and native source](tools/ordering/component-timings.md)
 - The opt-in benchmark measures admission, signatures, SQLite commits, availability, DAG ordering, state execution, RPC delivery and wallet verification in separate processes. It also reports setup separately and records per-stage counts and tails. [Profiling commands](tools/ordering/component-timings.md#run-the-measurements)
 
