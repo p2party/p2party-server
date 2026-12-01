@@ -14,6 +14,12 @@ Validator 1 orders payments in the original database. Validator 2 has a dedicate
 
 Compare `demos_getGenesisHash`, `demos_getProtocol` and signed receipts at the same height on the two RPCs. The replica's health reports both `verifiedHeight` and `sourceHeight`. It returns HTTP 503 while disconnected or catching up. Retrying the identical signed bytes is safe even if a wallet lost its reply. A service restart reloads the locally committed height. The operator playbook waits for verified catch-up before switching the public route. The separate databases allow replay and recovery tests on this host. Independent fault tolerance still requires other hosts and administrators.
 
+## Group links
+
+A group certifies its invitation on the member devices. The reusable link stays in the URL fragment. Each browser uses HMAC-SHA-256 and two independent link secrets to derive an opaque checkout key and a blind-store capability for one opening. The time window and opening number only enter the local derivation. The gateway receives a different checkout key for each opening. It still sees connection addresses, timing and retries.
+
+Concurrent guests may first try the same opening. The optional random `claim` on a sponsored `/service/reserve` selects one guest atomically. A conflict moves the other visitor to the next opening. The coordinator waits on `/service/group-pending` for current and previous windows. A guest finishes its own opening with `/service/group-finish`. PostgreSQL stores the claim digest and completion status. Another worker or an elected successor can pick up the queue. An idle link consumes zero store seats. Paid reservations keep their one-pair terms. [Database concurrency check](../../tests/rendezvousBookings.throwaway.test.ts)
+
 ## What a reservation buys
 
 | Choice    |          Maximum approved by default | Service                              |

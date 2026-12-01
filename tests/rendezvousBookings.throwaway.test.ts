@@ -288,3 +288,66 @@ test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
   },
   30000,
 );
+
+local(
+  "two gateways claim each group opening once, reuse it only for the same guest, and protect completion",
+  async () => {
+    const db = await freshDatabase([]),
+      first = new Bookings(db.url, 8, 8),
+      second = new Bookings(db.url, 8, 8);
+    try {
+      await db.client.query(ledgerSchema);
+      await db.client.query(
+        "INSERT INTO p2party_ledger.chain VALUES(true,$1,$2,0)",
+        [raw(pilot.chainId), raw(pilot.ledgerGenesis)],
+      );
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await Promise.all([first.initialize(), second.initialize()]);
+      const slot = key(),
+        claims = [key(), key()],
+        signal = new AbortController().signal;
+      expect(await first.findGroupOpening(slot, signal, false)).toMatchObject({
+        waiting: true,
+      });
+      const competing = await Promise.allSettled([
+        first.reserve(slot, 0, 0, claims[0]),
+        second.reserve(slot, 0, 0, claims[1]),
+      ]);
+      expect(
+        competing.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      const winner = competing.findIndex(
+        (result) => result.status === "fulfilled",
+      );
+      expect(competing[1 - winner]).toMatchObject({
+        status: "rejected",
+        reason: { status: 409 },
+      });
+      expect(await second.reserve(slot, 0, 0, claims[winner])).toMatchObject({
+        price: 0,
+        participants: { guest: expect.any(String) },
+      });
+      await expect(second.reserve(slot, 0, 0)).rejects.toMatchObject({
+        status: 409,
+      });
+      await second.finishGroupOpening(slot, claims[1 - winner]);
+      expect(await first.findGroupOpening(slot, signal, false)).toEqual({
+        available: true,
+      });
+      await first.finishGroupOpening(slot, claims[winner]);
+      expect(await second.findGroupOpening(slot, signal, false)).toEqual({
+        available: false,
+      });
+      await expect(
+        first.reserve(slot, 0, 0, claims[winner]),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(await first.reserve(key(), 0, 0, key())).toMatchObject({
+        price: 0,
+      });
+    } finally {
+      await first.close();
+      await second.close();
+      await db.drop();
+    }
+  },
+);

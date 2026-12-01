@@ -57,6 +57,8 @@ type Offer = {
   admitted: boolean;
   used: boolean;
   counted_today: boolean;
+  group_claim?: Buffer | null;
+  group_done?: boolean;
 };
 type StoreAccess = {
   endsAt: number;
@@ -223,9 +225,11 @@ export class Bookings {
     key: string,
     price: number,
     maxCharge: number,
+    claim?: string,
   ): Promise<BookingResult> {
     if (
       !validBearer(key) ||
+      (claim !== undefined && (price !== 0 || !validBearer(claim))) ||
       ![0, pilot.price].includes(price) ||
       !Number.isSafeInteger(maxCharge) ||
       maxCharge < price
@@ -244,10 +248,17 @@ export class Bookings {
       await db.query("SELECT pg_advisory_xact_lock(179246120,1)");
       const id = digest(key);
       const found = await db.query<Offer>(
-        "SELECT b.price, b.recipient, r.suite,b.used, (b.admitted_at AT TIME ZONE 'UTC')::date=(now() AT TIME ZONE 'UTC')::date AS counted_today, b.admitted_at IS NOT NULL AS admitted FROM p2party_rendezvous.bookings b LEFT JOIN p2party_rendezvous.receivers r ON r.commitment=b.recipient WHERE b.id=$1",
+        "SELECT b.price, b.recipient, r.suite,b.used,b.group_claim,b.group_done, (b.admitted_at AT TIME ZONE 'UTC')::date=(now() AT TIME ZONE 'UTC')::date AS counted_today, b.admitted_at IS NOT NULL AS admitted FROM p2party_rendezvous.bookings b LEFT JOIN p2party_rendezvous.receivers r ON r.commitment=b.recipient WHERE b.id=$1",
         [id],
       );
       let offer = found.rows[0];
+      if (
+        offer &&
+        (claim
+          ? !offer.group_claim?.equals(digest(claim)) || offer.group_done
+          : !!offer.group_claim)
+      )
+        throw new ServiceError(409, "This introduction is already claimed.");
       if (offer && offer.price !== price)
         throw new ServiceError(
           409,
@@ -276,8 +287,8 @@ export class Bookings {
           ({ commitment: recipient, suite } = free.rows[0]);
         }
         await db.query(
-          "INSERT INTO p2party_rendezvous.bookings(id,price,recipient) VALUES($1,$2,$3)",
-          [id, price, recipient],
+          "INSERT INTO p2party_rendezvous.bookings(id,price,recipient,group_claim) VALUES($1,$2,$3,$4)",
+          [id, price, recipient, claim ? digest(claim) : null],
         );
         offer = {
           price,
@@ -352,6 +363,31 @@ export class Bookings {
     };
     if (!signal) return lookup();
     return this.waitForPair(id, lookup, signal, wait);
+  }
+  async findGroupOpening(key: string, signal: AbortSignal, wait: boolean) {
+    if (!validBearer(key)) throw new ServiceError(401, "Invalid opening.");
+    const id = digest(key);
+    return this.waitForPair(
+      id,
+      async () => {
+        const row = await this.pool.query(
+          "SELECT b.group_claim IS NOT NULL AND NOT b.group_done AND EXISTS(SELECT 1 FROM p2party_rendezvous.seats s WHERE s.booking=b.id AND COALESCE(s.ends_at,s.start_by)>now()) AS available FROM p2party_rendezvous.bookings b WHERE b.id=$1",
+          [id],
+        );
+        if (!row.rowCount) return { waiting: true as const };
+        return { available: row.rows[0].available === true };
+      },
+      signal,
+      wait,
+    );
+  }
+  async finishGroupOpening(key: string, claim: unknown) {
+    if (!validBearer(key) || typeof claim !== "string" || !validBearer(claim))
+      throw new ServiceError(400, "Invalid opening.");
+    await this.pool.query(
+      "UPDATE p2party_rendezvous.bookings SET group_done=true WHERE id=$1 AND group_claim=$2 AND NOT group_done",
+      [digest(key), digest(claim)],
+    );
   }
   async close() {
     await this.notices.close();

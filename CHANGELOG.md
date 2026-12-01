@@ -1,5 +1,9 @@
 # Changelog
 
+## December 1 · Reusable hosted group invitations
+
+Concurrent guests can reserve separate sponsored introductions for one shared group link. The gateways coordinate through PostgreSQL. Only the guest who claimed an opening can mark it finished. A replacement host can find waiting guests after a handoff. [Gateway behavior](deploy/rendezvous/README.md#group-links)
+
 ## [0.8.2] — 2026-12-01
 
 A host can wait for a guest to reserve a sponsored introduction. The read-only lookup works across gateway workers and consumes no seats or store bandwidth while the link is idle. The signaling and rendezvous services provide handshake coordination. Coturn serves STUN binding only. [Deployment and privacy](deploy/rendezvous/README.md)

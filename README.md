@@ -1463,7 +1463,7 @@ the peers' DataChannels, end-to-end encrypted by
 The named-room service sees room membership. Private groups can use a separate
 blind rendezvous service to exchange encrypted introductions. Both hosted
 stores currently have one operator, who can observe connection addresses and
-timing. Peers carry the conversation after they connect. An independent
+timing. A hosted private group can share one revocable link across admissions and host changes. Each guest gets a separate sponsored checkout. Peers carry the conversation after they connect. An independent
 security audit remains outstanding. [Blind rendezvous](deploy/rendezvous/README.md)
 
 ## Security

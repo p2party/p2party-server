@@ -115,7 +115,20 @@ export function gateway(
       if (
         request.method === "POST" &&
         store === 0 &&
-        url.pathname === "/service/reserve"
+        url.pathname === "/service/group-pending"
+      )
+        return json(
+          await bookings.findGroupOpening(
+            getBearer(request),
+            request.signal,
+            request.headers.get("prefer") === "wait=" + meetWaitSeconds,
+          ),
+        );
+      if (
+        request.method === "POST" &&
+        store === 0 &&
+        (url.pathname === "/service/reserve" ||
+          url.pathname === "/service/group-finish")
       ) {
         const raw = getBearer(request);
         if (!validBearer(raw))
@@ -128,13 +141,30 @@ export function gateway(
         } catch {
           throw new ServiceError(400, "Invalid checkout.");
         }
+        const fields =
+          input && typeof input === "object"
+            ? Object.keys(input).sort().join()
+            : "";
+        if (url.pathname === "/service/group-finish") {
+          if (fields !== "claim")
+            throw new ServiceError(400, "Invalid opening.");
+          await bookings.finishGroupOpening(raw, input.claim);
+          return json({ finished: true });
+        }
         if (
-          !input ||
-          typeof input !== "object" ||
-          Object.keys(input).sort().join() !== "maxCharge,price"
+          fields !== "maxCharge,price" &&
+          (fields !== "claim,maxCharge,price" ||
+            typeof input.claim !== "string")
         )
           throw new ServiceError(400, "Invalid checkout terms.");
-        return json(await bookings.reserve(raw, input.price, input.maxCharge));
+        return json(
+          await bookings.reserve(
+            raw,
+            input.price,
+            input.maxCharge,
+            input.claim,
+          ),
+        );
       }
       if (
         request.method === "POST" &&

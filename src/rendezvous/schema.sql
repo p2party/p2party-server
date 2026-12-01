@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.bookings (
   used boolean NOT NULL DEFAULT false,
   CHECK ((price=0)=(recipient IS NULL))
 );
+ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_claim bytea CHECK(octet_length(group_claim)=32);
+ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_done boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS bookings_quoted ON p2party_rendezvous.bookings(booked_at) WHERE price>0;
 CREATE TABLE IF NOT EXISTS p2party_rendezvous.seats (
   id bytea PRIMARY KEY,
