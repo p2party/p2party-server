@@ -25,9 +25,16 @@ These separate runs use isolated profiles on one machine. In the complete meshes
 | Saved client, full mesh                      |                  8 |             28 |                                    56 | 42 / 56 / 42                                                         |                          0 |                         0 |
 | Homepage, guests connect only to coordinator |                  4 |              3 |                                    12 | No surviving physical path                                           |                          0 |                         0 |
 
-We separately counted outgoing data-channel records during one guest broadcast, excluding the coordinator's link back to the sender. In the four-person mesh, all three recipients acknowledged and the coordinator sent **zero** records toward the other two guests. In the stock four-person test with STUN on the founder only, the same three recipients acknowledged and the coordinator sent **four** records toward the other guests. The counter reads the actual browser data-channel sends and samples no payloads.
+All nine profiles used across the eight-person saved-client run made zero HTTP requests. None of the four local database tests above used a configured STUN or TURN server. In a separate stock Chromium run from the saved file, only the founder enabled p2party's STUN lookup. Four people exchanged all 12 intended deliveries over three physical links.
 
-All nine profiles used across the eight-person saved-client run made zero HTTP requests. None of these four runs used a configured STUN or TURN server. In a separate stock Chromium run from the saved file, only the founder enabled p2party's STUN lookup. All four members allowed extra connections. The measured topology still had only three physical links, all to the founder, and every sender reached and received an acknowledgment from each of the other three participants. This is one internet connection, with no measured cross-NAT success rate.
+We repeated the two four-person topologies on the published website with stock Chromium on one internet connection. To identify forwarding, the test counts actual outgoing data-channel records during one additional guest broadcast. It excludes the coordinator’s own acknowledgment to the sending guest and samples no payloads.
+
+| External STUN enabled on | Physical links | Deliveries across four broadcasts | Acknowledgments for the additional guest broadcast | Coordinator records sent to the two other guests |
+| ------------------------ | -------------: | --------------------------------: | -------------------------------------------------: | -----------------------------------------------: |
+| All four people          |              6 |                                12 |                                                  3 |                                                0 |
+| Founder only             |              3 |                                12 |                                                  3 |                                                4 |
+
+In the full mesh, the founder's abrupt departure took 16.36 seconds to certify, after which the group admitted a new guest. Both public cases observed zero signaling HTTP requests and WebSockets from all guest profiles. The site served its static files in both cases. Success rates across independent residential and cellular networks have yet to be measured.
 
 ## Three-person host-forwarded results
 
