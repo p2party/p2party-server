@@ -31,7 +31,7 @@ The following runs used the real Join and Leave controls with a local signaling 
 | Saved client, prepared pair lost its founder      |       2 |              1 |                                            2 | The remaining person admitted someone new. Each received the other’s message.                          |
 | Website, all guests restricted sharing to inviter |       4 |              3 |                                           12 | Closing the founder isolated the remaining guests. They issued no new invitations.                     |
 
-In a separate churn run, 17 people joined and left one at a time. A newcomer could still join, validate the preceding history and deliver messages. A separate run used stock Chromium, Firefox and a second Chromium profile with the website's default conditional STUN lookup. All six recipient deliveries completed. The two guests connected directly, the founder selected Leave, Firefox took over, and both surviving profiles acknowledged new messages. These browser profiles shared a machine. Each of the recovery paths depends on which physical connections and voters survive. [UI and transport checks](https://github.com/p2party/p2party.com/blob/master/e2e/rolling-private-group.mjs)
+In a separate churn run, 17 people joined and left one at a time. A newcomer could still join, validate the preceding history and deliver messages. Stock Chromium/Firefox/WebKit and three WebKit profiles each completed all six recipient deliveries, a planned coordinator handoff and two deliveries between the survivors using the website’s default privacy settings. The answerer gathers local candidates before applying the peer’s offer once to the final connection. Replacing that connection after ICE nominated a path had stalled DTLS in WebKit. Each set of browser profiles shared one Mac. Each of the recovery paths depends on which physical connections and voters survive. [UI and transport checks](https://github.com/p2party/p2party.com/blob/master/e2e/rolling-private-group.mjs)
 
 ## Earlier version 2 measurements
 
@@ -94,5 +94,6 @@ For the current private-group flow, use the same local fixture above or the webs
 ```sh
 P2PARTY_PRIVATE_GROUP_FILE=/path/to/private-group.html P2PARTY_GROUP_SIZE=12 node e2e/rolling-private-group.mjs
 P2PARTY_PUBLIC_PRIVATE_GROUP_SMOKE=1 node e2e/rolling-private-group.mjs
+P2PARTY_PUBLIC_PRIVATE_GROUP_SMOKE=1 P2PARTY_GROUP_SIZE=3 P2PARTY_GROUP_DEPARTURE=planned P2PARTY_GROUP_ENGINES=chromium,firefox,webkit node e2e/rolling-private-group.mjs
 P2PARTY_PRIVATE_GROUP_FILE=/path/to/private-group.html P2PARTY_GROUP_SIZE=5 P2PARTY_GROUP_DEPARTURE=two-losses node e2e/rolling-private-group.mjs
 ```
