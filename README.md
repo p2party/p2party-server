@@ -29,7 +29,7 @@ Hazel can retire a spending signature in two steps. Stop new outputs to that sui
 
 Blind discovery now runs through two gateway workers sharing PostgreSQL. The public store pair reserves eight introduction seats, and connected chats continue directly after that minute. A volunteer can also introduce two people privately through Account or room settings. A separate local graph study explores multi-hop delivery and future capped fees. [Hosted capacity and worker deployment](deploy/rendezvous/README.md) · [Volunteer signaling design and measurements](docs/peer-signaling-overlay.md)
 
-Three-person private groups can also introduce themselves entirely through participants. Starting from a named room leaves just the host's existing v5 membership. A standalone host and both guests create zero registrations. The browser test counts actual WebSocket upgrades and database writes, and checks guest-to-guest delivery after the host leaves. [What the signaling server sees](tools/peer-signaling/private-group.md)
+Private groups can also maintain their roster on participants’ devices. A standalone group uses zero signaling registrations, including during coordinator replacement. A group started inside a named room keeps just the founder’s existing named membership. Guests choose STUN individually. The same browser and database fixture checks the peer-coordinated room and the three-person host-forwarded option. [What the signaling server sees](tools/peer-signaling/private-group.md)
 
 ## How a returning peer finds its room
 

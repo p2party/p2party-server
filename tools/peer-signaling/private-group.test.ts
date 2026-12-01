@@ -118,13 +118,38 @@ assert(
     ["localhost", "127.0.0.1"].includes(preview.hostname),
 );
 const run = throwawayServerUrl ? test : test.skip;
-for (const { entry, directGuests } of [
+const scenarios: {
+  entry: "named" | "standalone" | "offline";
+  rolling?: boolean;
+  topologyChoice?: "mesh" | "star";
+  participantCount?: number;
+  directGuests?: boolean;
+}[] = [
   { entry: "named", directGuests: true },
   { entry: "standalone", directGuests: false },
   { entry: "offline", directGuests: true },
-] as const) {
+  { entry: "named", rolling: true, participantCount: 4 },
+  { entry: "standalone", rolling: true, participantCount: 3 },
+  { entry: "offline", rolling: true, participantCount: 8 },
+  {
+    entry: "standalone",
+    rolling: true,
+    participantCount: 4,
+    topologyChoice: "star",
+  },
+];
+for (const {
+  entry,
+  directGuests,
+  rolling,
+  participantCount,
+  topologyChoice = "mesh",
+} of scenarios) {
   run(
-    "private group using the " + entry + " room entry point",
+    (rolling ? "rolling " + topologyChoice : "three-person") +
+      " private group using the " +
+      entry +
+      " room entry point",
     async () => {
       const db = await freshDatabase();
       let ingress: Awaited<ReturnType<typeof observeIngress>> | undefined;
@@ -218,14 +243,26 @@ for (const { entry, directGuests } of [
           process.env.P2PARTY_SITE_CHECKOUT ??
           resolve(repositoryRoot, "../p2party.com");
         const browser = await import(
-          pathToFileURL(resolve(site, "e2e/private-group.mjs")).href
+          pathToFileURL(
+            resolve(
+              site,
+              rolling
+                ? "e2e/rolling-private-group.mjs"
+                : "e2e/private-group.mjs",
+            ),
+          ).href
         );
-        const result = await browser.exercisePrivateGroup({
+        const exercise = rolling
+          ? browser.exerciseRollingGroup
+          : browser.exercisePrivateGroup;
+        const result = await exercise({
           origin: preview.origin,
           signaling: "ws://" + ingress.authority + "/ws",
           checkpoint,
           entry,
           directGuests,
+          participantCount,
+          topologyChoice,
           fileUrl: pathToFileURL(
             resolve(site, "dist/downloads/private-group.html"),
           ).href,
@@ -259,6 +296,6 @@ for (const { entry, directGuests } of [
         await db.drop();
       }
     },
-    180000,
+    rolling ? 360000 : 180000,
   );
 }

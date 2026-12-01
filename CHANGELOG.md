@@ -9,6 +9,8 @@ speak signaling protocol 5.
 
 ## December 1 · Private groups and signaling visibility
 
+The browser fixture now verifies signed-roster groups through coordinator loss, admission by the replacement and ordinary guest departure. It checks every direct link and recipient in the group and measures registrations on the same unmodified v5 worker. [Reproduction and results](tools/peer-signaling/private-group.md)
+
 A new integration fixture observes a real v5 worker and PostgreSQL while three browsers exchange group messages. It covers a host in a named room, a standalone host, and clients opened from disk. [Measurements and reproduction](tools/peer-signaling/private-group.md)
 
 ## December 1 · Volunteer signaling research
