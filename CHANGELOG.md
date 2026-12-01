@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.1
 speak signaling protocol 5.
 
+## December 1 · Private groups and signaling visibility
+
+A new integration fixture observes a real v5 worker and PostgreSQL while three browsers exchange group messages. It covers a host in a named room, a standalone host, and clients opened from disk. [Measurements and reproduction](tools/peer-signaling/private-group.md)
+
 ## December 1 · Volunteer signaling research
 
 Three local browsers used an existing volunteer to carry a fresh authenticated handshake and encrypted WebRTC descriptions. The new direct channel carried messages after the volunteer disconnected. A graph study compares cached spare routes, local tree routing and broadcast. It includes newcomer bootstrap, churn, fallback and candidate payment evidence. The SDK also verified three members' private contact lists through two local stores. [Volunteer forwarding and prior work](docs/peer-signaling-overlay.md) · [Three-member browser study](https://github.com/p2party/p2party-js/blob/c2637ed/docs/e2e/blind-two-store/README.md#three-members-discovering-one-another)
