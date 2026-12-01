@@ -46,8 +46,7 @@ local(
         [raw(pilot.chainId), raw(pilot.ledgerGenesis)],
       );
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
-      await first.initialize();
-      await second.initialize();
+      await Promise.all([first.initialize(), second.initialize()]);
       const checkout = key();
       await expect(first.reserve(checkout, 1, 0)).rejects.toMatchObject({
         status: 400,

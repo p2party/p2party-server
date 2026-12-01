@@ -11,6 +11,9 @@ ledger_testnet1_upgrade: "{{ ledger_chain_id | default('') == '0x09a0ffa8e6af6ae
 # LISTEN/NOTIFY multi-worker path remains available as an explicit opt-in.
 signaling_ports: [3001]
 
+# Both blind discovery gateways share PostgreSQL admission and metering.
+rendezvous_gateway_ports: [5921, 5922]
+
 app:
   user: p2party
   group: p2party

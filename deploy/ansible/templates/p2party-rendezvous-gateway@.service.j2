@@ -1,10 +1,11 @@
 [Unit]
-Description=P2Party Hazel rendezvous admissions and fixed-price introductions
+Description=P2Party Hazel rendezvous gateway on port %i
 After=network-online.target p2party-rendezvous-store@1.service p2party-rendezvous-store@2.service
 
 [Service]
 DynamicUser=yes
 EnvironmentFile=/etc/p2party-rendezvous/gateway.env
+Environment=RENDEZVOUS_PORT=%i
 ExecStart={{ bun.install_dir }}/bin/bun /opt/p2party-rendezvous/current/gateway.mjs
 Restart=on-failure
 RestartSec=3

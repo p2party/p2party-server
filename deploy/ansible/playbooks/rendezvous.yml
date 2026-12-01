@@ -32,6 +32,11 @@
           - ledger_chain_id == rendezvous_public.chainId
           - replica_database != database.name and replica_database != database.user
           - groups['databases_production'] | length == 1
+          - rendezvous_gateway_ports | length > 0
+          - rendezvous_gateway_ports | unique | length == rendezvous_gateway_ports | length
+          - rendezvous_gateway_ports | select('integer') | list | length == rendezvous_gateway_ports | length
+          - rendezvous_gateway_ports | min >= 1024 and rendezvous_gateway_ports | max <= 65535
+          - rendezvous_gateway_ports | intersect(([5911,5912,5920,replica_port] + signaling_ports)) | length == 0
     - name: Require the public inventory to contain only Hazel payment requests
       ansible.builtin.assert:
         that:
@@ -148,7 +153,7 @@
       loop:
         [
           "p2party-rendezvous-store@.service",
-          p2party-rendezvous-gateway.service,
+          "p2party-rendezvous-gateway@.service",
           p2party-hazel-replica.service,
         ]
       register: service_units
@@ -178,12 +183,11 @@
         enabled: true
         daemon_reload: true
       loop: [1, 2]
-    - name: Bring up the booking and metering gateway
-      ansible.builtin.systemd_service:
-        name: p2party-rendezvous-gateway
-        state: "{{ 'restarted' if gateway_build_changed or service_units.results[1].changed or gateway_config.changed or receive_config.changed else 'started' }}"
-        enabled: true
-        daemon_reload: true
+    - name: Start and verify one gateway worker at a time
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/rendezvous-gateway-worker.yml"
+      loop: "{{ rendezvous_gateway_ports }}"
+      loop_control:
+        loop_var: gateway_port
     - name: Start local native verification on the second database
       ansible.builtin.systemd_service:
         name: p2party-hazel-replica
@@ -206,15 +210,6 @@
       retries: 12
       delay: 2
       loop: [1, 2]
-    - name: Require the configured admission gateway
-      ansible.builtin.uri:
-        url: http://127.0.0.1:5920/service/terms
-        headers:
-          Host: "{{ rendezvous_public.stores[0] | regex_replace('^https://','') }}"
-      register: ready_gateway
-      until: ready_gateway.status == 200
-      retries: 10
-      delay: 2
     - name: Install the two Caddy virtual hosts
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../templates/rendezvous.caddy.j2"
@@ -232,3 +227,17 @@
       ansible.builtin.systemd_service:
         name: caddy
         state: reloaded
+    - name: Inspect gateway units after Caddy is serving the new workers
+      ansible.builtin.service_facts:
+    - name: Stop gateway instances removed from the configured pool
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: >-
+        {{ ansible_facts.services.keys()
+           | select('match', '^p2party-rendezvous-gateway(@[0-9]+)?[.]service$')
+           | list }}
+      when: >-
+        item == 'p2party-rendezvous-gateway.service' or
+        item.split('@')[1].split('.')[0] | int not in rendezvous_gateway_ports

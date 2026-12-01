@@ -7,7 +7,11 @@
         }
     }
     handle {
-        reverse_proxy 127.0.0.1:5920
+        reverse_proxy {% for port in rendezvous_gateway_ports %}127.0.0.1:{{ port }} {% endfor %}{
+            lb_policy round_robin
+            lb_try_duration 2s
+            fail_duration 5s
+        }
     }
     header {
         Referrer-Policy no-referrer

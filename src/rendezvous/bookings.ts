@@ -110,18 +110,24 @@ export class Bookings {
         this.network.ledgerGenesis
     )
       throw Error("The rendezvous service requires the pinned Hazel ledger");
-    await this.pool.query(schema);
     for (const r of receivers) {
       if (
         !/^0x[0-9a-f]{128}$/.test(r.commitment) ||
         ![1, 2, 3, 4].includes(r.suite)
       )
         throw Error("Invalid operator payment request");
-      await this.pool.query(
-        "INSERT INTO p2party_rendezvous.receivers(commitment,suite) VALUES($1,$2) ON CONFLICT DO NOTHING",
-        [Buffer.from(r.commitment.slice(2), "hex"), r.suite],
-      );
     }
+    await this.transaction(async (db) => {
+      // Gateways can boot together against a fresh schema. PostgreSQL's
+      // IF NOT EXISTS alone doesn't serialize concurrent catalog updates.
+      await db.query("SELECT pg_advisory_xact_lock(179246120,0)");
+      await db.query(schema);
+      for (const r of receivers)
+        await db.query(
+          "INSERT INTO p2party_rendezvous.receivers(commitment,suite) VALUES($1,$2) ON CONFLICT DO NOTHING",
+          [Buffer.from(r.commitment.slice(2), "hex"), r.suite],
+        );
+    });
   }
   private async transaction<T>(op: (db: PoolClient) => Promise<T>) {
     const db = await this.pool.connect();
