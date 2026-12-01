@@ -27,6 +27,8 @@ end-to-end encryption and per-message DataChannels live in
 
 Hazel can retire a spending signature in two steps. Stop new outputs to that suite, then allow time for holders to move units before spending closes. `demos_getSuitePolicy` publishes both heights. [Runtime policy and operator configuration](src/ledger/README.md#signature-suite-retirement)
 
+Blind discovery now runs through two gateway workers sharing PostgreSQL. The public store pair reserves eight introduction seats, and connected chats continue directly after that minute. A volunteer can also introduce two people privately through Account or room settings. A separate local graph study explores multi-hop delivery and future capped fees. [Hosted capacity and worker deployment](deploy/rendezvous/README.md) · [Volunteer signaling design and measurements](docs/peer-signaling-overlay.md)
+
 ## How a returning peer finds its room
 
 Signaling workers keep their socket connections locally and record ownership in PostgreSQL. After a worker dies, another worker can retire its lease and route subsequent messages to the new owner. The retention clock lets an offline identity return for 90 days by default. New logins at capacity use that same window. JSON-RPC clients read ledger history over HTTP. Browsers exchange offers and ICE candidates in both directions over WebSocket. The public Testnet 1 service uses its native v2 verifier for whole-unit payments from height 4. [Fette and Melnikov, _The WebSocket Protocol_, RFC 6455 (2011), §1.1](https://www.rfc-editor.org/rfc/rfc6455#section-1.1) · [PostgreSQL, _Explicit Locking_, §13.3.5](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS) · [Project field note](https://p2party.com/blog/recovering-transfers-and-verifying-ledger-moves/)

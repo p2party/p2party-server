@@ -1,0 +1,99 @@
+{
+  "bun": "1.4.5",
+  "sdkCommit": "c2637ed20b230a78a6e3fece0a4c3b852c338521",
+  "chromium": "159.0.8154.6",
+  "sameHostLinksVerified": 3,
+  "bootstrapMs": 147,
+  "handshakeMs": 16,
+  "offerThroughDirectOpenMs": 164,
+  "sdpPlaintextBytes": {
+    "offer": 694,
+    "answer": 692
+  },
+  "volunteer": {
+    "handshake": {
+      "aToC": {
+        "frames": 2,
+        "bytes": 2564,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 1,
+        "senderCrossSignatureFrames": 1
+      },
+      "cToA": {
+        "frames": 3,
+        "bytes": 2630,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 1,
+        "senderCrossSignatureFrames": 1
+      }
+    },
+    "directNegotiation": {
+      "aToC": {
+        "frames": 2,
+        "bytes": 65556,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 0,
+        "senderCrossSignatureFrames": 0
+      },
+      "cToA": {
+        "frames": 2,
+        "bytes": 65556,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 0,
+        "senderCrossSignatureFrames": 0
+      }
+    },
+    "droppedAnswer": {
+      "aToC": {
+        "frames": 2,
+        "bytes": 65556,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 0,
+        "senderCrossSignatureFrames": 0
+      },
+      "cToA": {
+        "frames": 2,
+        "bytes": 65556,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 2,
+        "senderX25519Frames": 0,
+        "senderCrossSignatureFrames": 0
+      }
+    },
+    "withdrawn": {
+      "aToC": {
+        "frames": 2,
+        "bytes": 65556,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 0,
+        "senderCrossSignatureFrames": 0
+      },
+      "cToA": {
+        "frames": 0,
+        "bytes": 0,
+        "sdpMarkerFrames": 0,
+        "droppedFrames": 0,
+        "senderX25519Frames": 0,
+        "senderCrossSignatureFrames": 0
+      }
+    }
+  },
+  "failureDeadlineMs": 1200,
+  "silent": {
+    "reason": "deadline",
+    "elapsedMs": 1203
+  },
+  "withdrawn": {
+    "reason": "channel-errored",
+    "elapsedMs": 2
+  },
+  "directPayloadBytes": [38, 41],
+  "directExchangeMs": 17,
+  "additionalVolunteerFramesDuringDirectExchange": 0
+}

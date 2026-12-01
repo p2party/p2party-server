@@ -1,0 +1,1189 @@
+{
+  "model": "Peer-assisted delivery of a single opaque signaling envelope",
+  "reproduction": "node tools/peer-signaling/simulate.mjs",
+  "seed": 20261201,
+  "trials": 8,
+  "requestsPerTrial": 128,
+  "maxDegree": 6,
+  "maxUnicastHops": 8,
+  "localFloodRadius": 2,
+  "assumptions": [
+    "Each island is the union of three independently shuffled rings of existing, consenting, bidirectional authenticated links. A global island assumes cross-room links already exist.",
+    "A random fraction of nodes leaves between route selection and traffic. Both endpoints of each request survive. A failed overlay delivery counts as one request sent to an available server. Actual server delivery is unmeasured.",
+    "Cached unicast is given a shortest path from before churn. Current unicast has a perfect map after churn. Both assume the sender already knows a routable destination. Route discovery, maintenance, acknowledgments, byte sizes, latency, failures during routing and reward proofs are outside the model.",
+    "The one-spare policy also caches a second shortest path that excludes the primary path's intermediate nodes. Both paths are capped at eight hops. A failed next hop reports failure to the sender for free, then the sender tries the spare once. The sends along the failed prefix count. Route distribution, failure feedback and timeouts are unmeasured.",
+    "Tree-label unicast builds a breadth-first tree per original component using its lowest-ID root and labels subtrees by preorder. Forwarders use only their parent, child intervals and destination label (root, slot). The labeled setup is free in the model. The same label is linkable at every hop and exposes component and subtree information. A dead next hop, unmatched root or eight exhausted hops produces one server fallback; the model performs no local repair.",
+    "Floods use surviving links and send until the radius or the full reachable component is covered, even after delivery. A send attempt counts one envelope on one directed link, including a failed cached hop. Peer load includes the original sender.",
+    "The separate newcomer sample tries to reach a uniformly random surviving destination via one uniformly chosen previously known contact. A newcomer with no prior link needs an external introduction."
+  ],
+  "results": [
+    {
+      "initialNodes": 64,
+      "initialIslandSize": 64,
+      "departureFraction": 0,
+      "onlineNodes": 64,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 1024,
+        "priorContactOffline": 0
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "peerSendAttempts": 2572,
+          "meanAttemptsPerRequest": 2.51,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 5,
+            "p95": 9,
+            "max": 16
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "peerSendAttempts": 2572,
+          "meanAttemptsPerRequest": 2.51,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 5,
+            "p95": 9,
+            "max": 16
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "currentUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "peerSendAttempts": 2572,
+          "meanAttemptsPerRequest": 2.51,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 5,
+            "p95": 9,
+            "max": 16
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 5,
+            "p95": 6,
+            "max": 8
+          },
+          "peerSendAttempts": 4571,
+          "meanAttemptsPerRequest": 4.46,
+          "sendAttemptsPerRequest": {
+            "p50": 5,
+            "p95": 6,
+            "max": 8
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 3,
+            "p95": 39,
+            "max": 113
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 454,
+          "serverFallbackRequests": 570,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 34875,
+          "meanAttemptsPerRequest": 34.06,
+          "sendAttemptsPerRequest": {
+            "p50": 35,
+            "p95": 36,
+            "max": 36
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 67,
+            "p95": 104,
+            "max": 167
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 3,
+            "max": 4
+          },
+          "peerSendAttempts": 316160,
+          "meanAttemptsPerRequest": 308.75,
+          "sendAttemptsPerRequest": {
+            "p50": 307,
+            "p95": 317,
+            "max": 317
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 641,
+            "p95": 644,
+            "max": 647
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 64,
+      "initialIslandSize": 64,
+      "departureFraction": 0.2,
+      "onlineNodes": 51,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 808,
+        "priorContactOffline": 216
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 726,
+          "serverFallbackRequests": 298,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 4
+          },
+          "peerSendAttempts": 2121,
+          "meanAttemptsPerRequest": 2.07,
+          "sendAttemptsPerRequest": {
+            "p50": 2,
+            "p95": 3,
+            "max": 4
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 5,
+            "p95": 10,
+            "max": 13
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 914,
+          "serverFallbackRequests": 110,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 4
+          },
+          "peerSendAttempts": 2925,
+          "meanAttemptsPerRequest": 2.86,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 5,
+            "max": 7
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 7,
+            "p95": 12,
+            "max": 16
+          },
+          "maxNodeFanoutPerRequest": 2
+        },
+        "currentUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 2731,
+          "meanAttemptsPerRequest": 2.67,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 7,
+            "p95": 12,
+            "max": 16
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 332,
+          "serverFallbackRequests": 692,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 6,
+            "max": 7
+          },
+          "peerSendAttempts": 2743,
+          "meanAttemptsPerRequest": 2.68,
+          "sendAttemptsPerRequest": {
+            "p50": 2,
+            "p95": 5,
+            "max": 7
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 3,
+            "p95": 24,
+            "max": 72
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 402,
+          "serverFallbackRequests": 622,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 22833,
+          "meanAttemptsPerRequest": 22.3,
+          "sendAttemptsPerRequest": {
+            "p50": 23,
+            "p95": 30,
+            "max": 34
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 54,
+            "p95": 103,
+            "max": 131
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 188928,
+          "meanAttemptsPerRequest": 184.5,
+          "sendAttemptsPerRequest": {
+            "p50": 184,
+            "p95": 192,
+            "max": 192
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 514,
+            "p95": 643,
+            "max": 646
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 256,
+      "initialIslandSize": 256,
+      "departureFraction": 0,
+      "onlineNodes": 256,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 1024,
+        "priorContactOffline": 0
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 3468,
+          "meanAttemptsPerRequest": 3.39,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 1,
+            "p95": 4,
+            "max": 8
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 3468,
+          "meanAttemptsPerRequest": 3.39,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 1,
+            "p95": 4,
+            "max": 8
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "currentUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 3468,
+          "meanAttemptsPerRequest": 3.39,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 1,
+            "p95": 4,
+            "max": 8
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 1012,
+          "serverFallbackRequests": 12,
+          "deliveredHops": {
+            "p50": 6,
+            "p95": 8,
+            "max": 8
+          },
+          "peerSendAttempts": 6273,
+          "meanAttemptsPerRequest": 6.13,
+          "sendAttemptsPerRequest": {
+            "p50": 6,
+            "p95": 8,
+            "max": 8
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 1,
+            "p95": 12,
+            "max": 113
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 123,
+          "serverFallbackRequests": 901,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 36442,
+          "meanAttemptsPerRequest": 35.59,
+          "sendAttemptsPerRequest": {
+            "p50": 36,
+            "p95": 36,
+            "max": 36
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 16,
+            "p95": 36,
+            "max": 65
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 1299968,
+          "meanAttemptsPerRequest": 1269.5,
+          "sendAttemptsPerRequest": {
+            "p50": 1269,
+            "p95": 1273,
+            "max": 1273
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 640,
+            "p95": 642,
+            "max": 645
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 256,
+      "initialIslandSize": 256,
+      "departureFraction": 0.2,
+      "onlineNodes": 205,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 813,
+        "priorContactOffline": 211
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 634,
+          "serverFallbackRequests": 390,
+          "deliveredHops": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "peerSendAttempts": 2757,
+          "meanAttemptsPerRequest": 2.69,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 4,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 1,
+            "p95": 4,
+            "max": 7
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 842,
+          "serverFallbackRequests": 182,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 5
+          },
+          "peerSendAttempts": 3945,
+          "meanAttemptsPerRequest": 3.85,
+          "sendAttemptsPerRequest": {
+            "p50": 4,
+            "p95": 6,
+            "max": 9
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 2,
+            "p95": 6,
+            "max": 10
+          },
+          "maxNodeFanoutPerRequest": 2
+        },
+        "currentUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 3728,
+          "meanAttemptsPerRequest": 3.64,
+          "sendAttemptsPerRequest": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 2,
+            "p95": 5,
+            "max": 11
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 355,
+          "serverFallbackRequests": 669,
+          "deliveredHops": {
+            "p50": 6,
+            "p95": 8,
+            "max": 8
+          },
+          "peerSendAttempts": 3847,
+          "meanAttemptsPerRequest": 3.76,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 7,
+            "max": 8
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 1,
+            "p95": 8,
+            "max": 86
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 108,
+          "serverFallbackRequests": 916,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 24707,
+          "meanAttemptsPerRequest": 24.13,
+          "sendAttemptsPerRequest": {
+            "p50": 24,
+            "p95": 32,
+            "max": 36
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 13,
+            "p95": 34,
+            "max": 60
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 795904,
+          "meanAttemptsPerRequest": 777.25,
+          "sendAttemptsPerRequest": {
+            "p50": 772,
+            "p95": 784,
+            "max": 784
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 512,
+            "p95": 641,
+            "max": 644
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 1024,
+      "initialIslandSize": 1024,
+      "departureFraction": 0,
+      "onlineNodes": 1024,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 1024,
+        "priorContactOffline": 0
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 4306,
+          "meanAttemptsPerRequest": 4.21,
+          "sendAttemptsPerRequest": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 2,
+            "max": 5
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 4306,
+          "meanAttemptsPerRequest": 4.21,
+          "sendAttemptsPerRequest": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 2,
+            "max": 5
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "currentUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 4306,
+          "meanAttemptsPerRequest": 4.21,
+          "sendAttemptsPerRequest": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 2,
+            "max": 5
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 629,
+          "serverFallbackRequests": 395,
+          "deliveredHops": {
+            "p50": 7,
+            "p95": 8,
+            "max": 8
+          },
+          "peerSendAttempts": 7536,
+          "meanAttemptsPerRequest": 7.36,
+          "sendAttemptsPerRequest": {
+            "p50": 8,
+            "p95": 8,
+            "max": 8
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 3,
+            "max": 109
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 40,
+          "serverFallbackRequests": 984,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 36700,
+          "meanAttemptsPerRequest": 35.84,
+          "sendAttemptsPerRequest": {
+            "p50": 36,
+            "p95": 36,
+            "max": 36
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 5,
+            "p95": 15,
+            "max": 30
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 5230848,
+          "meanAttemptsPerRequest": 5108.25,
+          "sendAttemptsPerRequest": {
+            "p50": 5107,
+            "p95": 5113,
+            "max": 5113
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 640,
+            "p95": 641,
+            "max": 643
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 1024,
+      "initialIslandSize": 1024,
+      "departureFraction": 0.2,
+      "onlineNodes": 819,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 828,
+        "priorContactOffline": 196
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 517,
+          "serverFallbackRequests": 507,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 3076,
+          "meanAttemptsPerRequest": 3,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 5,
+            "max": 6
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 2,
+            "max": 6
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 732,
+          "serverFallbackRequests": 292,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 6
+          },
+          "peerSendAttempts": 4768,
+          "meanAttemptsPerRequest": 4.66,
+          "sendAttemptsPerRequest": {
+            "p50": 4,
+            "p95": 8,
+            "max": 10
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 3,
+            "max": 7
+          },
+          "maxNodeFanoutPerRequest": 2
+        },
+        "currentUnicast": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 5,
+            "p95": 6,
+            "max": 7
+          },
+          "peerSendAttempts": 4698,
+          "meanAttemptsPerRequest": 4.59,
+          "sendAttemptsPerRequest": {
+            "p50": 5,
+            "p95": 6,
+            "max": 7
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 2,
+            "max": 5
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 144,
+          "serverFallbackRequests": 880,
+          "deliveredHops": {
+            "p50": 7,
+            "p95": 8,
+            "max": 8
+          },
+          "peerSendAttempts": 3800,
+          "meanAttemptsPerRequest": 3.71,
+          "sendAttemptsPerRequest": {
+            "p50": 3,
+            "p95": 8,
+            "max": 8
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 2,
+            "max": 61
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 24,
+          "serverFallbackRequests": 1000,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 24454,
+          "meanAttemptsPerRequest": 23.88,
+          "sendAttemptsPerRequest": {
+            "p50": 24,
+            "p95": 32,
+            "max": 36
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 3,
+            "p95": 12,
+            "max": 27
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 1024,
+          "serverFallbackRequests": 0,
+          "deliveredHops": {
+            "p50": 5,
+            "p95": 6,
+            "max": 7
+          },
+          "peerSendAttempts": 3179008,
+          "meanAttemptsPerRequest": 3104.5,
+          "sendAttemptsPerRequest": {
+            "p50": 3106,
+            "p95": 3132,
+            "max": 3132
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 512,
+            "p95": 640,
+            "max": 642
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 256,
+      "initialIslandSize": 32,
+      "departureFraction": 0,
+      "onlineNodes": 256,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 136,
+        "priorContactOffline": 0
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 122,
+          "serverFallbackRequests": 902,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 255,
+          "meanAttemptsPerRequest": 0.25,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 2,
+            "max": 3
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 2
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 122,
+          "serverFallbackRequests": 902,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 255,
+          "meanAttemptsPerRequest": 0.25,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 2,
+            "max": 3
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 2
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "currentUnicast": {
+          "overlayDelivered": 122,
+          "serverFallbackRequests": 902,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 255,
+          "meanAttemptsPerRequest": 0.25,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 2,
+            "max": 3
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 2
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 122,
+          "serverFallbackRequests": 902,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 6,
+            "max": 6
+          },
+          "peerSendAttempts": 462,
+          "meanAttemptsPerRequest": 0.45,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 4,
+            "max": 6
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 4
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 82,
+          "serverFallbackRequests": 942,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 32551,
+          "meanAttemptsPerRequest": 31.79,
+          "sendAttemptsPerRequest": {
+            "p50": 34,
+            "p95": 36,
+            "max": 36
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 15,
+            "p95": 32,
+            "max": 58
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 122,
+          "serverFallbackRequests": 902,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 152092,
+          "meanAttemptsPerRequest": 148.53,
+          "sendAttemptsPerRequest": {
+            "p50": 149,
+            "p95": 157,
+            "max": 161
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 75,
+            "p95": 101,
+            "max": 113
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    },
+    {
+      "initialNodes": 256,
+      "initialIslandSize": 32,
+      "departureFraction": 0.2,
+      "onlineNodes": 205,
+      "sampleCount": 1024,
+      "newcomer": {
+        "noPriorLinkReachable": 0,
+        "onePriorContactReachable": 100,
+        "priorContactOffline": 201
+      },
+      "methods": {
+        "cachedUnicast": {
+          "overlayDelivered": 101,
+          "serverFallbackRequests": 923,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 232,
+          "meanAttemptsPerRequest": 0.23,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 2,
+            "max": 3
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 3
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "cachedUnicastWithSpare": {
+          "overlayDelivered": 116,
+          "serverFallbackRequests": 908,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 280,
+          "meanAttemptsPerRequest": 0.27,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 2,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 4
+          },
+          "maxNodeFanoutPerRequest": 2
+        },
+        "currentUnicast": {
+          "overlayDelivered": 119,
+          "serverFallbackRequests": 905,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 263,
+          "meanAttemptsPerRequest": 0.26,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 2,
+            "max": 3
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 3
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "treeLabelUnicast": {
+          "overlayDelivered": 80,
+          "serverFallbackRequests": 944,
+          "deliveredHops": {
+            "p50": 4,
+            "p95": 5,
+            "max": 5
+          },
+          "peerSendAttempts": 345,
+          "meanAttemptsPerRequest": 0.34,
+          "sendAttemptsPerRequest": {
+            "p50": 0,
+            "p95": 3,
+            "max": 5
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 0,
+            "p95": 1,
+            "max": 7
+          },
+          "maxNodeFanoutPerRequest": 1
+        },
+        "twoHopFlood": {
+          "overlayDelivered": 75,
+          "serverFallbackRequests": 949,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 2,
+            "max": 2
+          },
+          "peerSendAttempts": 21681,
+          "meanAttemptsPerRequest": 21.17,
+          "sendAttemptsPerRequest": {
+            "p50": 21,
+            "p95": 32,
+            "max": 35
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 12,
+            "p95": 31,
+            "max": 56
+          },
+          "maxNodeFanoutPerRequest": 6
+        },
+        "wholeComponentFlood": {
+          "overlayDelivered": 119,
+          "serverFallbackRequests": 905,
+          "deliveredHops": {
+            "p50": 2,
+            "p95": 3,
+            "max": 3
+          },
+          "peerSendAttempts": 94627,
+          "meanAttemptsPerRequest": 92.41,
+          "sendAttemptsPerRequest": {
+            "p50": 90,
+            "p95": 126,
+            "max": 136
+          },
+          "sendAttemptsPerLiveNodePerTrial": {
+            "p50": 57,
+            "p95": 100,
+            "max": 127
+          },
+          "maxNodeFanoutPerRequest": 6
+        }
+      }
+    }
+  ]
+}
