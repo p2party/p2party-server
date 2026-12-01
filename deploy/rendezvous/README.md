@@ -4,6 +4,8 @@ The two HTTPS origins in [pilot.json](pilot.json) each serve a separately keyed 
 
 Compact stores offer an authenticated browser one GET per store per window for the complete signed checkpoint and five chunks. The gateway forwards the capability on the descriptor and charges the actual response bytes. Older clients still use individual reads. The booking clock starts when both people check in.
 
+At 500 ms, the last small control write is scheduled 35 ms before a window closes. On a longer connection a store can sign a `window-finalized` refusal every time. The browser now delivers that copy of the offer through the earlier replication slot. The signed schedule, store admission, message verification and byte charges all apply to the retry. [Timing study and reproduction](https://github.com/p2party/p2party-js/tree/8f2cc9aba3a7aa29c70d1590fb839b7122aa6125/examples/browser-rendezvous#late-offers-on-wide-area-links)
+
 Waiting browsers use HTTP’s `Prefer: wait=5` on the meet endpoint after the gateway advertises support. One PostgreSQL listener per active gateway observes seat digests. A notification from a committed activation prompts a fresh database read, and a bounded timeout recovers a missed wake-up. [J. Snell, _Prefer Header for HTTP_, RFC 7240 §4.3 (2014)](https://www.rfc-editor.org/rfc/rfc7240#section-4.3) · [PostgreSQL 18, LISTEN](https://www.postgresql.org/docs/18/sql-listen.html)
 
 ## Following and checking Hazel
