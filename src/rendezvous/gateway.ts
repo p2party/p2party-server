@@ -247,7 +247,7 @@ export function gateway(
     } catch (error) {
       if (error instanceof ServiceError)
         return json(
-          { error: error.message },
+          { error: error.message, code: error.code },
           error.status,
           error.retryAfterSeconds,
         );

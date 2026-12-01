@@ -72,6 +72,8 @@ local(
       });
       await expect(first.reserve(key(), 0, 0)).rejects.toMatchObject({
         status: 429,
+        code: "daily_allowance",
+        retryAfterSeconds: expect.any(Number),
       });
       const pending = await first.activate(seats.host, true);
       expect(pending).toMatchObject({ waiting: true });
@@ -136,6 +138,19 @@ local(
         "http://127.0.0.1:59991",
         "http://127.0.0.1:59992",
       ]);
+      const exhausted = await proxy(
+        new Request(pilot.stores[0] + "/service/reserve", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key() },
+          body: JSON.stringify({ price: 0, maxCharge: 0 }),
+        }),
+      );
+      expect(exhausted.status).toBe(429);
+      expect(await exhausted.json()).toMatchObject({ code: "daily_allowance" });
+      const now = new Date();
+      const midnight = new Date(now).setUTCHours(24, 0, 0, 0);
+      const wait = Number(exhausted.headers.get("retry-after")) * 1000;
+      expect(Math.abs(now.getTime() + wait - midnight)).toBeLessThan(2000);
       expect(
         (
           await proxy(

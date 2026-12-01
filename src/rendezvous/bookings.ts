@@ -46,6 +46,7 @@ export class ServiceError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfterSeconds?: number,
+    readonly code?: "daily_allowance",
   ) {
     super(message);
   }
@@ -181,11 +182,17 @@ export class Bookings {
       WHERE p2party_rendezvous.days.admitted<$2 AND ($1=0 OR p2party_rendezvous.days.sponsored<$3) RETURNING day`,
         [price === 0 ? 1 : 0, this.totalPerDay, this.sponsoredPerDay],
       );
-      if (!day.rowCount)
+      if (!day.rowCount) {
+        const reset = await db.query(
+          `SELECT CEIL(EXTRACT(EPOCH FROM ((${date} + 1)::timestamp - (now() AT TIME ZONE 'UTC'))))::int AS seconds`,
+        );
         throw new ServiceError(
           429,
           "Today's introduction allowance has been used. Try again after midnight UTC.",
+          reset.rows[0].seconds,
+          "daily_allowance",
         );
+      }
     }
     const seats = roles.map((role) => derive(key, role));
     const credits = seats.flatMap((seat) =>
