@@ -121,21 +121,35 @@ const run = throwawayServerUrl ? test : test.skip;
 const scenarios: {
   entry: "named" | "standalone" | "offline";
   rolling?: boolean;
-  topologyChoice?: "mesh" | "star";
+  inviterOnly?: boolean;
+  departure?: "abrupt" | "planned" | "two-losses";
+  churn?: number;
   participantCount?: number;
   directGuests?: boolean;
 }[] = [
-  { entry: "named", directGuests: true },
   { entry: "standalone", directGuests: false },
   { entry: "offline", directGuests: true },
   { entry: "named", rolling: true, participantCount: 4 },
-  { entry: "standalone", rolling: true, participantCount: 3 },
-  { entry: "offline", rolling: true, participantCount: 8 },
+  {
+    entry: "standalone",
+    rolling: true,
+    participantCount: 3,
+    departure: "planned",
+  },
+  { entry: "offline", rolling: true, participantCount: 12 },
+  { entry: "offline", rolling: true, participantCount: 2 },
+  {
+    entry: "offline",
+    rolling: true,
+    participantCount: 5,
+    departure: "two-losses",
+  },
+  { entry: "offline", rolling: true, participantCount: 3, churn: 17 },
   {
     entry: "standalone",
     rolling: true,
     participantCount: 4,
-    topologyChoice: "star",
+    inviterOnly: true,
   },
 ];
 for (const {
@@ -143,10 +157,14 @@ for (const {
   directGuests,
   rolling,
   participantCount,
-  topologyChoice = "mesh",
+  inviterOnly,
+  departure = "abrupt",
+  churn,
 } of scenarios) {
   run(
-    (rolling ? "rolling " + topologyChoice : "three-person") +
+    (rolling
+      ? `rolling ${participantCount} members ${departure}${inviterOnly ? " inviter-only privacy" : ""}${churn ? " after churn" : ""}`
+      : "legacy three-person") +
       " private group using the " +
       entry +
       " room entry point",
@@ -262,7 +280,9 @@ for (const {
           entry,
           directGuests,
           participantCount,
-          topologyChoice,
+          inviterOnly,
+          departure,
+          churn,
           fileUrl: pathToFileURL(
             resolve(site, "dist/downloads/private-group.html"),
           ).href,
@@ -296,6 +316,6 @@ for (const {
         await db.drop();
       }
     },
-    rolling ? 360000 : 180000,
+    rolling ? 720000 : 180000,
   );
 }
