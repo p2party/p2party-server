@@ -335,6 +335,13 @@ local(
         available: true,
       });
       await first.finishGroupOpening(slot, claims[winner]);
+      expect(
+        (
+          await db.client.query(
+            "SELECT COUNT(*)::int AS seats FROM p2party_rendezvous.seats",
+          )
+        ).rows[0].seats,
+      ).toBe(0);
       expect(await second.findGroupOpening(slot, signal, false)).toEqual({
         available: false,
       });

@@ -385,7 +385,7 @@ export class Bookings {
     if (!validBearer(key) || typeof claim !== "string" || !validBearer(claim))
       throw new ServiceError(400, "Invalid opening.");
     await this.pool.query(
-      "UPDATE p2party_rendezvous.bookings SET group_done=true WHERE id=$1 AND group_claim=$2 AND NOT group_done",
+      "WITH finished AS (UPDATE p2party_rendezvous.bookings SET group_done=true WHERE id=$1 AND group_claim=$2 AND NOT group_done RETURNING id) DELETE FROM p2party_rendezvous.seats AS seat USING finished WHERE seat.booking=finished.id",
       [digest(key), digest(claim)],
     );
   }
