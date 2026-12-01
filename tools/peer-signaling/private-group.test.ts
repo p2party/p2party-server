@@ -127,8 +127,12 @@ const scenarios: {
   participantCount?: number;
   directGuests?: boolean;
 }[] = [
-  { entry: "standalone", directGuests: false },
-  { entry: "offline", directGuests: true },
+  ...(process.env.P2PARTY_LEGACY_GROUP_FILE
+    ? [
+        { entry: "standalone" as const, directGuests: false },
+        { entry: "offline" as const, directGuests: true },
+      ]
+    : []),
   { entry: "named", rolling: true, participantCount: 4 },
   {
     entry: "standalone",

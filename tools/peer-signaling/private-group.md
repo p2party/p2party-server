@@ -77,17 +77,7 @@ bun --no-env-file test tools/peer-signaling/private-group.test.ts
 
 The summaries contain aggregate request counts, physical peer degree, ICE candidate types, recipient deliveries and database row counts. The fixture keeps room names, addresses, contact cards, invitations, identity keys, message contents and fingerprints out of the results.
 
-For legacy compatibility, the harness can use the archived client to create an original three-person invitation, then have the two guests open their invitations in the current website or saved client. The optional public check explicitly enables p2party’s STUN service. It permits static page downloads and fails on WebSocket attempts, cross-origin HTTP requests and non-static endpoints.
-
-```sh
-P2PARTY_PUBLIC_PRIVATE_GROUP_SMOKE=1 node e2e/private-group.mjs
-```
-
-For an already downloaded client, this website command exercises the direct path and host departure without a local server or database.
-
-```sh
-P2PARTY_PRIVATE_GROUP_FILE=/path/to/private-group.html node e2e/private-group.mjs
-```
+If you already have a saved copy of the previous room client, set `P2PARTY_LEGACY_GROUP_FILE` to its local path to include the two historical compatibility cases.
 
 For the current private-group flow, use the same local fixture above or the website harness directly. Set `P2PARTY_GROUP_SIZE` to the number of isolated browser profiles to create. The browser suite covers groups larger than eight, repeated join/leave cycles and loss of two coordinators together. The public run uses the ordinary Join button and the website's default address-lookup setting. The saved client defaults to local candidates. The strict privacy scenario sets address sharing to inviter only on each guest.
 
