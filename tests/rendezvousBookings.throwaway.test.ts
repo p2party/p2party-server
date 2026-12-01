@@ -83,6 +83,12 @@ local(
       expect(await second.activate(seats.guest, true)).toMatchObject({
         waiting: true,
       });
+      const pendingGuest = second.meet(
+        seats.guest,
+        new AbortController().signal,
+        true,
+      );
+      await Bun.sleep(75);
       const [hostAccess, guestAccess] = await Promise.all([
         first.activate(seats.host, true),
         second.activate(seats.guest, true),
@@ -92,6 +98,12 @@ local(
       if (!("endsAt" in hostAccess) || !("endsAt" in reunited))
         throw Error("Pair failed to activate");
       expect(reunited.endsAt).toBe(hostAccess.endsAt);
+      expect(
+        await Promise.race([
+          pendingGuest,
+          Bun.sleep(1200).then(() => "timed out"),
+        ]),
+      ).toEqual(reunited);
       expect(reunited.tickets).not.toEqual(hostAccess.tickets);
       if ("endsAt" in guestAccess) expect(guestAccess).toEqual(reunited);
       const duplicates = await Promise.all([
@@ -145,8 +157,8 @@ local(
         second.allot(guest.tickets[1], 1, 1, 1),
       ).rejects.toMatchObject({ status: 403 });
     } finally {
-      await first.pool.end();
-      await second.pool.end();
+      await first.close();
+      await second.close();
       await db.drop();
     }
   },
@@ -260,7 +272,7 @@ test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
     } finally {
       payer.lock();
       recipient.lock();
-      await bookings.pool.end();
+      await bookings.close();
       await ledger.close();
       await db.drop();
     }

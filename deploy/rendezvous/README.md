@@ -2,6 +2,10 @@
 
 The two HTTPS origins in [pilot.json](pilot.json) each serve a separately keyed rendezvous store and a Hazel validator at `/rpc`. They share one machine, administrator, failure domain and voting identity. The browser reads the two signed settings together. Chat messages travel directly over WebRTC. The hosted gateway sees each connection address and can associate a booking with its two seats. [Browser flow](https://p2party.com/blind-chat/) · [Protocol and references](https://p2party.com/protocol/#blind-rendezvous)
 
+Compact stores offer an authenticated browser one GET per store per window for the complete signed checkpoint and five chunks. The gateway forwards the capability on the descriptor and charges the actual response bytes. Older clients still use individual reads. The booking clock starts when both people check in.
+
+Waiting browsers use HTTP’s `Prefer: wait=5` on the meet endpoint after the gateway advertises support. One PostgreSQL listener per active gateway observes seat digests. A notification from a committed activation prompts a fresh database read, and a bounded timeout recovers a missed wake-up. [J. Snell, _Prefer Header for HTTP_, RFC 7240 §4.3 (2014)](https://www.rfc-editor.org/rfc/rfc7240#section-4.3) · [PostgreSQL 18, LISTEN](https://www.postgresql.org/docs/18/sql-listen.html)
+
 ## Following and checking Hazel
 
 Validator 1 orders payments in the original database. Validator 2 has a dedicated login and database, `p2party_hazel_validator2`, on the same PostgreSQL host. Its service, `p2party-hazel-replica`, checks each ordered receipt with the pinned native verifier, including the input state, height, signature and resulting output. A wallet can submit to either endpoint. The second acknowledges only after its own database contains the verified payment. Both endpoints use one order and one operator. [Ordering node health](https://validator-1.p2party.com/rpc/health) · [Replica health](https://validator-2.p2party.com/rpc/health)

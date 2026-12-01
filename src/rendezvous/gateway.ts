@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { meetWaitSeconds } from "./seatNotifications";
 import { Bookings, ServiceError, pilot, validBearer } from "./bookings";
 
 const descriptorPath = "/.well-known/p2party-store/prototype-v1";
@@ -6,8 +7,8 @@ const storePrefix = "/p2party/prototype-v1/";
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "authorization, content-type",
-  "access-control-expose-headers": "x-p2party-store",
+  "access-control-allow-headers": "authorization, content-type, prefer",
+  "access-control-expose-headers": "x-p2party-store, x-p2party-window-read",
   "access-control-max-age": "600",
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
@@ -126,7 +127,11 @@ export function gateway(
         const seat = getBearer(request);
         return json(
           url.pathname === "/service/meet"
-            ? await bookings.activate(seat, true)
+            ? await bookings.meet(
+                seat,
+                request.signal,
+                request.headers.get("prefer") === "wait=" + meetWaitSeconds,
+              )
             : await bookings.activate(seat),
         );
       }
@@ -153,7 +158,12 @@ export function gateway(
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)]),
       });
       const responseHeaders = new Headers(cors);
-      for (const field of ["content-type", "x-p2party-store", "retry-after"]) {
+      for (const field of [
+        "content-type",
+        "x-p2party-store",
+        "x-p2party-window-read",
+        "retry-after",
+      ]) {
         const value = upstream.headers.get(field);
         if (value) responseHeaders.set(field, value);
       }

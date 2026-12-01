@@ -2,6 +2,8 @@
 
 Hazel’s validator host can earn a test P2PARTY by supplying a timed two-person blind introduction. Both origins serve wallet RPC. Validator 1 orders transfers. Validator 2 replays them with the native verifier in its own PostgreSQL database and checks a forwarded payment before returning its receipt. Browsers can also reserve a sponsored introduction. The host can wait for a guest before their shared minute starts. Each store has its own key and SQLite chain. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
 
+During a blind introduction the gateway holds a waiting browser’s HTTP request for up to five seconds. A PostgreSQL notification from either gateway wakes it when its peer arrives. Each subsequent compact scan fetches the complete signed window in a single request to each store. [Gateway, accounting and reproduction](deploy/rendezvous/README.md)
+
 Four stake-weighted validators on one M2 Max verified **521.53 independently signed payments/s** with 2,048 payments offered at 1,000/s. The preceding revision reached 468.19/s in the matched runs. Public Hazel has one operator. [Timing records, work remaining and reproducible commands](tools/ordering/payment-capacity.md)
 
 For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit previously fell from **891.80 ms to 6.36 ms**. [Wallet proof study](tools/ordering/component-timings.md#receiving-a-payment-to-1024-recipients)

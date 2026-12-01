@@ -2,13 +2,17 @@ import { createHash, createHmac } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import { postgresConnection } from "../db/ssl";
 import pilot from "../../deploy/rendezvous/pilot.json";
+import {
+  SeatNotifications,
+  meetWaitSeconds,
+  seatReadyChannel,
+} from "./seatNotifications";
 import schema from "./schema.sql" with { type: "text" };
 
 export { pilot };
 export const seatCapacity = 8;
 const seatBytes = 32 * 1024 * 1024;
 const seatRequests = 4096;
-const startWithinSeconds = 180;
 // run-store.sh changes both store identities on the 1st and the 15th UTC.
 export function rotationPause(now: Date) {
   const y = now.getUTCFullYear(),
@@ -18,7 +22,8 @@ export function rotationPause(now: Date) {
   const next = firstHalf ? Date.UTC(y, m, 15) : Date.UTC(y, m + 1, 1);
   return (
     now.getTime() - last < 10000 ||
-    next - now.getTime() <= (startWithinSeconds + pilot.seconds + 5) * 1000
+    next - now.getTime() <=
+      (pilot.startWithinSeconds + pilot.seconds + 5) * 1000
   );
 }
 export const bearerPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -62,6 +67,7 @@ type BookingResult = {
 };
 export class Bookings {
   readonly pool: Pool;
+  private readonly notices: SeatNotifications;
   constructor(
     url: string,
     private readonly sponsoredPerDay = 16,
@@ -79,6 +85,7 @@ export class Bookings {
       lock_timeout: 3000,
       idle_in_transaction_session_timeout: 5000,
     });
+    this.notices = new SeatNotifications(this.pool, seatCapacity);
     this.pool.on("error", () =>
       console.error("Rendezvous database connection interrupted"),
     );
@@ -187,7 +194,7 @@ export class Bookings {
       JOIN admitted ON admitted.id=t.seat`,
       [
         id,
-        startWithinSeconds,
+        pilot.startWithinSeconds,
         seats.map(digest),
         credits.map((t) => t.id),
         credits.map((t) => t.seat),
@@ -317,6 +324,38 @@ export class Bookings {
       };
     });
   }
+  async close() {
+    await this.notices.close();
+    await this.pool.end();
+  }
+
+  async meet(seat: string, signal: AbortSignal, wait: boolean) {
+    const first = await this.activate(seat, true);
+    if (!("waiting" in first)) return first;
+    const waiting = { ...first, waitSeconds: meetWaitSeconds };
+    if (!wait) return waiting;
+    const watch = await this.notices.watch(
+      digest(seat).toString("hex"),
+      signal,
+      Math.max(0, Math.min(meetWaitSeconds * 1000, first.startBy - Date.now())),
+    );
+    // Another request for the same seat already waits. Ask this caller to poll normally.
+    if (!watch) return first;
+    try {
+      // Subscribe before rechecking so an activation during LISTEN setup cannot be lost.
+      const current = await this.activate(seat, true);
+      if (!("waiting" in current)) return current;
+      await watch.event;
+      signal.throwIfAborted();
+      const last = await this.activate(seat, true);
+      return "waiting" in last
+        ? { ...last, waitSeconds: meetWaitSeconds }
+        : last;
+    } finally {
+      watch.close();
+    }
+  }
+
   async activate(seat: string): Promise<StoreAccess>;
   async activate(seat: string, together: true): Promise<StoreAccess | Waiting>;
   async activate(
@@ -343,13 +382,14 @@ export class Bookings {
       if (!booking.rowCount) throw expired();
       const bookingId = booking.rows[0].id;
       const seats = await db.query<{
+        id: Buffer;
         own: boolean;
         live: boolean;
         ready: boolean;
         start_by: Date;
         ends_at: Date | null;
       }>(
-        `SELECT id=$2 AS own, COALESCE(ends_at,start_by)>statement_timestamp() AS live,
+        `SELECT id, id=$2 AS own, COALESCE(ends_at,start_by)>statement_timestamp() AS live,
                 ready_at>statement_timestamp()-interval '10 seconds' AS ready, start_by, ends_at
            FROM p2party_rendezvous.seats WHERE booking=$1 FOR UPDATE`,
         [bookingId, id],
@@ -383,6 +423,11 @@ export class Bookings {
           ],
         );
         ends = active.rows[0].ends_at;
+        if (other)
+          await db.query("SELECT pg_notify($1,$2)", [
+            seatReadyChannel,
+            other.id.toString("hex"),
+          ]);
         await db.query(
           "UPDATE p2party_rendezvous.bookings SET used=true WHERE id=$1 AND NOT used",
           [bookingId],

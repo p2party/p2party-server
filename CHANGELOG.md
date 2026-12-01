@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 `protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.1
 speak signaling protocol 5.
 
+## December 1 · Blind introductions
+
+The hosted gateway advertises complete signed-window reads and wakes a waiting visitor across workers when the second participant checks in. PostgreSQL commits the activation and notification together. The public terms include the reservation deadline. [Operation and verification](deploy/rendezvous/README.md)
+
 ## Hosted introduction timing
 
 The hosted pair starts one shared minute when both browsers check in. Waiting alone uses no store traffic. PostgreSQL gives both gateways the same expiry, including after a reconnect. [Admission and limits](deploy/rendezvous/README.md)

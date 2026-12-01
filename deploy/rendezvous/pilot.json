@@ -9,6 +9,7 @@
   "chainId": "0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760",
   "windowMs": 500,
   "seconds": 60,
+  "startWithinSeconds": 180,
   "price": 1,
   "participants": 2,
   "ledgerGenesis": "0x6bd2366c1034c93827cb1a79118f3cd18d403a35865e4baed5f2d3b3f6adab21",
