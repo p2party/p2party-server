@@ -125,16 +125,6 @@ const position = (play: Play, name: string): number => {
   return index;
 };
 
-/** The Jinja default of a `name={{ var | default(N) }}` coturn line. */
-const coturnDefault = (name: string): number => {
-  const match = new RegExp(
-    `^${name}=\\{\\{ coturn_\\w+ \\| default\\(([0-9]+)\\) \\}\\}$`,
-    "m",
-  ).exec(turnserverConfig);
-  if (!match) throw new Error(`no default for ${name}`);
-  return Number(match[1]);
-};
-
 describe("production deployment contract", () => {
   test("application-only releases verify the installed trust and current schema before workers stop", () => {
     const wrapper = readFileSync(join(repoRoot, "deploy/deploy.sh"), "utf8");
@@ -703,139 +693,24 @@ describe("production deployment contract", () => {
     expect(setupCoturn).not.toContain("ifconfig.me");
   });
 
-  test("TURN has a finite operator-overridable aggregate bandwidth budget", () => {
-    expect(turnserverConfig).toContain(
-      "bps-capacity={{ coturn_bps_capacity | default(30000000) }}",
-    );
-    expect(turnserverConfig).toContain(
-      "max-bps={{ coturn_max_bps | default(625000) }}",
-    );
-    expect(setupCoturn).toContain("Require finite TURN bandwidth budgets");
-    expect(setupCoturn).toContain("zero disables the bandwidth guard");
-  });
-
-  test("every relay passage states the bound coturn enforces, not a per-identity one", () => {
-    // The five passages that describe the TURN quota, as prose: comment
-    // markers and line breaks removed.
-    const prose = (path: string) =>
-      readFileSync(join(repoRoot, path), "utf8")
-        .split("\n")
-        .map((line) => line.replace(/^\s*(?:#|\/\/|\/?\*+\/?)\s?/, ""))
-        .join(" ")
-        .replace(/\s+/g, " ");
-    for (const path of [
-      "deploy/ansible/templates/turnserver.conf.j2",
-      "deploy/ansible/playbooks/setup-coturn.yml",
-      "README.md",
-      "deploy/README.md",
-      "src/utils/socketAuth.ts",
+  test("coturn accepts only STUN on new and existing hosts", () => {
+    for (const config of [
+      turnserverConfig,
+      readFileSync(
+        join(repoRoot, "deploy/terraform/templates/coturn_cloud_init.yaml.tpl"),
+        "utf8",
+      ),
     ]) {
-      const text = prose(path);
-      // The withdrawn claim: one identity limited to half the relay through
-      // at most two valid usernames, enforced with a fixed 4x multiplier.
-      for (const withdrawn of [
-        /at most two valid usernames/i,
-        /at most two are valid/i,
-        /one identity can reserve at most/i,
-        /half the capacity; the playbook refuses/i,
-        /2 × 12 × 625,000/,
-        /per-identity bound:/i,
-        /quota therefore applies per identity(?! per hour)/i,
-        /4 \* \(coturn_user_quota/,
-      ])
-        expect(text, `${path}: ${String(withdrawn)}`).not.toMatch(withdrawn);
-      // What holds, with its source.
-      for (const stated of [
-        /first request/i,
-        /three tags/i,
-        /one more tag/i,
-        /runaway use/i,
-        /several identities/i,
-        /check_stun_auth/,
-        /4\.6\.1/,
-      ])
-        expect(text, `${path}: ${String(stated)}`).toMatch(stated);
+      expect(config).toMatch(/^ *stun-only$/m);
+      expect(config).not.toMatch(
+        /^ *(?:static-auth-secret=|use-auth-secret$|no-stun$)/m,
+      );
     }
-  });
-
-  test("max-allocate-lifetime is set", () => {
-    // coturn's default is 3600 s; an allocation that is not refreshed holds
-    // its bandwidth reservation at most this long after its last request.
-    expect(turnserverConfig).toContain(
-      "max-allocate-lifetime={{ coturn_max_allocate_lifetime | default(600) }}",
+    const firewall = readFileSync(
+      join(repoRoot, "deploy/terraform/p2party_coturn.tf"),
+      "utf8",
     );
-    const lifetime = coturnDefault("max-allocate-lifetime");
-    expect(lifetime).toBeGreaterThan(0);
-    expect(lifetime).toBeLessThanOrEqual(3600);
-    const budgets = task(
-      playWithTask(setupCoturn, "Require finite TURN bandwidth budgets"),
-      "Require finite TURN bandwidth budgets",
-    ).assert as { that: string[] };
-    expect(budgets.that).toContain(
-      "coturn_max_allocate_lifetime | default(600) | int > 0",
-    );
-    expect(budgets.that).toContain(
-      "coturn_max_allocate_lifetime | default(600) | int <= 3600",
-    );
-  });
-
-  test("the relay bound asserted by the playbook is computed from the template values", () => {
-    const budgets = (
-      task(
-        playWithTask(setupCoturn, "Require finite TURN bandwidth budgets"),
-        "Require finite TURN bandwidth budgets",
-      ).assert as { that: string[] }
-    ).that;
-    const bound = budgets.filter((check) => check.includes("*"));
-    expect(bound).toHaveLength(1);
-    // Every Jinja expression in the bound is a template variable with the
-    // template's own default.
-    const used = [
-      ...bound[0]!.matchAll(/(coturn_\w+) \| default\(([0-9]+)\) \| int/g),
-    ].map(([, name, fallback]) => [name!, Number(fallback)] as const);
-    const fromTemplate = new Map(
-      [
-        ...turnserverConfig.matchAll(
-          /^[a-z-]+=\{\{ (coturn_\w+) \| default\(([0-9]+)\) \}\}$/gm,
-        ),
-      ].map(([, name, fallback]) => [name!, Number(fallback)]),
-    );
-    expect(used.map(([name]) => name).sort()).toEqual([
-      "coturn_bps_capacity",
-      "coturn_max_bps",
-      "coturn_user_quota",
-    ]);
-    // No fixed multiplier for an assumed number of usernames per identity:
-    // the only constant outside the defaults is the 2 that means "half".
-    expect(
-      bound[0]!.replace(/default\([0-9]+\)/g, "").match(/[0-9]+/g),
-    ).toEqual(["2"]);
-    for (const [name, fallback] of used)
-      expect(fromTemplate.get(name)).toBe(fallback);
-
-    // Evaluate the expression the way Jinja does, for the defaults and for an
-    // override that breaks it: one username's user-quota * max-bps reservation
-    // must stay within half the aggregate capacity.
-    const evaluate = (values: Record<string, number>) => {
-      const arithmetic = bound[0]!
-        .replace(
-          /\(?(coturn_\w+) \| default\([0-9]+\) \| int\)?/g,
-          (_, name: string) =>
-            `(${String(values[name] ?? fromTemplate.get(name))})`,
-        )
-        .trim();
-      expect(arithmetic).toMatch(/^[0-9\s*()<=]+$/);
-      return Function(`return ${arithmetic};`)() as boolean;
-    };
-    expect(evaluate({})).toBe(true);
-    expect(
-      2 * coturnDefault("user-quota") * coturnDefault("max-bps"),
-    ).toBeLessThanOrEqual(coturnDefault("bps-capacity"));
-    expect(evaluate({ coturn_max_bps: 3_000_000 })).toBe(false);
-    expect(evaluate({ coturn_user_quota: 25 })).toBe(false);
-    expect(
-      evaluate({ coturn_max_bps: 1_250_000, coturn_bps_capacity: 30_000_000 }),
-    ).toBe(true);
+    expect(firewall).not.toContain("coturn_min_port");
   });
 
   test("coturn keeps no log file of usernames and client addresses", () => {
@@ -953,7 +828,7 @@ describe("production deployment contract", () => {
       "Install the validated coturn configuration",
     ]);
     expect(writers[0]!.notify).toBe("Restart Coturn");
-    // The candidate holds the TURN secret: no diff, no logged contents.
+    // The candidate is a managed service config: no diff, no logged contents.
     expect(task(play, "Render the candidate coturn configuration").diff).toBe(
       false,
     );
@@ -968,15 +843,11 @@ describe("production deployment contract", () => {
     ).that.join("\n");
     for (const required of [
       "[{][{]|[{]%",
-      "^static-auth-secret=\\S{32,}$",
+      "^stun-only$",
       "^log-file=/dev/null$",
-      "^user-quota=[1-9][0-9]*$",
-      "^max-bps=[1-9][0-9]*$",
-      "^bps-capacity=[1-9][0-9]*$",
-      "^max-allocate-lifetime=[1-9][0-9]*$",
     ])
       expect(checks).toContain(required);
-    // The candidate holds the TURN secret: it is removed whatever happens.
+    // The candidate is a managed service config: it is removed whatever happens.
     const flow = task(play, "Validate and install the coturn configuration");
     expect(flow.block?.map((t) => t.name)).toContain(
       "Validate the candidate coturn configuration",

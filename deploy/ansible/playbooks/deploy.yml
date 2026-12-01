@@ -481,7 +481,7 @@
               stopped and nothing migrated. Run deploy/deploy.sh again.
 
         # The binary and its environment are a matched pair: this release
-        # requires COTURN_SECRET and a postgresql:// DATABASE_URL, and a binary
+        # requires a signaling authority and a postgresql:// DATABASE_URL, and a binary
         # restarted against an older .env exits at startup. initial-setup.yml
         # also writes this file, but a deploy must not depend on someone having
         # re-run provisioning.
@@ -951,7 +951,7 @@
             msg: |
               The signaling service did not start. Its own log follows.
 
-              Most likely: COTURN_SECRET missing or under 32 bytes, the
+              Most likely: the signaling authority is invalid, the
               database unreachable or not answering, or a database schema this
               build was not made for. For both database cases the server exits
               within 10s with one "p2party: refusing to start" line saying what

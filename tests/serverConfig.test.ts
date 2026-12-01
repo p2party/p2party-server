@@ -3,7 +3,6 @@ import { join } from "node:path";
 
 const valid = {
   DATABASE_URL: "postgresql://u:config-secret@127.0.0.1:1/app?sslmode=disable",
-  COTURN_SECRET: "a".repeat(32),
   SIGNALING_HOST: "relay.example:8443",
   PORT: "3001",
 };
@@ -33,7 +32,6 @@ test("checks the worker environment without a reachable database", () => {
 test("rejects invalid staged settings without disclosing credentials", () => {
   for (const [name, value] of [
     ["SIGNALING_HOST", "bad/path"],
-    ["COTURN_SECRET", "short"],
     ["DATABASE_URL", "bad config-secret"],
     ["DATABASE_URL", "https://u:config-secret@relay.example/db"],
     [

@@ -2,6 +2,8 @@
 
 Hazel’s validator host can earn a test P2PARTY by supplying a timed two-person blind introduction. Both origins serve wallet RPC. Validator 1 orders transfers. Validator 2 replays them with the native verifier in its own PostgreSQL database and checks a forwarded payment before returning its receipt. Browsers can also reserve a sponsored introduction. The host can wait for a guest before their shared minute starts. Each store has its own key and SQLite chain. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
 
+A private group can use the same blind introduction for each new member or returning device. The client sends its signed group invitation and reply over the temporary encrypted connection. No named signaling registration is required. The hosted gateway can associate the two participants in each booking and see their connection times. [Room configurations and privacy](https://p2party.com/protocol/#private-groups)
+
 During a blind introduction the gateway holds a waiting browser’s HTTP request for up to five seconds. A PostgreSQL notification from either gateway wakes it when its peer arrives. Each subsequent compact scan fetches the complete signed window in a single request to each store. [Gateway, accounting and reproduction](deploy/rendezvous/README.md)
 
 Four stake-weighted validators on one M2 Max verified **521.53 independently signed payments/s** with 2,048 payments offered at 1,000/s. The preceding revision reached 468.19/s in the matched runs. Public Hazel has one operator. [Timing records, work remaining and reproducible commands](tools/ordering/payment-capacity.md)
@@ -88,9 +90,7 @@ and leaves lock the authenticated peer's database claim and then the shared
 room, so a worker can change membership only while its socket owns the claim.
 
 For an Internet-facing deployment, terminate TLS in front of this process and
-expose the WebSocket over `wss://`. The server does not configure TLS or launch
-a TURN service. `COTURN_SECRET` and `COTURN_URLS` together let it issue
-short-lived credentials for an independently operated TURN server.
+expose the WebSocket over `wss://`. The signaling server exchanges connection details. Its room protocol has no message or attachment delivery method.
 
 Run the release checks with:
 
@@ -136,15 +136,13 @@ pg_ctl -D "$PWD/.pg-test" stop
 
 ## Configuration
 
-| Variable         | Required | Meaning                                                                                                                                                                                                                                                                        |
-| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL`   | yes      | Prisma `postgresql://` URL. A `file:` URL is rejected at startup.                                                                                                                                                                                                              |
-| `PORT`           | no       | WebSocket listener port; defaults to `3001`.                                                                                                                                                                                                                                   |
-| `SIGNALING_HOST` | yes      | Public WebSocket URL.host (including a non-default port) for login signatures. Set this to the authority clients actually use.                                                                                                                                                 |
-| `COTURN_SECRET`  | for TURN | TURN REST shared secret (minimum 32 bytes). Credentials are issued only when this and `COTURN_URLS` are both configured.                                                                                                                                                       |
-| `COTURN_URLS`    | for TURN | Comma-separated `turn:` or `turns:` relay URLs. Values are trimmed, deduplicated, limited to the first 16 unique URLs, and limited to 2,048 characters each. Credentials are issued only when this and `COTURN_SECRET` are both configured and at least one URL remains valid. |
+| Variable         | Required | Meaning                                                                                                                        |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`   | yes      | Prisma `postgresql://` URL. A `file:` URL is rejected at startup.                                                              |
+| `PORT`           | no       | WebSocket listener port; defaults to `3001`.                                                                                   |
+| `SIGNALING_HOST` | yes      | Public WebSocket URL.host (including a non-default port) for login signatures. Set this to the authority clients actually use. |
 
-There is no built-in TURN secret and no development authentication bypass.
+WebSocket authentication is required in development and production.
 
 ### Origins
 
@@ -780,7 +778,7 @@ the earlier introduction-and-acceptance flow.
    after the routing claim commits.
 4. **`room`** (client → server) with a 128-hex room locator and a UUIDv4
    `roomRequestId`; **`roomId`** (server → client) echoes both and carries the
-   room's server-side UUID, plus `turnCredentials` when TURN is configured.
+   room's server-side UUID.
 5. **`peers`** (client → server) with that room UUID. If it includes a UUIDv4
    `rosterRequestId`, the server first answers with **`peers`** carrying
    `rosterKind: "snapshot"`, that request ID, the room UUID and every _other_
@@ -1069,7 +1067,7 @@ retries every other close. The constants are in
 mismatch, beside `SIGNALING_PROTOCOL_VERSION` in
 [`src/utils/signalingProtocol.ts`](src/utils/signalingProtocol.ts).
 
-### Room correlation and TURN credentials
+### Room correlation
 
 Every `room` request carries a mandatory UUIDv4 `roomRequestId`. The
 corresponding `roomId` response repeats the exact `roomLocator` and
@@ -1078,46 +1076,6 @@ missing or malformed request ID is rejected; there is no alternate legacy
 shape or server-generated fallback. This nonce provides response correlation,
 not room privacy: the server still sees the locator and membership
 described in the privacy boundary below.
-
-When TURN is configured, the `roomId` response includes:
-
-```json
-{
-  "turnCredentials": {
-    "urls": ["turns:turn.example.com:443?transport=tcp"],
-    "username": "<expiresAtUnixSeconds>:<22-character tag>",
-    "credential": "<TURN REST HMAC>",
-    "expiresAtUnixSeconds": 1785258000
-  }
-}
-```
-
-The numeric username prefix equals `expiresAtUnixSeconds`. The tag is the
-first 22 base64url characters of HMAC-SHA256 under `COTURN_SECRET` of the fixed
-label `p2party turn username tag v1`, the authenticated socket's 32-byte identity
-public key and the expiry as an unsigned 64-bit big-endian integer. The identity
-key therefore never appears in the username, and usernames from different hours
-cannot be linked without the secret. The TURN host holds `COTURN_SECRET` too, so
-whoever controls it can test a tag against public keys it already knows (room
-rosters disclose members' keys); the server has no other configured secret that
-every worker shares and the TURN host lacks. `credential` is the base64
-HMAC-SHA1 of `username` under `COTURN_SECRET` — the coturn REST convention; the
-label keeps the two HMAC inputs distinct. The expiry is the current time plus
-one hour (`TURN_CREDENTIAL_CONTRACT.lifetimeSeconds` in
-[`src/utils/socketAuth.ts`](src/utils/socketAuth.ts)), rounded up to a whole
-hour, so a credential is valid for at least one hour and less than two. A
-bundle comes with every successful room join, and every join by one identity
-within one such hour receives the identical bundle. coturn counts its
-per-username allocation quota per tag, so per identity per hour, and checks the
-expiry only on a session's first request, so an allocation stays usable after
-its credential expires for as long as it is refreshed. "Relay bound" under
-Deployment states what this limits and what it does not. URL normalization
-follows the `COTURN_URLS` limits above.
-
-When `COTURN_SECRET` or `COTURN_URLS` is missing, or no URL survives
-normalization, `turnCredentials` is omitted from the `roomId` response entirely
-and clients stay STUN-only. The server never issues a credential without a
-relay endpoint to use it against.
 
 A protocol-v5 room leave is an exact-shape request with `type` equal to
 `"leaveRoom"`, the socket-bound `fromPeerId`, the same 128-hex `roomLocator` used
@@ -1168,8 +1126,7 @@ budget, commits the routing claim and registers the socket. It replies with
 }
 ```
 
-The heartbeat starts on verified sockets. TURN credentials are issued in the
-room response when a relay is configured.
+The heartbeat starts on verified sockets.
 
 When the same identity authenticates twice on one server process, the new
 socket deauthorizes and closes its predecessor with `1008` and the reason
@@ -1424,12 +1381,11 @@ claims and announces their departures. Caddy terminates TLS, proxies the WebSock
 content-security policy, and logs with client IPs masked to /24 and /48.
 Request URIs, headers and the duplicate raw `client_ip` field are removed from
 access logs and from Caddy's default logger, which records upstream errors, so
-the public-key query parameter is retained in neither. coturn is configured by
-`playbooks/setup-coturn.yml`; this server only issues credentials for it. coturn
-writes no log (`log-file=/dev/null`, nothing to stdout): its log lines would
-pair each username with a client address, and whoever holds `COTURN_SECRET` can
-link a username to its identity key. The playbook deletes the log directory and
-rotation config of earlier provisioning.
+the public-key query parameter is retained in neither. The STUN host answers
+address lookups. Its Ansible playbook configures coturn in `stun-only` mode,
+disables traffic logging and verifies that a browser can discover its public
+address and that TURN allocation requests receive no relay. The signaling
+service issues no relay credentials. [STUN deployment](deploy/README.md)
 
 Both playbooks that provision the signaling host install a journald drop-in
 (`templates/journald-retention.conf.j2`, `MaxRetentionSec=7day` and
@@ -1458,54 +1414,9 @@ The playbook also fails, naming the flag, if the coturn unit or
 `/etc/default/coturn` passes `-l`/`--log-file`, `--syslog`, `-n` or a `-c`
 other than `/etc/turnserver.conf`, any of which would override the template.
 
-### Relay bound
+### STUN address discovery
 
-The coturn template sets `coturn_bps_capacity` to 30,000,000 bytes/second,
-`coturn_max_bps` to 625,000 bytes/second per allocation and
-`coturn_max_allocate_lifetime` to 600 seconds (coturn's own default is 3,600).
-Input and output are counted separately. These Ansible variables are
-operator-overridable and must remain positive. Ordinary clients without a
-bandwidth request reserve the per-allocation maximum, so the defaults permit 48
-simultaneous such allocations; raise aggregate capacity for larger relay-heavy
-rooms. Allocation quotas remain 1,200 total and 12 per credential username.
-
-What holds, read from coturn's source (release 4.6.1 and master `44fa529`,
-November 2026):
-
-- coturn counts `user-quota` per username, the part after `<digits>:`, here the
-  hourly tag (`get_real_username` and `check_new_allocation_quota` in
-  `src/apps/relay/userdb.c`). One username reserves at most 12 × 625,000 =
-  7,500,000 bytes/second, a quarter of the capacity. The playbook computes that
-  share from the template's own variables and refuses overrides where
-  `coturn_user_quota` × `coturn_max_bps` exceeds half of `coturn_bps_capacity`.
-- coturn checks a username's expiry only on a session's first request:
-  `check_stun_auth` in `src/server/ns_turn_server.c` looks the key up, and so
-  checks the expiry in `get_user_key`, only while the session has none cached.
-  Refresh, CreatePermission and ChannelBind reuse the cached key, and coturn
-  does not end a session when its credential expires.
-- One identity therefore holds at most three tags' quota at once if it stops
-  refreshing: a credential is issued at most two lifetimes L (one hour each)
-  before it expires, and an unrefreshed allocation outlives it by at most
-  A = `coturn_max_allocate_lifetime`, so the live tags expire within
-  (now − A, now + 2L), at most ⌈(2L + A)/L⌉ = 3 of them for 0 < A ≤ L. It gains
-  one more tag's quota every lifetime for as long as it keeps refreshing its old
-  allocations.
-- The quota guards against one client's runaway use. It is not a bound on an
-  adversary, who can also simply use several identities: at the defaults four
-  identities with a full quota each reserve the whole relay. `total-quota` and
-  `bps-capacity` are the only hard limits; see "Relay exhaustion" in
-  [`deploy/README.md`](deploy/README.md#relay-exhaustion).
-
-The tag is hourly on purpose. A stable tag would let coturn pool the quota per
-identity, but it would put a permanent pseudonym on the path of every plain
-`turn:` request, linkable across days and networks, which is what the opaque
-username exists to remove. The earlier `<expiry>:<identity key>` username
-already pooled the quota per identity, because coturn strips the `<digits>:`
-prefix; what one username can reserve fell only because `coturn_max_bps` went
-from 3,000,000 to 625,000.
-
-The units and reservation semantics follow the [coturn configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
-and [bandwidth implementation notes](https://github.com/coturn/coturn/wiki/diff2projects).
+The coturn host runs with `stun-only`. It answers address lookups. The signaling workers forward WebRTC offers, answers and candidates, and the blind stores exchange padded introduction records. Room messages, attachments and voice use WebRTC channels between participating browsers. Networks that block every such path cannot complete the connection. [Coturn configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf) · [ICE, RFC 8445](https://www.rfc-editor.org/rfc/rfc8445)
 
 ## Privacy boundary
 
@@ -1549,10 +1460,11 @@ application payload and no handler forwards one: messages and files travel over
 the peers' DataChannels, end-to-end encrypted by
 [`p2party-js`](https://github.com/p2party/p2party-js).
 
-It does **not** currently implement blind rendezvous, hide room membership from
-the signaling operator, or make TURN traffic peer-to-peer. Do not describe it as
-doing so until the L2 blind-meeting-point design is implemented and reviewed.
-There has been no independent third-party security audit of this server.
+The named-room service sees room membership. Private groups can use a separate
+blind rendezvous service to exchange encrypted introductions. Both hosted
+stores currently have one operator, who can observe connection addresses and
+timing. Peers carry the conversation after they connect. An independent
+security audit remains outstanding. [Blind rendezvous](deploy/rendezvous/README.md)
 
 ## Security
 

@@ -45,6 +45,7 @@ export class ServiceError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
   }
@@ -57,7 +58,10 @@ type Offer = {
   used: boolean;
   counted_today: boolean;
 };
-type StoreAccess = { endsAt: number; tickets: [string, string] };
+type StoreAccess = {
+  endsAt: number;
+  tickets: [string, string];
+};
 type Waiting = { waiting: true; startBy: number };
 type Grant = { host: string; guest: string };
 type BookingResult = {
@@ -160,12 +164,13 @@ export class Bookings {
       "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=now()",
     );
     const active = await db.query(
-      "SELECT COUNT(*)::int AS count FROM p2party_rendezvous.seats",
+      "SELECT COUNT(*)::int AS count, GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(COALESCE(ends_at,start_by))-now()))))::integer AS retry_after FROM p2party_rendezvous.seats",
     );
     if (active.rows[0].count + roles.length > seatCapacity)
       throw new ServiceError(
         429,
         "All introductions are in use. Try again when a place opens.",
+        active.rows[0].retry_after,
       );
     if (!alreadyCounted) {
       const day = await db.query(
@@ -210,8 +215,8 @@ export class Bookings {
       ],
     );
     await db.query(
-      "UPDATE p2party_rendezvous.bookings SET admitted_at=now() WHERE id=$1",
-      [id],
+      "UPDATE p2party_rendezvous.bookings SET admitted_at=now() WHERE id=$1 RETURNING pg_notify($2, encode(id,'hex'))",
+      [id, seatReadyChannel],
     );
   }
   async reserve(
@@ -330,31 +335,68 @@ export class Bookings {
       };
     });
   }
+  /** A host can wait for an invited browser without consuming two store seats
+   * while the link is being shared. Only the checkout capability can look up
+   * this free reservation. No room identifier or participant list is accepted. */
+  async findSponsored(key: string, signal?: AbortSignal, wait = false) {
+    if (!validBearer(key)) throw new ServiceError(401, "Invalid checkout key.");
+    const id = digest(key);
+    const lookup = async () => {
+      const active = await this.pool.query(
+        "SELECT 1 FROM p2party_rendezvous.seats s JOIN p2party_rendezvous.bookings b ON b.id=s.booking WHERE s.booking=$1 AND b.price=0 AND COALESCE(s.ends_at,s.start_by)>now() LIMIT 1",
+        [id],
+      );
+      return active.rowCount
+        ? { host: derive(key, "host"), guest: derive(key, "guest") }
+        : { waiting: true as const };
+    };
+    if (!signal) return lookup();
+    return this.waitForPair(id, lookup, signal, wait);
+  }
   async close() {
     await this.notices.close();
     await this.pool.end();
   }
 
   async meet(seat: string, signal: AbortSignal, wait: boolean) {
-    const first = await this.activate(seat, true);
-    if (!("waiting" in first)) return first;
-    const waiting = { ...first, waitSeconds: meetWaitSeconds };
-    if (!wait) return waiting;
-    const watch = await this.notices.watch(
-      digest(seat).toString("hex"),
+    return this.waitForPair(
+      digest(seat),
+      () => this.activate(seat, true),
       signal,
-      Math.max(0, Math.min(meetWaitSeconds * 1000, first.startBy - Date.now())),
+      wait,
     );
-    // Another request for the same seat already waits. Ask this caller to poll normally.
+  }
+  private async waitForPair<T extends object>(
+    id: Buffer,
+    read: () => Promise<T>,
+    signal: AbortSignal,
+    wait: boolean,
+  ) {
+    const first = await read();
+    if (!("waiting" in first) || first.waiting !== true) return first;
+    const hint = { ...first, waitSeconds: meetWaitSeconds };
+    if (!wait) return hint;
+    const duration =
+      "startBy" in first && typeof first.startBy === "number"
+        ? Math.max(
+            0,
+            Math.min(meetWaitSeconds * 1000, first.startBy - Date.now()),
+          )
+        : meetWaitSeconds * 1000;
+    const watch = await this.notices.watch(
+      id.toString("hex"),
+      signal,
+      duration,
+    );
     if (!watch) return first;
     try {
-      // Subscribe before rechecking so an activation during LISTEN setup cannot be lost.
-      const current = await this.activate(seat, true);
-      if (!("waiting" in current)) return current;
+      // Subscribe before rechecking so a commit during LISTEN setup cannot be lost.
+      const current = await read();
+      if (!("waiting" in current) || current.waiting !== true) return current;
       await watch.event;
       signal.throwIfAborted();
-      const last = await this.activate(seat, true);
-      return "waiting" in last
+      const last = await read();
+      return "waiting" in last && last.waiting === true
         ? { ...last, waitSeconds: meetWaitSeconds }
         : last;
     } finally {

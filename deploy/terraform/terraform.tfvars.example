@@ -72,9 +72,6 @@ deploy_wireguard = true
 # p2party_coturn_port    = 443
 # p2party_wireguard_port  = 51820
 
-# Coturn relay port range
-# p2party_coturn_min_port = 49152
-# p2party_coturn_max_port = 65535
 
 # Domain configuration
 # p2party_domain = "p2party.com"

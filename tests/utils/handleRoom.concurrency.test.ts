@@ -237,7 +237,7 @@ describe("concurrent room joins", () => {
     expect(upserts).toBe(9);
   });
 
-  test("configured TURN credentials are nested only in the room response", async () => {
+  test("even a legacy TURN environment grants no room relay access", async () => {
     const peer = PEERS[0];
     const previousTurnSecret = process.env.COTURN_SECRET;
     const previousTurnUrls = process.env.COTURN_URLS;
@@ -295,7 +295,6 @@ describe("concurrent room joins", () => {
         "roomId",
         "roomLocator",
         "roomRequestId",
-        "turnCredentials",
         "type",
       ]);
       expect(response.type).toBe("roomId");
@@ -307,31 +306,7 @@ describe("concurrent room joins", () => {
       expect("username" in response).toBe(false);
       expect("credential" in response).toBe(false);
 
-      const turnCredentials = response.turnCredentials as Record<
-        string,
-        unknown
-      >;
-      expect(Object.keys(turnCredentials).sort()).toEqual([
-        "credential",
-        "expiresAtUnixSeconds",
-        "urls",
-        "username",
-      ]);
-      expect(turnCredentials.urls).toEqual([
-        "turns:turn.example.com:443?transport=tcp",
-        "turn:turn.example.com:3478",
-      ]);
-      // `<expiry>:<22-character tag>`: the identity key is not in it.
-      expect(turnCredentials.username).toMatch(
-        /^[1-9][0-9]{0,10}:[A-Za-z0-9_-]{22}$/,
-      );
-      expect(turnCredentials.username).not.toContain(peer.publicKey);
-      expect(
-        String(turnCredentials.username).startsWith(
-          `${String(turnCredentials.expiresAtUnixSeconds)}:`,
-        ),
-      ).toBe(true);
-      expect(typeof turnCredentials.credential).toBe("string");
+      expect(response).not.toHaveProperty("turnCredentials");
     } finally {
       if (previousTurnSecret === undefined) delete process.env.COTURN_SECRET;
       else process.env.COTURN_SECRET = previousTurnSecret;

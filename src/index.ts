@@ -6,7 +6,6 @@ import { P2PartyWS, SHUTDOWN_DEADLINE_MS } from "./wsServer";
 import { prisma } from "./prismaClient";
 import { startWorkerLease } from "./db/workerLease";
 import { startupDatabaseCheck } from "./db/schemaCheck";
-import { assertSecureTurnSecret } from "./utils/socketAuth";
 import { peerLogTag } from "./utils/logTag";
 import { describeError } from "./utils/logError";
 import { reportUnauthenticatedClose } from "./utils/logCounters";
@@ -31,7 +30,6 @@ if (
 )
   throw new Error("PORT must be an integer between 1 and 65535");
 const signalingHost = requireSignalingHost(process.env.SIGNALING_HOST);
-assertSecureTurnSecret(process.env.COTURN_SECRET);
 const configuredLedger = ledgerConfig(process.env);
 
 // The service manager loads the staged EnvironmentFile and runs this exact

@@ -193,18 +193,6 @@ variable "p2party_coturn_port" {
   default     = 443
 }
 
-variable "p2party_coturn_min_port" {
-  description = "Coturn relay port range start"
-  type        = number
-  default     = 49152
-}
-
-variable "p2party_coturn_max_port" {
-  description = "Coturn relay port range end"
-  type        = number
-  default     = 65535
-}
-
 variable "p2party_wireguard_port" {
   description = "WireGuard UDP listening port"
   type        = number

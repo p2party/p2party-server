@@ -1328,25 +1328,25 @@ mode_scenario_4() {
   record_candidate_health "$scenario_tree"
 }
 
-# (5) Staged validation must reject a short COTURN_SECRET before cutover.
+# (5) Staged validation must reject an invalid authority before cutover.
 mode_scenario_5() {
   local rc=0 previous_invocation current_invocation
   scenario_start 07-scenario-5-binary-will-not-start "Scenario 5: reject a bad staged environment before cutover" \
-    "$README_DEPLOY_ORDER" "$README_SCHEMA_CHECK" "COTURN_SECRET"
-  res "- The deploy renders COTURN_SECRET from \`vault_coturn_auth_secret\`, given here as an extra variable of 21 bytes (\`too-short-turn-secret\`); the server refuses one under 32 bytes."
+    "$README_DEPLOY_ORDER" "$README_SCHEMA_CHECK" "SIGNALING_HOST"
+  res "- An invalid signaling authority in the staged environment must fail preflight."
   previous_invocation="$(guest_cmd "systemctl show -p InvocationID --value p2party-signaling-3001.service")"
   [ -n "$previous_invocation" ] || die "could not identify the running baseline worker"
-  play_recorded "deploy.yml with the short secret" "$LOGS/s5-deploy.log" "$scenario_tree" deploy.yml \
-    -e vault_coturn_auth_secret=too-short-turn-secret || rc=$?
+  play_recorded "deploy.yml with an invalid authority" "$LOGS/s5-deploy.log" "$scenario_tree" deploy.yml \
+    -e '{"domains":{"signaling":"invalid/path","stun":"stun.example.test","turn":"turn.example.test"}}' || rc=$?
   [ "$rc" -ne 0 ] || die "deploy accepted an invalid staged environment"
-  grep -qi 'COTURN_SECRET' "$LOGS/s5-deploy.log" || die "deploy did not identify the invalid TURN configuration"
+  grep -qi 'SIGNALING_HOST' "$LOGS/s5-deploy.log" || die "deploy did not identify the invalid signaling authority"
   current_invocation="$(guest_cmd "systemctl show -p InvocationID --value p2party-signaling-3001.service")"
   [ "$previous_invocation" = "$current_invocation" ] || die "the old signaling worker restarted during staged validation"
   record_state "after rejection of the bad environment"
   guest_cmd "test ! -e /var/lib/p2party-migration-failed" || die "the invalid environment reached cutover"
   record_host_health 0.1.4 4
   res ""
-  res "### Next step: the value fixed (the vault's own secret), the deploy again"
+  res "### Next step: the authority restored, the deploy again"
   rc=0
   play_recorded "deploy.yml, second run" "$LOGS/s5-second-run.log" "$scenario_tree" deploy.yml || rc=$?
   record_state "after the second run"

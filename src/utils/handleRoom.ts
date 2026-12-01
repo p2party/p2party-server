@@ -1,4 +1,3 @@
-import { createTurnCredentials } from "./socketAuth";
 import { isCurrentVerifiedSocket } from "./socketAuth";
 import { chargeCreation } from "../db/creationWindow";
 import { requireRoomLocator } from "./roomIdentifier";
@@ -146,17 +145,7 @@ const handleRoomWithClient = async (
         throw new RoomRequestRefused(
           "Room request socket was replaced before acknowledgement",
         );
-      // The relay endpoint travels with the room response because that is
-      // where the client builds its RTCConfiguration. Credentials are
-      // short-lived and identity-bound and are issued with every join; all
-      // joins of one identity inside one credential lifetime receive the
-      // same credential (see createTurnCredentials).
       ws.data.admission?.joinedRoom(roomId);
-      const turnCredentials = createTurnCredentials(
-        ws.data.publicKey,
-        process.env.COTURN_SECRET,
-      );
-
       sendBounded(
         ws,
         JSON.stringify({
@@ -165,7 +154,6 @@ const handleRoomWithClient = async (
           roomLocator,
           roomRequestId,
           protocolVersion: SIGNALING_PROTOCOL_VERSION,
-          ...(turnCredentials ? { turnCredentials } : {}),
         } satisfies WebSocketMessageRoomIdResponse),
       );
     });

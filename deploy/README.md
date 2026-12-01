@@ -137,7 +137,7 @@ followed) must equal the built binary's. Root owns the staging directory and
 its parent. The service account can traverse the directory and execute the
 binary. systemd reads the root-only environment file before starting it.
 Configuration validation checks the PostgreSQL URL and CA file, signing
-authority, TURN secret length when configured, port and admission limits.
+authority, port and admission limits.
 The check exits before opening a connection or changing the schema.
 
 To install the pinned Bun on the signaling host, download the release zip for
@@ -178,7 +178,7 @@ Host distribution packages keep receiving vendor security updates.
 - **coturn** starts with Ubuntu's package at first boot. The setup playbook builds
   upstream 4.19.2 as a native Noble package. The builder verifies the pinned
   upstream source and Ubuntu packaging hashes, compiles in a temporary chroot
-  and runs the upstream protocol tests while the relay continues serving.
+  and runs the upstream protocol tests while the address service continues serving.
   On existing hosts, run `playbooks/upgrade-coturn.yml` with the production
   inventory and vault. Use `--tags prepare` to build and `--tags activate`
   to install the package. Activation saves the previous package and protected
@@ -312,60 +312,9 @@ If the re-key or a later migration has a recorded attempt, the old binary
 requires a verified pre-upgrade database restore and matching release. If
 the state is unknown, keep workers stopped and perform forward recovery.
 
-## Relay capacity
+## STUN address discovery
 
-**The default TURN budget permits 48 ordinary concurrent allocations.**
-The aggregate budget is 30,000,000 bytes/second and the per-allocation budget is
-625,000 bytes/second. Ordinary clients reserve the per-allocation maximum even
-when idle; input and output are counted separately. Set the Ansible variable
-`coturn_bps_capacity` higher for larger relay-heavy rooms and apply
-`playbooks/setup-coturn.yml`. Both bandwidth settings must be positive. Allocation
-quotas remain 1,200 total and 12 per credential username, and an allocation
-that is not refreshed is released within `coturn_max_allocate_lifetime` (600 s
-by default). The playbook refuses settings where `coturn_user_quota` ×
-`coturn_max_bps`, what one credential username can reserve, exceeds half of
-`coturn_bps_capacity`.
-
-coturn counts the quota per username, here the hourly tag, and checks a
-username's expiry only on a session's first request (`check_stun_auth` in
-`src/server/ns_turn_server.c`, coturn 4.6.1 and master `44fa529`). One identity
-therefore holds at most three tags' quota at once if it stops refreshing, and
-gains one more tag's quota every lifetime for as long as it keeps refreshing its
-old allocations. The quota guards against one client's runaway use; it is not a
-bound on an adversary, who can also simply use several identities. See "Relay
-bound" in the root [README](../README.md#relay-bound), and its
-[admission section](../README.md#admission-and-database-security) for
-signaling admission defaults, trusted proxy handling and their overrides.
-
-### Relay exhaustion
-
-The relay's total capacity is the only hard limit: `total-quota` (1,200
-allocations) and `coturn_bps_capacity` (30,000,000 bytes/second, 48 reserved
-allocations at the default `coturn_max_bps`). Four identities with a full quota
-each reserve all of it. Once it is reached, coturn answers new Allocate requests
-with 486 ("Allocation Quota Reached" or "Allocation Bandwidth Quota Reached"),
-and clients that need the relay cannot connect.
-
-With this template an operator sees no sign of exhaustion on the TURN host: the
-log goes to `/dev/null`, the telnet CLI is off (`no-cli`), and neither coturn's
-`prometheus` exporter nor its `redis-statsdb` statistics are configured.
-Diagnosing it means enabling one of them for the occasion, for example running
-`turnserver` by hand with `--log-file=stdout`, or `--prometheus` without
-username labels if the installed package was built with it. Clients report
-relay failures before the host does.
-
-Two mitigations were considered and not built:
-
-- **Per-source-address limits at the TURN host's firewall**, for example
-  nftables connection or rate limits on ports 3478 and 443. They cap what one
-  address can open, but everyone behind one carrier-grade NAT or campus address
-  shares the limit, and an adversary with many addresses is not slowed.
-- **A stable per-identity tag with TLS-only TURN** (no plain `turn:` URL).
-  coturn would pool the quota per identity and the pseudonym would cross the
-  network only inside TLS. But the TURN host would hold a permanent pseudonym
-  per identity, every relayed connection would move to TLS over TCP with its
-  head-of-line blocking and connectivity cost, and an adversary with several
-  identities would still not be bounded.
+The production playbook installs coturn with `stun-only` and verifies STUN binding. Its firewall admits connections on the discovery ports. A browser can learn its public endpoint here and use ICE to reach another browser. Restricted networks may require the participant to switch networks. [Upstream configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
 
 ## Upgrading to 0.2.0
 

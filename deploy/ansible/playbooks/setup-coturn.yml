@@ -1,7 +1,7 @@
 # ============================================================================
 # P2Party Coturn Setup Playbook
 # ============================================================================
-# Configures coturn TURN/STUN server with TLS via Let's Encrypt.
+# Configures coturn STUN server with TLS via Let's Encrypt.
 # DNS must already point turn.p2party.com and stun.p2party.com to the server's public IP.
 #
 # Usage:
@@ -14,7 +14,7 @@
 - name: Check this machine's toolchain before any host is contacted
   import_playbook: local-preflight.yml
 
-- name: Setup Coturn TURN/STUN Server
+- name: Set up the STUN address service
   hosts: turn_production
   become: true
   vars_files:
@@ -23,34 +23,6 @@
     - "{{ playbook_dir }}/../group_vars/all/vault.yml"
 
   tasks:
-    - name: Require finite TURN bandwidth budgets
-      assert:
-        that:
-          - coturn_max_bps | default(625000) | int > 0
-          - coturn_user_quota | default(12) | int > 0
-          - coturn_bps_capacity | default(30000000) | int >= coturn_max_bps | default(625000) | int
-          - coturn_max_allocate_lifetime | default(600) | int > 0
-          - coturn_max_allocate_lifetime | default(600) | int <= 3600
-          # What one credential username can reserve, computed from the same
-          # variables and defaults as turnserver.conf.j2, kept to half of the
-          # aggregate capacity. coturn counts user-quota per username (the
-          # hourly tag) and checks its expiry only on a session's first
-          # request (check_stun_auth, src/server/ns_turn_server.c, coturn 4.6.1
-          # and master 44fa529). One identity therefore holds at most three
-          # tags' quota at once if it stops refreshing, and gains one more
-          # tag's quota every lifetime while it keeps refreshing old
-          # allocations. This guards against one client's runaway use; it does
-          # not bound an adversary, who can also use several identities.
-          - 2 * (coturn_user_quota | default(12) | int) * (coturn_max_bps | default(625000) | int) <= coturn_bps_capacity | default(30000000) | int
-        fail_msg: >-
-          Set positive coturn_max_bps, coturn_user_quota and coturn_bps_capacity
-          with coturn_user_quota * coturn_max_bps, what one credential username
-          can reserve, at most half of coturn_bps_capacity, and
-          coturn_max_allocate_lifetime between 1 and 3600;
-          zero disables the bandwidth guard.
-          This limits one username, not one identity or an adversary with
-          several identities.
-
     - name: Display setup info
       debug:
         msg: "Configuring Coturn on {{ inventory_hostname }} ({{ ansible_host }})"
@@ -183,7 +155,7 @@
     # coturn has no configuration check mode, so the rendered file is checked
     # here before it replaces the running one: a candidate that fails these
     # checks fails the play and leaves /etc/turnserver.conf as it was. The
-    # candidate holds the TURN shared secret and is removed whatever happens.
+    # candidate is removed after validation.
     - name: Validate and install the coturn configuration
       block:
         - name: Render the candidate coturn configuration
@@ -195,7 +167,7 @@
             owner: turnserver
             group: turnserver
             mode: "0600"
-          # Keep an operator's --diff from copying the secret into the log.
+          # Keep an operator's --diff from printing the local service configuration.
           diff: false
 
         - name: Read the candidate coturn configuration
@@ -209,17 +181,11 @@
           assert:
             that:
               - coturn_candidate_text is not search('[{][{]|[{]%')
-              - coturn_candidate_text is search('^use-auth-secret$', multiline=True)
-              - coturn_candidate_text is search('^static-auth-secret=\S{32,}$', multiline=True)
-              - coturn_candidate_text is search('^realm=\S+$', multiline=True)
+              - coturn_candidate_text is search('^stun-only$', multiline=True)
+              - coturn_candidate_text is not search('^(no-stun|use-auth-secret|static-auth-secret|user|stun-only=)', multiline=True)
               - coturn_candidate_text is search('^log-file=/dev/null$', multiline=True)
               - coturn_candidate_text is search('^no-stdout-log$', multiline=True)
               - coturn_candidate_text is not search('^(syslog|verbose|Verbose|log-binding)$', multiline=True)
-              - coturn_candidate_text is search('^total-quota=[1-9][0-9]*$', multiline=True)
-              - coturn_candidate_text is search('^user-quota=[1-9][0-9]*$', multiline=True)
-              - coturn_candidate_text is search('^max-bps=[1-9][0-9]*$', multiline=True)
-              - coturn_candidate_text is search('^bps-capacity=[1-9][0-9]*$', multiline=True)
-              - coturn_candidate_text is search('^max-allocate-lifetime=[1-9][0-9]*$', multiline=True)
             fail_msg: The rendered coturn configuration failed validation; /etc/turnserver.conf is unchanged
             quiet: true
           vars:
@@ -268,7 +234,7 @@
         enabled: true
         state: started
 
-    - name: Apply the validated TURN configuration before upgrading the daemon
+    - name: Apply the STUN-only configuration before upgrading the daemon
       meta: flush_handlers
 
     - name: Prepare upstream coturn
@@ -277,6 +243,20 @@
     - name: Activate upstream coturn
       import_tasks: "{{ playbook_dir }}/../tasks/activate-upstream-coturn.yml"
 
+    - name: Verify that the running service answers binding and ignores allocation
+      script: "{{ playbook_dir }}/../../coturn/check-stun-only.py"
+      args:
+        executable: python3
+      changed_when: false
+
+    - name: Remove the legacy host firewall rule for TURN allocations
+      command:
+        argv: [ufw, --force, delete, allow, 49152:65535/udp]
+      register: legacy_relay_firewall
+      environment:
+        LC_ALL: C
+      changed_when: "'Rule deleted' in legacy_relay_firewall.stdout"
+
     - name: Coturn setup complete
       debug:
         msg: |
@@ -284,7 +264,7 @@
           - Realm: {{ vault_coturn_realm }}
           - TLS port: 443
           - STUN port: 3478
-          - Relay range: 49152-65535
+          - STUN binding only
 
   handlers:
     - name: Restart Coturn

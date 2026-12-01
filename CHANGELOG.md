@@ -1,10 +1,14 @@
 # Changelog
 
+## [0.8.2] — 2026-12-01
+
+A host can wait for a guest to reserve a sponsored introduction. The read-only lookup works across gateway workers and consumes no seats or store bandwidth while the link is idle. The signaling and rendezvous services provide handshake coordination. Coturn serves STUN binding only. [Deployment and privacy](deploy/rendezvous/README.md)
+
 All notable changes to the p2party signaling server are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
-`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.1
+`protocolVersion` on the wire is versioned separately from this package. Releases 0.2.0 through 0.8.2
 speak signaling protocol 5.
 
 ## December 1 · Private groups and signaling visibility

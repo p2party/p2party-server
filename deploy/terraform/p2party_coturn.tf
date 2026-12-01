@@ -1,9 +1,9 @@
 # ============================================================================
-# P2Party Coturn TURN/STUN Server
+# P2Party Coturn STUN Server
 # ============================================================================
-# Public IP required for TURN relay traffic.
+# Public IP required for STUN address discovery.
 # DNS: turn.p2party.com + stun.p2party.com → this server
-# Ports: 443 (TLS), 49152-65535 (UDP relay range)
+# Ports: 3478 (STUN), 443 (TLS/DTLS)
 # ============================================================================
 
 resource "hcloud_server" "p2party_coturn" {
@@ -42,9 +42,6 @@ resource "hcloud_server" "p2party_coturn" {
   user_data = templatefile("${path.module}/templates/coturn_cloud_init.yaml.tpl", {
     ssh_port     = var.p2party_coturn_ssh_port
     ansible_user = var.p2party_ansible_user
-    coturn_port  = var.p2party_coturn_port
-    min_port     = var.p2party_coturn_min_port
-    max_port     = var.p2party_coturn_max_port
     ssh_keys     = "- ${join("\n      - ", [for k in local.ssh_public_keys : trimspace(k)])}"
   })
 
@@ -75,7 +72,7 @@ resource "hcloud_firewall" "p2party_coturn" {
     source_ips = [var.p2party_subnet]
   }
 
-  # TURN/STUN TLS (TCP)
+  # STUN TLS (TCP)
   rule {
     direction  = "in"
     protocol   = "tcp"
@@ -83,7 +80,7 @@ resource "hcloud_firewall" "p2party_coturn" {
     source_ips = ["0.0.0.0/0", "::/0"]
   }
 
-  # TURN/STUN (UDP on 443)
+  # STUN (UDP on 443)
   rule {
     direction  = "in"
     protocol   = "udp"
@@ -115,32 +112,7 @@ resource "hcloud_firewall" "p2party_coturn" {
     source_ips = ["0.0.0.0/0", "::/0"]
   }
 
-  # TURN relay range (UDP)
-  rule {
-    direction  = "in"
-    protocol   = "udp"
-    port       = "${var.p2party_coturn_min_port}-${var.p2party_coturn_max_port}"
-    source_ips = ["0.0.0.0/0", "::/0"]
-  }
-
-  # Egress. Unlike every other host, coturn cannot have narrow egress: relaying
-  # to arbitrary peer addresses is its entire function. UDP therefore stays open
-  # to the world, and the restriction that matters is applied one layer up, in
-  # turnserver.conf, whose denied-peer-ip list blocks relaying into RFC1918,
-  # CGNAT, loopback, link-local (169.254.0.0/16 cloud metadata) and the
-  # IPv4-mapped IPv6 range.
-  #
-  # TCP is held to the baseline instead, which is safe because the config sets
-  # no-tcp-relay: browsers use TURN-over-TCP for the client-to-server leg only
-  # and never request RFC 6062 TCP allocations, so the relay-to-peer leg is
-  # always UDP.
-  rule {
-    direction       = "out"
-    protocol        = "udp"
-    port            = "any"
-    destination_ips = ["0.0.0.0/0", "::/0"]
-  }
-
+  # STUN replies use the inbound flow. Only maintenance needs outbound rules.
   dynamic "rule" {
     for_each = local.p2party_baseline_egress
     content {

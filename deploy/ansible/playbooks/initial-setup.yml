@@ -325,7 +325,7 @@
               that you have already fixed in the source, the binary here
               predates that fix — run deploy/deploy.sh to build and ship it.
 
-              Otherwise: COTURN_SECRET missing or under 32 bytes, Postgres
+              Otherwise: an invalid signaling authority, Postgres
               unreachable or not answering, or a schema this binary was not
               built for. For the database cases the server exits within 10s
               with one "p2party: refusing to start" line rather than hanging.

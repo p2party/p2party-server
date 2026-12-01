@@ -24,13 +24,6 @@ export interface WebSocketMessageSuccessfulChallenge {
   protocolVersion: number;
 }
 
-export interface WebSocketTurnCredentials {
-  urls: string[];
-  username: string;
-  credential: string;
-  expiresAtUnixSeconds: number;
-}
-
 export interface WebSocketMessageRoomIdRequest {
   type: "room";
   fromPeerId: string;
@@ -45,8 +38,6 @@ export interface WebSocketMessageRoomIdResponse {
   roomLocator: string;
   roomRequestId: string;
   protocolVersion: number;
-  /** Omitted when no relay is configured; clients then stay STUN-only. */
-  turnCredentials?: WebSocketTurnCredentials;
 }
 
 export interface WebSocketMessageLeaveRoomRequest {

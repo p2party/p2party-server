@@ -8,7 +8,8 @@ const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "authorization, content-type, prefer",
-  "access-control-expose-headers": "x-p2party-store, x-p2party-window-read",
+  "access-control-expose-headers":
+    "x-p2party-store, x-p2party-window-read, retry-after",
   "access-control-max-age": "600",
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
@@ -78,8 +79,13 @@ export function gateway(
     throw Error("Expected two different hosted stores");
   const hosts = origins.map((value) => new URL(value).host);
   const budget = new TrafficBudget(bookings);
-  const json = (value: unknown, status = 200) =>
-    Response.json(value, { status, headers: cors });
+  const json = (value: unknown, status = 200, retryAfter?: number) =>
+    Response.json(value, {
+      status,
+      headers: retryAfter
+        ? { ...cors, "retry-after": String(retryAfter) }
+        : cors,
+    });
   const getBearer = (r: Request) =>
     r.headers
       .get("authorization")
@@ -94,6 +100,18 @@ export function gateway(
         return new Response(null, { status: 204, headers: cors });
       if (request.method === "GET" && url.pathname === "/service/terms")
         return json(pilot);
+      if (
+        request.method === "POST" &&
+        store === 0 &&
+        url.pathname === "/service/pending"
+      )
+        return json(
+          await bookings.findSponsored(
+            getBearer(request),
+            request.signal,
+            request.headers.get("prefer") === "wait=" + meetWaitSeconds,
+          ),
+        );
       if (
         request.method === "POST" &&
         store === 0 &&
@@ -198,7 +216,11 @@ export function gateway(
       });
     } catch (error) {
       if (error instanceof ServiceError)
-        return json({ error: error.message }, error.status);
+        return json(
+          { error: error.message },
+          error.status,
+          error.retryAfterSeconds,
+        );
       // Request bodies, authorizations, payment recipients and IPs are private.
       return json(
         {

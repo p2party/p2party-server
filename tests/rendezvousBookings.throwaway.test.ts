@@ -48,16 +48,25 @@ local(
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await Promise.all([first.initialize(), second.initialize()]);
       const checkout = key();
+      expect(await first.findSponsored(checkout)).toEqual({ waiting: true });
       await expect(first.reserve(checkout, 1, 0)).rejects.toMatchObject({
         status: 400,
       });
+      const hostWake = second.findSponsored(
+        checkout,
+        AbortSignal.timeout(6000),
+        true,
+      );
       const record = await Promise.all([
         first.reserve(checkout, 0, 0),
         second.reserve(checkout, 0, 0),
       ]);
       expect(record[0]).toEqual(record[1]);
       const seats = record[0].participants!;
+      expect(await hostWake).toEqual(seats);
       expect(seats.host).not.toBe(seats.guest);
+      expect(await second.findSponsored(checkout)).toEqual(seats);
+      expect(await second.findSponsored(key())).toEqual({ waiting: true });
       await expect(first.reserve(checkout, 1, 1)).rejects.toMatchObject({
         status: 409,
       });
@@ -146,6 +155,7 @@ local(
       await db.client.query(
         "UPDATE p2party_rendezvous.seats SET ends_at=now()-interval '1 hour'",
       );
+      expect(await second.findSponsored(checkout)).toEqual({ waiting: true });
       await expect(second.activate(seats.host)).rejects.toMatchObject({
         status: 410,
       });

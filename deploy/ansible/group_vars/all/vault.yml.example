@@ -14,13 +14,7 @@
 # ============================================================================
 
 # ---- coturn ----------------------------------------------------------------
-# Shared secret for coturn's time-limited REST credentials. The signaling
-# server reads the same value as COTURN_SECRET and REFUSES TO START if it is
-# shorter than 32 bytes (src/utils/socketAuth.ts assertSecureTurnSecret).
-# Generate with: openssl rand -hex 32
-vault_coturn_auth_secret: "replace-me-with-64-hex-characters"
-
-# The TURN realm. This must equal the DNS name the certificate is issued for,
+# The coturn TLS certificate name. This must equal the DNS name certbot uses,
 # because setup-coturn.yml passes it to certbot as the -d argument and reads
 # the cert back from /etc/letsencrypt/live/<realm>/.
 vault_coturn_realm: "turn.example.com"
