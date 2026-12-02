@@ -345,7 +345,6 @@ Schedule that rollout accordingly. Local development uses the explicit
 
 The active website uses one canonical HTTPS URL per page. The edge redirects public HTML index aliases to their directories, preserves queries, and marks `dev.p2party.com` with `X-Robots-Tag: noindex` so search engines use the published site. The wallet keeps its separate opener and signing policies.
 
-
 [`terraform/p2party_frontend_headers.tf`](terraform/p2party_frontend_headers.tf)
 manages the five response headers documented by the frontend: CSP,
 Permissions-Policy, Referrer-Policy, HSTS and X-Content-Type-Options. The rule

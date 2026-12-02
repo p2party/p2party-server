@@ -803,7 +803,9 @@ describe("production deployment contract", () => {
   });
 
   test("the website can read signaling health at its exact public path", () => {
-    const origins = caddyfile.split("\n").filter((line) => /access-control-allow-origin/iu.test(line));
+    const origins = caddyfile
+      .split("\n")
+      .filter((line) => /access-control-allow-origin/iu.test(line));
     expect(origins.map((line) => line.trim())).toEqual([
       'header /health Access-Control-Allow-Origin "https://{{ domains.main }}"',
     ]);
