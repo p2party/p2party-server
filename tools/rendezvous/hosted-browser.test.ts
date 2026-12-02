@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,7 +9,6 @@ import {
   throwawayServerUrl,
 } from "../../tests/db/throwawayPostgres";
 import pilot from "../../deploy/rendezvous/pilot.json";
-import ledgerSchema from "../../src/ledger/schema.sql" with { type: "text" };
 
 // APP_URL points to a built website preview. The public store names are mapped
 // to this test's local TLS proxy in Chromium. Each child runs the release build.
@@ -26,7 +24,7 @@ async function availablePort() {
 }
 
 test.skipIf(!throwawayServerUrl || !bundle || !site)(
-  "four blind introductions share two workers and five direct conversations continue",
+  "four hosted introductions share two workers without Hazel and five direct conversations continue",
   async () => {
     const app = new URL(process.env.APP_URL ?? "http://127.0.0.1:5379");
     if (app.hostname !== "127.0.0.1")
@@ -36,14 +34,6 @@ test.skipIf(!throwawayServerUrl || !bundle || !site)(
     const children: Bun.Subprocess[] = [];
     let proxy: ReturnType<typeof Bun.serve> | undefined;
     try {
-      await db.client.query(ledgerSchema);
-      await db.client.query(
-        "INSERT INTO p2party_ledger.chain VALUES(true,$1,$2,0)",
-        [
-          Buffer.from(pilot.chainId.slice(2), "hex"),
-          Buffer.from(pilot.ledgerGenesis.slice(2), "hex"),
-        ],
-      );
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       const makeProcess = (file: string, env: Record<string, string>) => {
         const proc = Bun.spawn([process.execPath, resolve(bundle!, file)], {
@@ -70,23 +60,6 @@ test.skipIf(!throwawayServerUrl || !bundle || !site)(
         });
         ports.push(port);
       }
-      const receiver = join(dir, "receivers.json");
-      await Bun.write(
-        receiver,
-        JSON.stringify([
-          {
-            type: "p2party.payment-request",
-            version: 2,
-            chainId: pilot.chainId,
-            genesis: pilot.genesisFileSha256,
-            weight: "0x1",
-            recipient: {
-              suite: 1,
-              commitment: "0x" + randomBytes(64).toString("hex"),
-            },
-          },
-        ]),
-      );
       const workers: number[] = [];
       for (let i = 0; i < 2; i++) {
         const port = await availablePort();
@@ -94,7 +67,7 @@ test.skipIf(!throwawayServerUrl || !bundle || !site)(
           DATABASE_URL: db.url,
           RENDEZVOUS_PORT: String(port),
           RENDEZVOUS_STORE_PORTS: ports.join(","),
-          RENDEZVOUS_RECEIVERS: receiver,
+          RENDEZVOUS_RECEIVERS: "",
         });
         workers.push(port);
       }

@@ -1,11 +1,13 @@
 {% for origin in rendezvous_public.stores %}
 {{ origin | regex_replace('^https://', '') }} {
+{% if with_hazel %}
     @ledger path /rpc /rpc/health
     handle @ledger {
         reverse_proxy 127.0.0.1:{{ (signaling_ports | default([app_port]) | first) if loop.first else replica_port }} {
             header_up X-Real-IP {remote_host}
         }
     }
+{% endif %}
     handle {
         reverse_proxy {% for port in rendezvous_gateway_ports %}127.0.0.1:{{ port }} {% endfor %}{
             lb_policy round_robin

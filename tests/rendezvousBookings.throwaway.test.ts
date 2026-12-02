@@ -34,17 +34,12 @@ test("rotation drains reservations across month and year boundaries", () => {
 });
 const local = test.skipIf(!throwawayServerUrl);
 local(
-  "two gateways enforce the same seats, store budgets, expiry and sponsored quota",
+  "two gateways without Hazel enforce the same seats, store budgets, expiry and sponsored quota",
   async () => {
     const db = await freshDatabase([]),
       first = new Bookings(db.url, 1, 2),
       second = new Bookings(db.url, 1, 2);
     try {
-      await db.client.query(ledgerSchema);
-      await db.client.query(
-        "INSERT INTO p2party_ledger.chain VALUES(true,$1,$2,0)",
-        [raw(pilot.chainId), raw(pilot.ledgerGenesis)],
-      );
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await Promise.all([first.initialize(), second.initialize()]);
       const checkout = key();
@@ -240,6 +235,52 @@ local(
   },
 );
 
+local("only paid checkouts require the pinned Hazel ledger", async () => {
+  const db = await freshDatabase([]);
+  const bookings = new Bookings(db.url);
+  const receiver = {
+    suite: 1,
+    commitment: "0x" + randomBytes(64).toString("hex"),
+  };
+  const checkout = key();
+  try {
+    await db.client.query("CREATE SCHEMA p2party_rendezvous");
+    await bookings.initialize([receiver]);
+    const paid = () => bookings.reserve(checkout, pilot.price, pilot.price);
+    await expect(paid()).rejects.toMatchObject({ status: 503 });
+    await db.client.query(ledgerSchema);
+    await db.client.query(
+      "INSERT INTO p2party_ledger.chain VALUES(true,$1,$2,0)",
+      [raw(pilot.chainId), randomBytes(32)],
+    );
+    await expect(paid()).rejects.toMatchObject({ status: 503 });
+    expect(
+      (await db.client.query("SELECT id FROM p2party_rendezvous.bookings"))
+        .rows,
+    ).toEqual([]);
+    expect((await bookings.reserve(key(), 0, 0)).participants).toBeDefined();
+    await db.client.query("UPDATE p2party_ledger.chain SET genesis_hash=$1", [
+      raw(pilot.ledgerGenesis),
+    ]);
+    const quote = await paid();
+    expect(quote).toMatchObject({
+      price: pilot.price,
+      paymentRequest: { recipient: receiver },
+    });
+    await db.client.query("UPDATE p2party_ledger.chain SET chain_id=$1", [
+      randomBytes(32),
+    ]);
+    await expect(paid()).rejects.toMatchObject({ status: 503 });
+    await db.client.query("UPDATE p2party_ledger.chain SET chain_id=$1", [
+      raw(pilot.chainId),
+    ]);
+    expect(await paid()).toEqual(quote);
+  } finally {
+    await bookings.close();
+    await db.drop();
+  }
+});
+
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
   worker = process.env.P2PARTY_TEST_V2_WORKER,
   sha = process.env.P2PARTY_TEST_V2_SHA256;
@@ -363,11 +404,6 @@ local(
       first = new Bookings(db.url, 8, 8),
       second = new Bookings(db.url, 8, 8);
     try {
-      await db.client.query(ledgerSchema);
-      await db.client.query(
-        "INSERT INTO p2party_ledger.chain VALUES(true,$1,$2,0)",
-        [raw(pilot.chainId), raw(pilot.ledgerGenesis)],
-      );
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await Promise.all([first.initialize(), second.initialize()]);
       const slot = key(),

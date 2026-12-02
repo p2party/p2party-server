@@ -107,16 +107,6 @@ export class Bookings {
   async initialize(
     receivers: readonly { commitment: string; suite: number }[] = [],
   ) {
-    const chain = await this.pool.query(
-      "SELECT chain_id,genesis_hash FROM p2party_ledger.chain WHERE singleton",
-    );
-    if (
-      chain.rowCount !== 1 ||
-      "0x" + chain.rows[0].chain_id.toString("hex") !== this.network.chainId ||
-      "0x" + chain.rows[0].genesis_hash.toString("hex") !==
-        this.network.ledgerGenesis
-    )
-      throw Error("The rendezvous service requires the pinned Hazel ledger");
     for (const r of receivers) {
       if (
         !/^0x[0-9a-f]{128}$/.test(r.commitment) ||
@@ -135,6 +125,23 @@ export class Bookings {
           [Buffer.from(r.commitment.slice(2), "hex"), r.suite],
         );
     });
+  }
+  private async requirePaymentLedger(db: PoolClient) {
+    const chain = await db
+      .query<{ chain_id: Buffer; genesis_hash: Buffer }>(
+        "SELECT chain_id,genesis_hash FROM p2party_ledger.chain WHERE singleton",
+      )
+      .catch(() => undefined);
+    if (
+      chain?.rowCount !== 1 ||
+      "0x" + chain.rows[0].chain_id.toString("hex") !== this.network.chainId ||
+      "0x" + chain.rows[0].genesis_hash.toString("hex") !==
+        this.network.ledgerGenesis
+    )
+      throw new ServiceError(
+        503,
+        "Paid introductions require the pinned Hazel ledger. You can still create a free invitation.",
+      );
   }
   private async transaction<T>(op: (db: PoolClient) => Promise<T>) {
     const db = await this.pool.connect();
@@ -271,6 +278,7 @@ export class Bookings {
           409,
           "This checkout already has different terms.",
         );
+      if (price > 0) await this.requirePaymentLedger(db);
       if (!offer) {
         let recipient: Buffer | null = null,
           suite: number | null = null;

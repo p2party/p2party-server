@@ -2,7 +2,7 @@
 - name: Check this machine's toolchain before any host is contacted
   import_playbook: local-preflight.yml
 
-- name: Serve the two Hazel validators and their rendezvous stores
+- name: Serve hosted introductions with optional Hazel payments
   hosts: signaling_production
   become: true
   gather_facts: false
@@ -12,8 +12,8 @@
     - "{{ playbook_dir }}/../group_vars/all/vault.yml"
   vars:
     rendezvous_public: "{{ lookup('file', playbook_dir ~ '/../../rendezvous/pilot.json') | from_json }}"
-    bundle_files:
-      [store.mjs, libcrypto.wasm, gateway.mjs, run-store.sh, replica.mjs]
+    with_hazel: "{{ ledger_enabled | default(false) | bool }}"
+    bundle_files: "{{ ['store.mjs', 'libcrypto.wasm', 'gateway.mjs', 'run-store.sh'] + (['replica.mjs'] if with_hazel else []) }}"
     bundle_dir: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_BUILD') }}"
     replica_database: p2party_hazel_validator2
     replica_port: 5933
@@ -21,22 +21,21 @@
   tasks:
     - name: Confirm the pinned Bun runtime before selecting the store build
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-bun.yml"
-    - name: Require the tested build and public-only operator payment inventory
+    - name: Require the tested build and disjoint local listener ports
       ansible.builtin.assert:
         that:
           - bundle_dir | length > 0
-          - receiver_file | length > 0
-          - lookup('file',receiver_file) | from_json | length > 0
           - inventory_hostname in groups['applications']
-          - ledger_enabled | default(false) | bool
-          - ledger_chain_id == rendezvous_public.chainId
-          - replica_database != database.name and replica_database != database.user
+          - not receiver_file or with_hazel
+          - not receiver_file or lookup('file', receiver_file) | from_json | length > 0
+          - not with_hazel or ledger_chain_id == rendezvous_public.chainId
+          - not with_hazel or (replica_database != database.name and replica_database != database.user)
           - groups['databases_production'] | length == 1
           - rendezvous_gateway_ports | length > 0
           - rendezvous_gateway_ports | unique | length == rendezvous_gateway_ports | length
           - rendezvous_gateway_ports | select('integer') | list | length == rendezvous_gateway_ports | length
           - rendezvous_gateway_ports | min >= 1024 and rendezvous_gateway_ports | max <= 65535
-          - rendezvous_gateway_ports | intersect(([5911,5912,5920,replica_port] + signaling_ports)) | length == 0
+          - rendezvous_gateway_ports | intersect([5911,5912,5920] + ([replica_port] if with_hazel else []) + signaling_ports) | length == 0
     - name: Require the public inventory to contain only Hazel payment requests
       ansible.builtin.assert:
         that:
@@ -45,7 +44,7 @@
           - item.type == 'p2party.payment-request' and item.version == 2 and item.weight == '0x1'
           - item.chainId == rendezvous_public.chainId and item.genesis == rendezvous_public.genesisFileSha256
           - item.recipient.commitment is match('^0x[0-9a-f]{128}$')
-      loop: "{{ lookup('file',receiver_file) | from_json }}"
+      loop: "{{ (lookup('file', receiver_file) | from_json) if receiver_file else [] }}"
       no_log: true
     - name: Determine release identity from the tested artifacts
       ansible.builtin.stat:
@@ -86,7 +85,7 @@
         src: /etc/p2party-rendezvous/database-password
       register: gate_password
       no_log: true
-    - name: Provision a database role that can read confirmed payments and only write its own service schema
+    - name: Provision the introduction schema and grant payment reads only with Hazel enabled
       ansible.builtin.command:
         argv:
           [
@@ -109,27 +108,40 @@
           \gexec
           ALTER ROLE p2party_rendezvous PASSWORD '{{ gate_password.content | b64decode | trim }}';
           CREATE SCHEMA IF NOT EXISTS p2party_rendezvous AUTHORIZATION p2party_rendezvous;
+          {% if with_hazel %}
           GRANT USAGE ON SCHEMA p2party_ledger TO p2party_rendezvous;
           GRANT SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain TO p2party_rendezvous;
           GRANT SELECT(commitment,suite,weight,created) ON p2party_ledger.units TO p2party_rendezvous;
+          {% else %}
+          SELECT 'REVOKE SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain FROM p2party_rendezvous' WHERE to_regclass('p2party_ledger.chain') IS NOT NULL
+          \gexec
+          SELECT 'REVOKE SELECT(commitment,suite,weight,created) ON p2party_ledger.units FROM p2party_rendezvous' WHERE to_regclass('p2party_ledger.units') IS NOT NULL
+          \gexec
+          SELECT 'REVOKE USAGE ON SCHEMA p2party_ledger FROM p2party_rendezvous' WHERE to_regnamespace('p2party_ledger') IS NOT NULL
+          \gexec
+          {% endif %}
           COMMIT;
       delegate_to: "{{ groups['databases_production'][0] }}"
       no_log: true
     - name: Provision the separate Hazel replica database and its restricted login
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/hazel-replica-database.yml"
+      when: with_hazel
     - name: Install only public receiving commitments
       ansible.builtin.copy:
         src: "{{ receiver_file }}"
         dest: /etc/p2party-rendezvous/receivers.json
         mode: "0644"
       register: receive_config
+      when: receiver_file | length > 0
     - name: Configure the dedicated gateway
       ansible.builtin.copy:
         dest: /etc/p2party-rendezvous/gateway.env
         mode: "0600"
         content: |
           DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          {% if receiver_file %}
           RENDEZVOUS_RECEIVERS=/etc/p2party-rendezvous/receivers.json
+          {% endif %}
       register: gateway_config
       no_log: true
     - name: Configure each signed store origin and its own durable state
@@ -150,12 +162,7 @@
         src: "{{ playbook_dir }}/../templates/{{ item }}.j2"
         dest: "/etc/systemd/system/{{ item }}"
         mode: "0644"
-      loop:
-        [
-          "p2party-rendezvous-store@.service",
-          "p2party-rendezvous-gateway@.service",
-          p2party-hazel-replica.service,
-        ]
+      loop: "{{ ['p2party-rendezvous-store@.service', 'p2party-rendezvous-gateway@.service'] + (['p2party-hazel-replica.service'] if with_hazel else []) }}"
       register: service_units
     - name: Compare the currently selected files before switching release directories
       ansible.builtin.stat:
@@ -169,9 +176,9 @@
           {{ previous_artifacts.results[0].stat.checksum | default('') != local_artifacts.results[0].stat.checksum or
              previous_artifacts.results[1].stat.checksum | default('') != local_artifacts.results[1].stat.checksum or
              previous_artifacts.results[3].stat.checksum | default('') != local_artifacts.results[3].stat.checksum }}
-        replica_build_changed: "{{ previous_artifacts.results[4].stat.checksum | default('') != local_artifacts.results[4].stat.checksum }}"
+        replica_build_changed: "{{ with_hazel and previous_artifacts.results[4].stat.checksum | default('') != local_artifacts.results[4].stat.checksum }}"
         gateway_build_changed: "{{ previous_artifacts.results[2].stat.checksum | default('') != local_artifacts.results[2].stat.checksum }}"
-    - name: Select this exact build for the validator services
+    - name: Select the tested introduction build
       ansible.builtin.file:
         src: "{{ release_dir }}"
         dest: /opt/p2party-rendezvous/current
@@ -194,6 +201,7 @@
         state: "{{ 'restarted' if replica_build_changed or service_units.results[2].changed or replica_config.changed else 'started' }}"
         enabled: true
         daemon_reload: true
+      when: with_hazel
     - name: Require the replica to execute the source history before changing its public route
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ replica_port }}/rpc/health"
@@ -201,6 +209,7 @@
       until: replica_ready.status == 200 and replica_ready.json.role == 'replica' and replica_ready.json.sourceHeight == replica_ready.json.verifiedHeight and replica_ready.json.chainId == ledger_chain_id
       retries: 60
       delay: 2
+      when: with_hazel
     - name: Require a signed descriptor from each private store
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v1"
@@ -229,6 +238,12 @@
         state: reloaded
     - name: Inspect gateway units after Caddy is serving the new workers
       ansible.builtin.service_facts:
+    - name: Stop the managed Hazel replica when its role is disabled
+      ansible.builtin.systemd_service:
+        name: p2party-hazel-replica
+        state: stopped
+        enabled: false
+      when: not with_hazel and 'p2party-hazel-replica.service' in ansible_facts.services
     - name: Stop gateway instances removed from the configured pool
       ansible.builtin.systemd_service:
         name: "{{ item }}"
