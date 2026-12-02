@@ -14,11 +14,12 @@ locals {
   # These are the application's prerendered directories. Static assets and
   # the native association endpoints retain their exact paths.
   frontend_page_dirs = [
-    "/about", "/blog", "/changelog", "/developers", "/explorer", "/explorer/mainnet",
+    "/about", "/blind-chat", "/blind-chat/demo", "/blog", "/changelog", "/developers", "/explorer", "/explorer/mainnet",
     "/explorer/testnet", "/privacy-policy", "/protocol", "/r", "/roadmap", "/rooms",
     "/security", "/self-hosting", "/session-lab", "/terms-of-service", "/token",
     "/wallet", "/wallet/help", "/wallet/snapshot", "/whitepaper",
   ]
+  frontend_index_redirect_ref = "p2party_frontend_index_url"
   frontend_directory_match = format(
     "(http.host in {\"p2party.com\" \"www.p2party.com\"} and (http.request.uri.path in {%s} or (starts_with(http.request.uri.path, \"/blog/\") and not ends_with(http.request.uri.path, \"/\") and not (http.request.uri.path contains \".\"))))",
     join(" ", [for dir in local.frontend_page_dirs : jsonencode(dir)]),
@@ -85,6 +86,19 @@ resource "cloudflare_ruleset" "frontend_redirects" {
       }
     }
     }, {
+    ref         = local.frontend_index_redirect_ref
+    description = "Use one public URL for each HTML index document"
+    expression  = "(http.host in {\"p2party.com\" \"www.p2party.com\"} and ends_with(http.request.uri.path, \"/index.html\"))"
+    action      = "redirect"
+    enabled     = var.frontend_www_redirect_enabled
+    action_parameters = {
+      from_value = {
+        status_code           = 301
+        preserve_query_string = true
+        target_url            = { expression = "wildcard_replace(http.request.uri.path, \"*/index.html\", \"https://p2party.com$${1}/\")" }
+      }
+    }
+    }, {
     ref         = local.frontend_www_redirect_rule_ref
     description = "Upgrade HTTP and canonicalize www on the website hostnames"
     expression  = "(http.host eq \"www.p2party.com\" or (http.host eq \"p2party.com\" and not ssl))"
@@ -106,7 +120,7 @@ resource "cloudflare_ruleset" "frontend_redirects" {
       condition = alltrue([
         for ruleset in module.frontend_redirects_inventory[0].rulesets :
         ruleset.name == local.frontend_redirect_ruleset_name && alltrue([
-          for rule in ruleset.rules : contains([local.frontend_directory_redirect_ref, local.frontend_www_redirect_rule_ref], rule.ref)
+          for rule in ruleset.rules : contains([local.frontend_directory_redirect_ref, local.frontend_index_redirect_ref, local.frontend_www_redirect_rule_ref], rule.ref)
         ])
       ])
       error_message = "The single-redirect phase contains an unmanaged ruleset or additional rules. Preserve that existing configuration and reconcile Terraform ownership before enabling this resource; do not replace the phase with only the website redirects."

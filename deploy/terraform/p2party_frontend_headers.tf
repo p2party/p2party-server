@@ -4,6 +4,7 @@
 locals {
   frontend_response_ruleset_name = "p2party frontend response headers"
   frontend_response_rule_ref     = "p2party_frontend_security_headers"
+  frontend_dev_noindex_ref       = "p2party_dev_noindex"
   wallet_opener_rule_ref         = "p2party_wallet_opener_isolation"
   frontend_response_headers = {
     "Content-Security-Policy" = join("; ", [
@@ -53,7 +54,7 @@ resource "cloudflare_ruleset" "frontend_response_headers" {
 
   zone_id     = var.cloudflare_zone_id_p2party
   name        = local.frontend_response_ruleset_name
-  description = "Security response headers for p2party.com only"
+  description = "p2party frontend security and indexing headers"
   kind        = "zone"
   phase       = "http_response_headers_transform"
 
@@ -80,6 +81,15 @@ resource "cloudflare_ruleset" "frontend_response_headers" {
         "Cross-Origin-Opener-Policy" = { operation = "set", value = "same-origin" }
       }
     }
+    }, {
+    ref         = local.frontend_dev_noindex_ref
+    description = "Keep the development website out of search indexes"
+    expression  = "(http.host eq \"dev.p2party.com\")"
+    action      = "rewrite"
+    enabled     = var.frontend_response_headers_enabled
+    action_parameters = {
+      headers = { "X-Robots-Tag" = { operation = "set", value = "noindex" } }
+    }
   }]
 
   lifecycle {
@@ -89,7 +99,7 @@ resource "cloudflare_ruleset" "frontend_response_headers" {
       condition = alltrue([
         for ruleset in module.frontend_response_headers_inventory[0].rulesets :
         ruleset.name == local.frontend_response_ruleset_name && alltrue([
-          for rule in ruleset.rules : contains([local.frontend_response_rule_ref, local.wallet_opener_rule_ref], rule.ref)
+          for rule in ruleset.rules : contains([local.frontend_response_rule_ref, local.wallet_opener_rule_ref, local.frontend_dev_noindex_ref], rule.ref)
         ])
       ])
       error_message = "The response-header phase contains an unmanaged ruleset or additional rules. Preserve that existing configuration and reconcile Terraform ownership before enabling this resource."

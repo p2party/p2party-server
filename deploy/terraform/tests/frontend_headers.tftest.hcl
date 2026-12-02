@@ -131,7 +131,7 @@ run "wallet_opener_policy_applies_only_to_the_signer" {
 
   assert {
     condition = (
-      length(cloudflare_ruleset.frontend_response_headers[0].rules) == 2 &&
+      length(cloudflare_ruleset.frontend_response_headers[0].rules) == 3 &&
       cloudflare_ruleset.frontend_response_headers[0].rules[1].enabled &&
       cloudflare_ruleset.frontend_response_headers[0].rules[1].expression == "(http.host eq \"p2party.com\" and http.request.uri.path in {\"/wallet\" \"/wallet/\" \"/wallet/index.html\" \"/wallet/restore-wallet.html\"})" &&
       keys(cloudflare_ruleset.frontend_response_headers[0].rules[1].action_parameters.headers) == tolist(["Cross-Origin-Opener-Policy"]) &&
@@ -141,6 +141,14 @@ run "wallet_opener_policy_applies_only_to_the_signer" {
     )
     error_message = "Only the standalone signing documents on the apex should isolate their opener. Other site documents must retain the default policy."
   }
+  assert {
+    condition = (
+      cloudflare_ruleset.frontend_response_headers[0].rules[2].expression == "(http.host eq \"dev.p2party.com\")" &&
+      cloudflare_ruleset.frontend_response_headers[0].rules[2].action_parameters.headers["X-Robots-Tag"].value == "noindex"
+    )
+    error_message = "Only the development host gets a noindex header."
+  }
+
 }
 
 # The rule has been live on the apex since 2026-09-09 with both flags enabled.

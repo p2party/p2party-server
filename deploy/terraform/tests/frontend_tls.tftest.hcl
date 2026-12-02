@@ -125,9 +125,9 @@ run "website_redirects_to_https_apex_keeping_path_and_query" {
 
   assert {
     condition = (
-      length(cloudflare_ruleset.frontend_redirects[0].rules) == 2 &&
-      cloudflare_ruleset.frontend_redirects[0].rules[1].expression == "(http.host eq \"www.p2party.com\" or (http.host eq \"p2party.com\" and not ssl))" &&
-      cloudflare_ruleset.frontend_redirects[0].rules[1].action_parameters.from_value.target_url.expression == "concat(\"https://p2party.com\", http.request.uri.path)"
+      length(cloudflare_ruleset.frontend_redirects[0].rules) == 3 &&
+      cloudflare_ruleset.frontend_redirects[0].rules[2].expression == "(http.host eq \"www.p2party.com\" or (http.host eq \"p2party.com\" and not ssl))" &&
+      cloudflare_ruleset.frontend_redirects[0].rules[2].action_parameters.from_value.target_url.expression == "concat(\"https://p2party.com\", http.request.uri.path)"
     )
     error_message = "Canonical HTTPS pages must remain accessible while www and the HTTP apex upgrade to HTTPS."
   }
@@ -135,7 +135,7 @@ run "website_redirects_to_https_apex_keeping_path_and_query" {
   assert {
     condition = (
       startswith(cloudflare_ruleset.frontend_redirects[0].rules[0].expression, "(http.host in {\"p2party.com\" \"www.p2party.com\"}") &&
-      alltrue([for path in ["/about", "/changelog", "/developers", "/explorer/testnet", "/r", "/security", "/self-hosting", "/token", "/wallet/help", "/wallet/snapshot"] : strcontains(cloudflare_ruleset.frontend_redirects[0].rules[0].expression, jsonencode(path))]) &&
+      alltrue([for path in ["/about", "/blind-chat", "/blind-chat/demo", "/changelog", "/developers", "/explorer/testnet", "/r", "/security", "/self-hosting", "/token", "/wallet/help", "/wallet/snapshot"] : strcontains(cloudflare_ruleset.frontend_redirects[0].rules[0].expression, jsonencode(path))]) &&
       !strcontains(cloudflare_ruleset.frontend_redirects[0].rules[0].expression, "/.well-known") &&
       cloudflare_ruleset.frontend_redirects[0].rules[0].action_parameters.from_value.target_url.expression == "concat(\"https://p2party.com\", http.request.uri.path, \"/\")"
     )
@@ -147,6 +147,15 @@ run "website_redirects_to_https_apex_keeping_path_and_query" {
       r.enabled && r.action_parameters.from_value.status_code == 301 && r.action_parameters.from_value.preserve_query_string
     ])
     error_message = "Both managed rules must activate as permanent redirects that preserve query strings."
+  }
+
+  assert {
+    condition = (
+      cloudflare_ruleset.frontend_redirects[0].rules[1].ref == "p2party_frontend_index_url" &&
+      cloudflare_ruleset.frontend_redirects[0].rules[1].action_parameters.from_value.preserve_query_string &&
+      cloudflare_ruleset.frontend_redirects[0].rules[1].action_parameters.from_value.status_code == 301
+    )
+    error_message = "Index document aliases must redirect permanently and retain query parameters."
   }
 
   assert {

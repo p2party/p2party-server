@@ -1,5 +1,10 @@
 # Changelog
 
+## December 2 · Canonical website URLs
+
+Cloudflare redirects index-document aliases and blind-chat directories to their canonical HTTPS URLs. Only the development hostname receives the new noindex header.
+
+
 ## December 1 · Reusable hosted group invitations
 
 Concurrent guests can reserve separate sponsored introductions for one shared group link. The gateways coordinate through PostgreSQL. Only the guest who claimed an opening can mark it finished. A replacement host can find waiting guests after a handoff. [Gateway behavior](deploy/rendezvous/README.md#group-links)
