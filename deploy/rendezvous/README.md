@@ -1,5 +1,7 @@
 # Hazel validator services
 
+The anonymous descriptor response includes `X-P2Party-Server-Time-Ms`, the gateway's Unix time in milliseconds at response creation. The browser uses samples from both store origins to schedule encrypted introductions. Both hosted origins share an operator and a host clock. The gateway still enforces admission, metering and expiry on its own clock. Active seat responses report the remaining duration so a phone can show the countdown even when its clock differs.
+
 The two HTTPS origins in [pilot.json](pilot.json) each serve a separately keyed rendezvous store and a Hazel validator at `/rpc`. They share one machine, administrator, failure domain and voting identity. The browser reads the two signed settings together. Chat messages travel directly over WebRTC. The hosted gateway sees each connection address and can associate a booking with its two seats. [Browser flow](https://p2party.com/blind-chat/) · [Protocol and references](https://p2party.com/protocol/#blind-rendezvous)
 
 Compact stores offer an authenticated browser one GET per store per window for the complete signed checkpoint and five chunks. The gateway forwards the capability on the descriptor and charges the actual response bytes. Older clients still use individual reads. The booking clock starts when both people check in.

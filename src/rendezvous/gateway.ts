@@ -3,13 +3,13 @@ import { meetWaitSeconds } from "./seatNotifications";
 import { Bookings, ServiceError, pilot, validBearer } from "./bookings";
 
 const descriptorPath = "/.well-known/p2party-store/prototype-v1";
+const timeHeader = "x-p2party-server-time-ms";
 const storePrefix = "/p2party/prototype-v1/";
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "authorization, content-type, prefer",
-  "access-control-expose-headers":
-    "x-p2party-store, x-p2party-window-read, retry-after",
+  "access-control-expose-headers": `x-p2party-store, x-p2party-window-read, retry-after, ${timeHeader}`,
   "access-control-max-age": "600",
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
@@ -173,14 +173,22 @@ export function gateway(
           url.pathname === "/service/meet")
       ) {
         const seat = getBearer(request);
-        return json(
+        const access =
           url.pathname === "/service/meet"
             ? await bookings.meet(
                 seat,
                 request.signal,
                 request.headers.get("prefer") === "wait=" + meetWaitSeconds,
               )
-            : await bookings.activate(seat),
+            : await bookings.activate(seat);
+        // Keep the booking countdown independent of the device's wall clock.
+        return json(
+          "endsAt" in access
+            ? {
+                ...access,
+                remainingMs: Math.max(0, access.endsAt - Date.now()),
+              }
+            : access,
         );
       }
       const descriptor =
@@ -240,6 +248,8 @@ export function gateway(
         }
       }
       responseHeaders.set("content-length", String(count));
+      if (descriptor && upstream.ok)
+        responseHeaders.set(timeHeader, String(Date.now()));
       return new Response(body, {
         status: upstream.status,
         headers: responseHeaders,

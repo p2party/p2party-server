@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { Bookings, pilot, rotationPause } from "../src/rendezvous/bookings";
 import { gateway } from "../src/rendezvous/gateway";
@@ -63,6 +63,15 @@ local(
       ]);
       expect(record[0]).toEqual(record[1]);
       const seats = record[0].participants!;
+      const proxy = gateway(first, pilot.stores, [
+        "http://127.0.0.1:59991",
+        "http://127.0.0.1:59992",
+      ]);
+      const seatRequest = (path: string, seat: string) =>
+        new Request(pilot.stores[0] + "/service/" + path, {
+          method: "POST",
+          headers: { authorization: "Bearer " + seat },
+        });
       expect(await hostWake).toEqual(seats);
       expect(seats.host).not.toBe(seats.guest);
       expect(await second.findSponsored(checkout)).toEqual(seats);
@@ -77,6 +86,11 @@ local(
       });
       const pending = await first.activate(seats.host, true);
       expect(pending).toMatchObject({ waiting: true });
+      const waiting = await (
+        await proxy(seatRequest("meet", seats.host))
+      ).json();
+      expect(waiting).toMatchObject(pending);
+      expect(waiting).not.toHaveProperty("remainingMs");
       expect(await second.activate(seats.host, true)).toEqual(pending);
       const unsent = await db.client.query(
         "SELECT used, ends_at FROM p2party_rendezvous.bookings JOIN p2party_rendezvous.seats ON booking=p2party_rendezvous.bookings.id",
@@ -108,6 +122,20 @@ local(
       if (!("endsAt" in hostAccess) || !("endsAt" in reunited))
         throw Error("Pair failed to activate");
       expect(reunited.endsAt).toBe(hostAccess.endsAt);
+      for (const path of ["meet", "activate"]) {
+        const before = Date.now();
+        const response = await proxy(seatRequest(path, seats.host));
+        const after = Date.now();
+        const active = await response.json();
+        expect(response.status).toBe(200);
+        expect(active).toMatchObject(hostAccess);
+        expect(active.remainingMs).toBeGreaterThanOrEqual(
+          hostAccess.endsAt - after,
+        );
+        expect(active.remainingMs).toBeLessThanOrEqual(
+          hostAccess.endsAt - before,
+        );
+      }
       expect(
         await Promise.race([
           pendingGuest,
@@ -134,10 +162,34 @@ local(
         Array.from({ length: 34 }, debit),
       );
       expect(attempts.filter((x) => x.status === "fulfilled")).toHaveLength(32);
-      const proxy = gateway(first, pilot.stores, [
-        "http://127.0.0.1:59991",
-        "http://127.0.0.1:59992",
-      ]);
+      const timeHeader = "x-p2party-server-time-ms";
+      const upstream = spyOn(globalThis, "fetch");
+      try {
+        for (const origin of pilot.stores) {
+          const descriptor = new Request(
+            origin + "/.well-known/p2party-store/prototype-v1",
+          );
+          upstream.mockResolvedValueOnce(
+            new Response("descriptor", { headers: { [timeHeader]: "0" } }),
+          );
+          const before = Date.now();
+          const response = await proxy(descriptor);
+          const time = Number(response.headers.get(timeHeader));
+          expect(response.status).toBe(200);
+          expect(time).toBeGreaterThanOrEqual(before);
+          expect(time).toBeLessThanOrEqual(Date.now());
+          expect(
+            response.headers.get("access-control-expose-headers")?.split(", "),
+          ).toContain(timeHeader);
+          expect(await response.text()).toBe("descriptor");
+          upstream.mockResolvedValueOnce(
+            new Response(null, { status: 503, headers: { [timeHeader]: "0" } }),
+          );
+          expect((await proxy(descriptor)).headers.has(timeHeader)).toBe(false);
+        }
+      } finally {
+        upstream.mockRestore();
+      }
       const exhausted = await proxy(
         new Request(pilot.stores[0] + "/service/reserve", {
           method: "POST",
