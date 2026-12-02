@@ -1,9 +1,12 @@
 # Changelog
 
+## [0.9.0] — 2026-12-02
+
+Named rooms can authenticate Ed25519, ML-DSA-65 or SLH-DSA-SHA2-192s over the same socket challenge. Operators can retire any suite at login. A schema migration preserves routing and membership for tagged signing identities across worker restarts. [Wire format and operator settings](README.md#signing-identities)
+
 ## December 2 · Canonical website URLs
 
 Cloudflare redirects index-document aliases and blind-chat directories to their canonical HTTPS URLs. Only the development hostname receives the new noindex header.
-
 
 ## December 1 · Reusable hosted group invitations
 

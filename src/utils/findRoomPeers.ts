@@ -1,3 +1,4 @@
+import { isSigningIdentity } from "./signalingIdentity";
 import { prisma as sharedPrisma } from "../prismaClient";
 
 import type { ProcessPrismaClient } from "../prismaClient";
@@ -41,7 +42,7 @@ const findRoomTargetWithClient = async (
 ): Promise<RoomTarget | undefined> => {
   const isCurrentSource = () =>
     ws.data.peerId === fromPeerId &&
-    ws.data.publicKey.length === 64 &&
+    isSigningIdentity(ws.data.publicKey) &&
     isCurrentVerifiedSocket(clients, ws);
 
   try {

@@ -1,3 +1,4 @@
+import { isSigningIdentity } from "./signalingIdentity";
 import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
 import { chargeCreation } from "../db/creationWindow";
@@ -26,7 +27,7 @@ const IDENTITY_ADMISSION_REFUSED = "Identity admission capacity reached";
  * is the same whether or not the key has an identity row.
  */
 export const provisionalPeerId = (publicKey: string): string => {
-  if (!/^[0-9a-f]{64}$/.test(publicKey))
+  if (!isSigningIdentity(publicKey))
     throw new Error("Invalid identity public key");
   const bytes = createHash("sha256")
     .update("p2party/signaling/peer-id/v1\0")

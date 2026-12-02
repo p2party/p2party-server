@@ -1,3 +1,4 @@
+import type { SignalingIdentityPolicy } from "./signalingIdentity";
 import handleInterval from "./handleInterval";
 import { isRoomLocator } from "./roomIdentifier";
 import { isUUID, isHexadecimal } from "./formats";
@@ -214,6 +215,7 @@ const handleMessage = async (
   message: P2PartyWSMsg,
   events: P2PartyWSEvents,
   signalingHost = process.env.SIGNALING_HOST,
+  identityPolicy?: SignalingIdentityPolicy,
 ) => {
   try {
     const serialized = message.toString();
@@ -284,20 +286,17 @@ const handleMessage = async (
           ]) &&
           isProtocolV5(msg.protocolVersion) &&
           typeof msg.publicKey === "string" &&
-          /^[0-9a-f]{64}$/.test(msg.publicKey) &&
           typeof msg.challenge === "string" &&
           typeof msg.signature === "string" &&
           isHexadecimal(msg.challenge) &&
-          msg.challenge.length === 64 &&
-          isHexadecimal(msg.signature) &&
-          msg.signature.length === 128
+          msg.challenge.length === 64
         ) {
           const authenticated = await handleChallenge(
             msg.publicKey,
             ws,
             msg.challenge,
             msg.signature,
-            { signalingHost },
+            { signalingHost, identityPolicy },
           );
           if (authenticated) {
             if (

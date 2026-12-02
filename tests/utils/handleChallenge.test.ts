@@ -1,3 +1,19 @@
+import {
+  contactSuites,
+  fingerprint,
+  signingIdentityId,
+} from "../../vendor/p2party-contact-verifier/contact-verifier.mjs";
+import {
+  openNativeKey,
+  verifyNativeSignature,
+} from "../../clients/evm/native/wallet.mjs";
+import { VerifierBusyError } from "../../src/ledger/v2/verifierPool";
+import { loginProof } from "../../src/utils/loginProof";
+import {
+  signalingIdentityConfig,
+  openSignalingIdentityPolicy,
+  type SignalingIdentityPolicy,
+} from "../../src/utils/signalingIdentity";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { provisionalPeerId } from "../../src/utils/peerIdentity";
 import { describe, expect, spyOn, test } from "bun:test";
@@ -49,6 +65,157 @@ const fakeSocket = () => {
   };
 };
 
+describe("named room identity signing policy", () => {
+  const pinnedWorker = {
+    LEDGER_V2_WORKER: "/test/pinned-native-worker",
+    LEDGER_V2_SHA256: "00".repeat(32),
+  };
+
+  test("invalid policies refuse startup and selected PQ suites require the native verifier", () => {
+    expect([...signalingIdentityConfig({}).suites]).toEqual(["Ed25519"]);
+    for (const suites of ["", "unknown", "Ed25519,Ed25519", "Ed25519,"]) {
+      expect(() =>
+        signalingIdentityConfig({
+          ...pinnedWorker,
+          SIGNALING_IDENTITY_SUITES: suites,
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      signalingIdentityConfig({ SIGNALING_IDENTITY_SUITES: "ML-DSA-65" }),
+    ).toThrow("pinned");
+    expect([...signalingIdentityConfig(pinnedWorker).suites]).toEqual([
+      "Ed25519",
+      "ML-DSA-65",
+      "SLH-DSA-SHA2-192s",
+    ]);
+  });
+
+  test("an operator can retire Ed25519 without running an Ed25519 verification", async () => {
+    const socket = fakeSocket();
+    const nonce = "cd".repeat(32);
+    createFreshSocketChallenge(socket.ws.data, nonce, CHALLENGE_ID);
+    let attempts = 0;
+    expect(
+      await handleChallenge(KEY, socket.ws, nonce, "aa".repeat(64), {
+        signalingHost: "example.com",
+        identityPolicy: { suites: new Set(["ML-DSA-65"]) },
+        verifySignature: async () => {
+          attempts++;
+          return true;
+        },
+      }),
+    ).toBe(false);
+    expect(attempts).toBe(0);
+    expect(socket.closeArgs[0]?.code).toBe(1008);
+  });
+
+  for (const suite of ["ML-DSA-65", "SLH-DSA-SHA2-192s"] as const) {
+    test(
+      suite +
+        " browser signatures authenticate only their pinned identity, nonce and host",
+      async () => {
+        const host = "example.com";
+        const nonce = "cd".repeat(32);
+        const spec = contactSuites[suite];
+        const key = openNativeKey(spec.id, new Uint8Array(spec.seed).fill(42));
+        const identity = signingIdentityId({
+          suite,
+          fingerprint: await fingerprint(suite, key.publicKey),
+        });
+        const socket = () => {
+          const client = fakeSocket();
+          createFreshSocketChallenge(client.ws.data, nonce, CHALLENGE_ID);
+          return client;
+        };
+        // The C worker, when provided, exercises the same binary IPC and configuration as production.
+        const native =
+          process.env.P2PARTY_TEST_V2_WORKER &&
+          (await openSignalingIdentityPolicy(
+            signalingIdentityConfig({
+              LEDGER_V2_WORKER: process.env.P2PARTY_TEST_V2_WORKER,
+              LEDGER_V2_SHA256: process.env.P2PARTY_TEST_V2_SHA256,
+            }),
+          ));
+        let attempts = 0;
+        const policy: SignalingIdentityPolicy = {
+          suites: new Set([suite]),
+          verifyPostQuantum: async (check) => {
+            attempts++;
+            return native
+              ? native.verifyPostQuantum!(check)
+              : verifyNativeSignature(
+                  check.suite,
+                  check.signature,
+                  check.message,
+                  check.publicKey,
+                  check.context,
+                );
+          },
+        };
+        try {
+          const digest = new Uint8Array(
+            await crypto.subtle.digest("SHA-512", loginProof(host, nonce)),
+          );
+          const signature = key.sign(
+            digest,
+            new TextEncoder().encode("p2party/signaling/login-proof/v1"),
+          );
+          const proof = Buffer.concat([
+            Uint8Array.of(spec.id),
+            key.publicKey,
+            signature,
+          ]).toString("hex");
+          const verify = (id: string, value: string, authority = host) =>
+            handleChallenge(id, socket().ws, nonce, value, {
+              signalingHost: authority,
+              identityPolicy: policy,
+            });
+          expect(await verify(identity, proof)).toMatchObject({
+            type: "challenge",
+            peerId: provisionalPeerId(identity),
+          });
+          expect(attempts).toBe(1);
+          expect(
+            await verify(
+              identity.slice(0, -2) + (identity.endsWith("00") ? "11" : "00"),
+              proof,
+            ),
+          ).toBe(false);
+          expect(await verify(identity, proof.slice(0, -2))).toBe(false);
+          expect(await verify(KEY, proof)).toBe(false);
+          expect(attempts).toBe(1);
+          expect(await verify(identity, proof, "other.example.com")).toBe(
+            false,
+          );
+          expect(attempts).toBe(2);
+          const busySocket = socket();
+          const result = await handleChallenge(
+            identity,
+            busySocket.ws,
+            nonce,
+            proof,
+            {
+              signalingHost: host,
+              identityPolicy: {
+                suites: policy.suites,
+                verifyPostQuantum: async () => {
+                  throw new VerifierBusyError();
+                },
+              },
+            },
+          );
+          expect(result).toBe(false);
+          expect(busySocket.closeArgs[0]?.code).toBe(1013);
+        } finally {
+          key.lock();
+          if (native) await native.close();
+        }
+      },
+      60_000,
+    );
+  }
+});
 describe("WebSocket-bound challenge verification", () => {
   test("valid proof yields the exact challenge-success shape without emitting before the routing claim", async () => {
     const socket = fakeSocket();

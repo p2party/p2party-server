@@ -19,7 +19,7 @@ Community voting is a separate ledger application under design. A cooperative co
 Hazel, originally Testnet 1, uses its existing genesis and switches payment rules automatically at height 4. The first ordinary payment from an older unit proves ownership and pays the recipient. Wallets may stay offline throughout. [Wire format, replay and prior art](src/ledger/v2/TESTNET1.md) · [Wallet](https://p2party.com/wallet/)
 
 The protocol-v5 signaling server for p2party WebRTC room meshes. It
-authenticates each WebSocket with a fresh Ed25519 challenge, coordinates room
+authenticates each WebSocket with a fresh signing challenge, coordinates room
 membership, and forwards bounded WebRTC descriptions and ICE candidates only
 between authenticated peers in the same room.
 
@@ -721,16 +721,24 @@ ws://localhost:3001/ws
 ```
 
 The URL carries no identity key. The server sends an `authChallenge` on open.
-The client replies with its Ed25519 public key and socket-bound proof. Admitted
+The client replies with its signing identity and a proof bound to that socket. Admitted
 upgrades containing the former `publickey` parameter close immediately with
 code 1003 and the version refusal. Both reference Caddy loggers drop request URIs.
+
+### Signing identities
+
+The same challenge accepts Ed25519, ML-DSA-65 and SLH-DSA-SHA2-192s. An Ed25519 identity sends its 32-byte public key and a 64-byte signature. A post-quantum identity sends a one-byte suite identifier and a SHA-256 commitment to its public key. Its proof supplies the suite, full public key and signature. The verifier checks the commitment and authenticates a SHA-512 digest of the host and socket nonce with the signing context `p2party/signaling/login-proof/v1`. Reconnecting requires a fresh proof. Changing the signing algorithm creates a different peer identity.
+
+Set `SIGNALING_IDENTITY_SUITES` to a comma-separated list such as `ML-DSA-65,SLH-DSA-SHA2-192s` to refuse Ed25519 at login. With no override, a signaling worker offers Ed25519 and enables both post-quantum suites when its native worker is pinned through `LEDGER_V2_WORKER` and `LEDGER_V2_SHA256`. A signaling-only host can use those same two settings. Each signaling process opens two bounded native verification processes independently of Hazel’s payments. A busy verifier asks the client to retry. An unsupported or disabled suite cannot authenticate.
+
+The SDK owns the canonical encoding, fingerprint domain and proof parser. To update the standalone verifier, run `tools/sync-contact-verifier.sh <sdk.tgz> <release-sha256>` with the published SDK archive and its verified checksum. The server bundles the resulting ESM entry and uses its public declarations for type checking.
 
 Every client frame except `pong` carries `protocolVersion: 5`.
 Authenticated requests carry the socket-bound `fromPeerId`.
 
 | Client message   | Purpose                                                                |
 | ---------------- | ---------------------------------------------------------------------- |
-| `challenge`      | Prove possession of the Ed25519 identity key for this socket.          |
+| `challenge`      | Prove possession of the selected identity key for this socket.         |
 | `room`           | Create or join the room represented by a 128-hex room locator.         |
 | `leaveRoom`      | Idempotently remove this authenticated peer from one room.             |
 | `peers`          | Request introductions and optionally a correlated membership snapshot. |
@@ -1105,15 +1113,15 @@ The server sends a fresh 32-byte nonce on each admitted socket.
 
 The client signs the UTF-8 bytes of `p2party-signaling-auth-v2`, one zero byte,
 the UTF-8 bytes of its lowercased WebSocket URL.host (including any non-default
-port), one zero byte, then the 32 raw nonce bytes. The server verifies the
-Ed25519 signature for its configured `SIGNALING_HOST`.
+port), one zero byte, then the 32 raw nonce bytes. The server reconstructs these bytes using its configured `SIGNALING_HOST`.
+An Ed25519 key signs them directly.
 
 ```json
 {
   "type": "challenge",
-  "publicKey": "<64 lowercase hex>",
+  "publicKey": "<signing identity in lowercase hex>",
   "challenge": "<same 64 lowercase hex>",
-  "signature": "<128 lowercase hex>",
+  "signature": "<socket proof in lowercase hex>",
   "protocolVersion": 5
 }
 ```
@@ -1284,7 +1292,7 @@ The Postgres schema is [`prisma/schema.prisma`](prisma/schema.prisma): four
 models plus the implicit `PeerRooms` join table. The running server writes all
 of them except `Challenge`.
 
-- **`Peer`** — one row per Ed25519 identity public key, holding that key, a
+- **`Peer`** — one row per signing identity, holding its compact identifier, a
   stable peer id, `lastPing`, and the routing claim: `serverId`, which process
   currently holds the socket, and `socketGeneration`, which of its sockets
   does, or both null; `lastSocketGeneration` keeps the generation of its last
@@ -1424,7 +1432,7 @@ The coturn host runs with `stun-only`. It answers address lookups. The signaling
 
 ## Privacy boundary
 
-The server sees each client's Ed25519 identity public key, the room locator a
+The server sees each client's signing algorithm and public key at login, the room locator a
 client joins with, which peer ids share a room, the WebRTC descriptions and ICE
 candidates it relays — which carry IP addresses — and the timing of all of it.
 

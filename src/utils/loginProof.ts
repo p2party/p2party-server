@@ -13,7 +13,10 @@ export const requireSignalingHost = (value: string | undefined): string => {
   throw new Error("SIGNALING_HOST must contain the public WebSocket URL.host");
 };
 
-export const loginProof = (host: string, nonceHex: string): Uint8Array =>
+export const loginProof = (
+  host: string,
+  nonceHex: string,
+): Uint8Array<ArrayBuffer> =>
   new Uint8Array(
     Buffer.concat([
       Buffer.from(`p2party-signaling-auth-v2\0${host}\0`, "utf8"),

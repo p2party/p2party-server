@@ -1,3 +1,10 @@
+import { VerifierBusyError } from "../ledger/v2/verifierPool";
+import {
+  checkContactProof,
+  isContactProofHex,
+  readSigningIdentityId,
+} from "../../vendor/p2party-contact-verifier/contact-verifier.mjs";
+import { ed25519Only, type SignalingIdentityPolicy } from "./signalingIdentity";
 import { loginProof, requireSignalingHost } from "./loginProof";
 import { provisionalPeerId } from "./peerIdentity";
 import ondemos from "@ondemos/core";
@@ -25,33 +32,14 @@ type VerifySignature = (
 
 export interface ChallengeVerificationOptions {
   signalingHost?: string;
+  identityPolicy?: SignalingIdentityPolicy;
   verifySignature?: VerifySignature;
 }
 
-const hexBytes = (value: string): Uint8Array => {
-  if (!/^(?:[0-9a-f]{2})+$/.test(value))
-    throw new Error("Authentication proof is not canonical hex");
-  return Uint8Array.from(
-    value.match(/.{2}/g)!.map((byte) => Number.parseInt(byte, 16)),
-  );
-};
-
 /**
- * Reject one challenge/signature-response attempt.
- *
- * Only `permanent` gets `PERMANENT_CLOSE_CODE`: a signature that genuinely
- * fails to verify is the one case here that proves the client does not hold
- * the key, so retrying can never succeed. Every other caller of this
- * function is not that -- a stale/mismatched challenge also fires for a
- * legitimate duplicate or late "challenge" frame on an already-verified or
- * already-authenticating socket (not a credentials verdict at all), a
- * malformed signature encoding is a fixable client-side bug, and an
- * exception from the verification library itself could be transient -- so
- * those close bare, leaving the client's reconnect ladder free to retry.
- *
- * close(), never terminate(), in both cases: terminate() can drop the
- * ws.send() error frame above it before it reaches the wire, which is
- * exactly the frame a rejected client needs to see.
+ * Deliver the refusal before closing. A failed cryptographic verdict or a
+ * retired suite ends retries. A stale challenge, malformed frame or local
+ * verification fault lets the client open another socket.
  */
 const rejectAuthentication = (
   ws: P2PartyWSClient,
@@ -91,21 +79,54 @@ const handleChallenge = async (
       "Challenge is not the fresh challenge bound to this WebSocket",
       false,
     );
-  if (!/^[0-9a-f]{128}$/.test(signature))
+  const identity = readSigningIdentityId(publicKey);
+  const credential = identity?.credential;
+  if (
+    !identity ||
+    !(credential
+      ? isContactProofHex(signature) &&
+        signature.startsWith(publicKey.slice(0, 2))
+      : /^[0-9a-f]{128}$/.test(signature))
+  )
     return rejectAuthentication(ws, "Challenge signature is malformed", false);
+  const policy = options.identityPolicy ?? ed25519Only;
+  if (!policy.suites.has(credential?.suite ?? "Ed25519"))
+    return rejectAuthentication(
+      ws,
+      "This signaling server has disabled that identity signing algorithm",
+      true,
+    );
 
   ws.data.isAuthenticating = true;
   try {
-    const verification = await (options.verifySignature ?? ondemos.verify)(
-      loginProof(
-        requireSignalingHost(
-          options.signalingHost ?? process.env.SIGNALING_HOST,
-        ),
-        challenge,
-      ),
-      hexBytes(signature),
-      hexBytes(publicKey),
+    const message = loginProof(
+      requireSignalingHost(options.signalingHost ?? process.env.SIGNALING_HOST),
+      challenge,
     );
+    const proof = Uint8Array.fromHex(signature);
+    const verification = credential
+      ? await checkContactProof(
+          "login",
+          proof,
+          credential,
+          new Uint8Array(await crypto.subtle.digest("SHA-512", message)),
+          (suite, signature, digest, publicKey, context) => {
+            if (!policy.verifyPostQuantum)
+              throw new Error("Native signing verifier unavailable");
+            return policy.verifyPostQuantum({
+              suite,
+              signature,
+              message: digest,
+              publicKey,
+              context,
+            });
+          },
+        )
+      : await (options.verifySignature ?? ondemos.verify)(
+          message,
+          proof,
+          Uint8Array.fromHex(publicKey),
+        );
     if (!verification)
       return rejectAuthentication(
         ws,
@@ -123,6 +144,10 @@ const handleChallenge = async (
     } satisfies WebSocketMessageSuccessfulChallenge;
   } catch (error) {
     ws.data.isAuthenticating = false;
+    if (error instanceof VerifierBusyError) {
+      ws.close(1013, "Signing verifier busy; retry");
+      return false;
+    }
     // The library's own text stays in the operator log: it describes the
     // server, not the client's proof.
     console.error("Challenge verification failed", describeError(error));

@@ -1,4 +1,4 @@
-import rekeyStatement from "../../prisma/migrations/20261127000000_rekey_peers_to_derived_ids/migration.sql" with { type: "text" };
+import rekeyStatement from "../../prisma/migrations/20261202000000_tagged_signing_identities/migration.sql" with { type: "text" };
 
 import pg from "pg";
 import databaseDeadlines from "./deadlines.json";
@@ -22,6 +22,7 @@ export const BUILD_MIGRATIONS: readonly string[] = [
   "20261128201500_creation_windows",
   "20261128203000_order_pending_signals",
   "20261129100000_last_socket_generation",
+  "20261202000000_tagged_signing_identities",
 ];
 
 /**

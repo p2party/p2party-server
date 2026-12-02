@@ -1,3 +1,4 @@
+import { isSigningIdentity } from "./signalingIdentity";
 import crypto from "node:crypto";
 
 import {
@@ -103,8 +104,6 @@ export const REPLACED_SESSION_CLOSE_REASON =
  */
 export const MALFORMED_PROTOCOL_CLOSE_CODE = BUILD_MISMATCH_CLOSE_CODE;
 
-const isCanonicalPublicKey = (value: string): boolean =>
-  /^[0-9a-f]{64}$/.test(value);
 const isUuid = (value: string): boolean =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
@@ -185,7 +184,7 @@ export const registerVerifiedSocket = <T extends ReplaceableSocketAuthClient>(
 ): boolean => {
   if (
     !ws.data.isVerified ||
-    !isCanonicalPublicKey(ws.data.publicKey) ||
+    !isSigningIdentity(ws.data.publicKey) ||
     !isUuid(ws.data.peerId)
   )
     return false;
@@ -344,7 +343,7 @@ export const activateVerifiedSocket = async <
   if (
     ws.readyState !== 1 ||
     !ws.data.isVerified ||
-    !isCanonicalPublicKey(ws.data.publicKey) ||
+    !isSigningIdentity(ws.data.publicKey) ||
     !isUuid(peerId)
   ) {
     ws.data.isVerified = false;

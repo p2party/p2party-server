@@ -1,3 +1,4 @@
+import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import { requireSignalingHost } from "./utils/loginProof";
 import {
   admission,
@@ -86,6 +87,7 @@ export class P2PartyWS {
     ) => Promise<Response>,
     canServe: () => boolean = () => true,
     ledgerBodyBytes = 68 * 1024,
+    identityPolicy?: SignalingIdentityPolicy,
   ) {
     this.server = Bun.serve({
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
@@ -291,7 +293,7 @@ export class P2PartyWS {
       ws: P2PartyWSClient,
       message: P2PartyWSMsg,
     ) {
-      return handleMessage(ws, message, events, signalingHost);
+      return handleMessage(ws, message, events, signalingHost, identityPolicy);
     }
   }
 

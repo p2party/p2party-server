@@ -274,19 +274,30 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
     database = await freshDatabase();
     // A row an unsupported writer (a server before 0.1.4) left with a random
     // id after the migration: the start re-keys it before the listener opens.
-    const key = "ab".repeat(32);
+    const keys = [
+      "ab".repeat(32),
+      "01" + "ab".repeat(32),
+      "02" + "ab".repeat(32),
+    ];
+    for (const key of keys) {
+      await database.client.query(
+        'INSERT INTO "Peer" (id, "updatedAt", "lastPing", "publicKey") VALUES ($1, now(), 0, $2)',
+        [crypto.randomUUID(), key],
+      );
+    }
+    const unknownId = crypto.randomUUID();
     await database.client.query(
-      `INSERT INTO "Peer" (id, "updatedAt", "lastPing", "publicKey")
-       VALUES ('0b5e0f2a-7d0c-4c55-9a3e-1f0d2c3b4a59', now(), 0, $1)`,
-      [key],
+      'INSERT INTO "Peer" (id, "updatedAt", "lastPing", "publicKey") VALUES ($1, now(), 0, $2)',
+      [unknownId, "f0" + "ab".repeat(32)],
     );
     const expected = await start(database.url);
     expect(expected.listening).toBe(true);
     expect(refusalLine(expected.stderr)).toBeUndefined();
     const { rows } = await database.client.query<{ id: string }>(
-      `SELECT id FROM "Peer" WHERE "publicKey" = $1`,
-      [key],
+      'SELECT id FROM "Peer"',
     );
-    expect(rows).toEqual([{ id: provisionalPeerId(key) }]);
+    expect(rows.map((row) => row.id).sort()).toEqual(
+      [...keys.map(provisionalPeerId), unknownId].sort(),
+    );
   }, 60_000);
 });

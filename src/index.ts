@@ -1,3 +1,7 @@
+import {
+  signalingIdentityConfig,
+  openSignalingIdentityPolicy,
+} from "./utils/signalingIdentity";
 import { ledgerConfig } from "./ledger/config";
 import { LedgerStore } from "./ledger/store";
 import { ledgerBodyLimit, ledgerRpc } from "./ledger/rpc";
@@ -31,6 +35,7 @@ if (
   throw new Error("PORT must be an integer between 1 and 65535");
 const signalingHost = requireSignalingHost(process.env.SIGNALING_HOST);
 const configuredLedger = ledgerConfig(process.env);
+const identityConfig = signalingIdentityConfig(process.env);
 
 // The service manager loads the staged EnvironmentFile and runs this exact
 // binary as the worker. Module initialization also validates the database
@@ -97,6 +102,7 @@ const ledger = configuredLedger
   ? new LedgerStore(configuredLedger, process.env.DATABASE_URL!)
   : undefined;
 if (ledger) await ledger.initialize();
+const identityPolicy = await openSignalingIdentityPolicy(identityConfig);
 let wsServer: P2PartyWS | undefined;
 const workerLease = await startWorkerLease(prisma, () => wsServer?.fence());
 await initPubSub();
@@ -109,6 +115,7 @@ wsServer = new P2PartyWS(
   ledger && ledgerRpc(ledger),
   workerLease.allowsTraffic,
   ledger && ledgerBodyLimit(ledger.config),
+  identityPolicy,
 );
 
 // Release this instance's peer claims and routing rows on the way out, so a
@@ -130,6 +137,7 @@ const shutdown = (signal: NodeJS.Signals) => {
     wsServer?.drain(),
     Promise.resolve(renewalsStopped).then(shutdownPubSub),
     ledger?.close(),
+    identityPolicy.close(),
   ])
     .catch((error: unknown) =>
       console.error("p2party: shutdown failed", describeError(error)),
