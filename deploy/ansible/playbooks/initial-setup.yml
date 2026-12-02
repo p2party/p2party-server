@@ -87,6 +87,7 @@
     # cannot open on reload. Every such file exists and belongs to caddy before
     # validation, and again after it.
     - name: Ensure Caddy's log directory belongs to caddy
+      tags: [caddy_config]
       file:
         path: /var/log/caddy
         state: directory
@@ -95,6 +96,7 @@
         mode: "0755"
 
     - name: Ensure Caddy's log files exist and belong to caddy
+      tags: [caddy_config]
       file:
         path: "{{ item }}"
         state: touch
@@ -109,6 +111,7 @@
     # The rendered file is checked before it replaces the running one: a
     # Caddyfile that fails validation fails the play and leaves Caddy as it is.
     - name: Deploy Caddyfile
+      tags: [caddy_config]
       template:
         src: "{{ playbook_dir }}/../templates/Caddyfile.j2"
         dest: /etc/caddy/Caddyfile
@@ -121,6 +124,7 @@
       notify: Reload Caddy
 
     - name: Keep Caddy's log files owned by caddy after validation
+      tags: [caddy_config]
       file:
         path: "{{ item }}"
         state: touch

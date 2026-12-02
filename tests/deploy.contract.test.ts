@@ -802,6 +802,13 @@ describe("production deployment contract", () => {
     expect(deploy).toContain("- /etc/caddy/Caddyfile.p2party-candidate");
   });
 
+  test("the website can read signaling health at its exact public path", () => {
+    const origins = caddyfile.split("\n").filter((line) => /access-control-allow-origin/iu.test(line));
+    expect(origins.map((line) => line.trim())).toEqual([
+      'header /health Access-Control-Allow-Origin "https://{{ domains.main }}"',
+    ]);
+  });
+
   test("a coturn configuration that fails validation never replaces the running one", () => {
     const play = playWithTask(
       setupCoturn,

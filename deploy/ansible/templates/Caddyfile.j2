@@ -25,6 +25,9 @@
 }
 
 {{ domains.signaling }} {
+	# Let the public changelog read the credential-free signaling health report.
+	header /health Access-Control-Allow-Origin "https://{{ domains.main }}"
+
 	# Reverse proxy to Bun signaling server instances
 	reverse_proxy {% for port in signaling_instance_ports | default([app_port]) %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
 		lb_policy round_robin

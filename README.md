@@ -661,6 +661,10 @@ The TLS handshake regressions also require the `openssl` command.
 
 ## Health and version
 
+The Caddy configuration allows the public changelog at `https://p2party.com`
+to read `GET /health` without cookies or a referrer. The response gives the
+running versions and worker ID. It contains no room or participant records.
+
 Use HTTPS for `GET /health` and the optional ledger routes `POST /rpc` and
 `GET /rpc/health`. Live room signaling uses a WebSocket. Offers, answers and
 ICE candidates travel in both directions over the authenticated connection.
