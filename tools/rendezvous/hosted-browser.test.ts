@@ -23,9 +23,19 @@ async function availablePort() {
   return address.port;
 }
 
-test.skipIf(!throwawayServerUrl || !bundle || !site)(
-  "four hosted introductions share two workers without Hazel and five direct conversations continue",
-  async () => {
+const scenarios = [
+  [
+    "four hosted introductions share two workers without Hazel and five direct conversations continue",
+    "e2e/hosted-blind-chat.mjs",
+  ],
+  [
+    "a member-kept invitation reports a refused booking, both browsers’ connection stages and verified delivery",
+    "e2e/private-group-invitation.mjs",
+  ],
+] as const;
+test.skipIf(!throwawayServerUrl || !bundle || !site).each(scenarios)(
+  "%s",
+  async (_description, script) => {
     const app = new URL(process.env.APP_URL ?? "http://127.0.0.1:5379");
     if (app.hostname !== "127.0.0.1")
       throw Error("Use a loopback website preview");
@@ -132,7 +142,7 @@ test.skipIf(!throwawayServerUrl || !bundle || !site)(
           );
         },
       });
-      const browser = Bun.spawn(["node", "e2e/hosted-blind-chat.mjs"], {
+      const browser = Bun.spawn(["node", script], {
         cwd: resolve(site!),
         env: {
           ...process.env,
