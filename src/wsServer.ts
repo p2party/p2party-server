@@ -1,3 +1,4 @@
+import { descriptorPath, type ServerDirectory } from "./directory";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import type { RelayGrants } from "./relay/grants";
 import { hostedBodyBytes, type HostedGateway } from "./rendezvous/gateway";
@@ -91,6 +92,7 @@ export class P2PartyWS {
     identityPolicy?: SignalingIdentityPolicy,
     relay?: RelayGrants,
     hosted?: HostedGateway,
+    directory?: ServerDirectory,
   ) {
     this.server = Bun.serve({
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
@@ -192,6 +194,8 @@ export class P2PartyWS {
       fetch(req: Request, server: Server<P2PartyWSData>) {
         const url = new URL(req.url);
 
+        if (url.pathname === descriptorPath)
+          return directory?.fetch(req) ?? new Response(null, { status: 404 });
         if (url.pathname === "/rpc" || url.pathname === "/rpc/health") {
           if (!ledgerHandler) return new Response(null, { status: 404 });
           // The RPC's per-source slots use the admission key: the IPv4
@@ -216,6 +220,12 @@ export class P2PartyWS {
           );
         }
         if (hosted?.accepts(url)) return hosted.fetch(req);
+        if (
+          url.pathname.startsWith("/service/") ||
+          url.pathname.startsWith("/p2party/prototype-v1/") ||
+          url.pathname.startsWith("/.well-known/p2party-store/")
+        )
+          return new Response(null, { status: 404 });
         if (req.headers.get("upgrade") !== "websocket") {
           // Everything else here needs an authenticated socket, which means a
           // deploy could not be verified without a valid Ed25519 key. Report

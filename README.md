@@ -134,6 +134,16 @@ P2PARTY_TEST_POSTGRES_URL=postgresql://test@127.0.0.1:55434/postgres bun test ./
 pg_ctl -D "$PWD/.pg-test" stop
 ```
 
+## Operator directory
+
+Set `P2PARTY_ORIGIN` to the canonical public HTTPS origin of this instance and `P2PARTY_STATE_DIR` to its private, persistent state directory. Set `P2PARTY_OPERATOR_NAME` and `P2PARTY_OPERATOR_CONTACT` to the name and contact address visitors should see. They default to the hostname and public origin. On first start the server creates an Ed25519 operator key in that directory. Processes for the same operator can share an existing PKCS#8 PEM file through `P2PARTY_OPERATOR_KEY_FILE`. Back up this key to preserve the operator identity.
+
+The public path `/.well-known/p2party-server.json` serves the enabled roles with their URLs, the issuing HTTPS origin, the operator key, the software and protocol versions and the verified peer origins. Set `RENDEZVOUS_ORIGINS` to your own two HTTPS stores when publishing an introduction role. Set `P2PARTY_LOOKUP_URLS` if your public STUN endpoint differs from the directory host and listening port.
+
+Set `P2PARTY_PEERS` to a comma-separated list of HTTPS origins. The server verifies their descriptors on startup and hourly. It also checks the origins in verified descriptors. Each refresh visits at most 32 origins, four at a time. Newly learned destinations must resolve to a public IP address. Explicit seeds can reach private networks for operators running a local deployment. TLS verifies the requested origin, the operator signature binds that origin to the advertised roles, and the server drops unreachable peers on refresh.
+
+The directory format is version 1. The native Ed25519 signature covers the UTF-8 bytes of the canonical JSON object with its keys recursively sorted and the signature field omitted. The public key has prefix `ed25519.` and 32 raw bytes encoded in unpadded base64url. The signature encodes 64 raw bytes the same way. A reader verifies the exact fetched HTTPS origin, the signaling protocol version and the signed Unix timestamp in milliseconds. It accepts a descriptor up to two hours old or five minutes ahead. Operator names and contact details are self-declared. [Signed interoperability vector](tests/fixtures/server-descriptor-v1.json)
+
 ## Configuration
 
 | Variable         | Required | Meaning                                                                                                                        |

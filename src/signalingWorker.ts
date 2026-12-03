@@ -1,3 +1,4 @@
+import type { ServerDirectory } from "./directory";
 import type { RelayGrants } from "./relay/grants";
 import type { HostedGateway } from "./rendezvous/gateway";
 import {
@@ -81,6 +82,7 @@ export async function startSignaling(
   port: number,
   relay?: RelayGrants,
   hosted?: HostedGateway,
+  directory?: ServerDirectory,
 ) {
   // Cross-instance routing must be live before the first socket is accepted:
   // a peer that connects before this process can be reached by the others is a
@@ -106,6 +108,7 @@ export async function startSignaling(
     identityPolicy,
     relay,
     hosted,
+    directory,
   );
 
   // A surviving worker recovers leases left by an interrupted shutdown.
