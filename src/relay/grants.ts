@@ -6,7 +6,11 @@ import {
 } from "node:crypto";
 import { isIP } from "node:net";
 import type { Pool, PoolClient } from "pg";
-import { AdmissionWork, type WorkSolution } from "../admission/work";
+import {
+  AdmissionWork,
+  occupancyDifficulty,
+  type WorkSolution,
+} from "../admission/work";
 import { inTransaction } from "../db/transaction";
 import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
@@ -224,14 +228,10 @@ export class RelayGrants {
     const binding = principalBinding(principal);
     return this.transaction(async (db) => {
       const { now, active } = await this.available(db, principal, binding);
-      const extraBits = Math.max(
-        0,
-        Math.floor((8 * active) / this.capacity) - 3,
-      );
       return this.work.issue(
         "relay",
         binding.toString("hex"),
-        this.baseBits + extraBits,
+        occupancyDifficulty(this.baseBits, active, this.capacity),
         now,
       );
     });

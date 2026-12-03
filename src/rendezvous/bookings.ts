@@ -1,4 +1,9 @@
-import { createHmac } from "node:crypto";
+import {
+  AdmissionWork,
+  occupancyDifficulty,
+  type WorkSolution,
+} from "../admission/work";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { inTransaction } from "../db/transaction";
 import { validBearer, bookingBearerDigest as digest } from "./bearer";
 export { bearerPattern, validBearer } from "./bearer";
@@ -13,7 +18,25 @@ import {
 import schema from "./schema.sql" with { type: "text" };
 
 export { pilot };
-export const seatCapacity = 8;
+const defaultSeatCapacity = 8;
+export function seatsForUplink(bitsPerSecond: string | undefined) {
+  if (bitsPerSecond === undefined) return defaultSeatCapacity;
+  const compactWindowBytes = 141_296;
+  const bitsPerSeat =
+    compactWindowBytes * pilot.stores.length * 8 * (1000 / pilot.windowMs);
+  const bitsPerPair = bitsPerSeat * pilot.participants;
+  const budget = Number(bitsPerSecond);
+  if (
+    !/^[1-9]\d*$/.test(bitsPerSecond) ||
+    !Number.isSafeInteger(budget) ||
+    budget < bitsPerPair
+  )
+    throw Error(
+      "The introduction uplink budget must support at least one pair",
+    );
+  return 2 * Math.floor(budget / bitsPerPair);
+}
+type SponsoredProof = WorkSolution & { retry?: string };
 const seatBytes = 32 * 1024 * 1024;
 const seatRequests = 4096;
 // run-store.sh changes both store identities on the 1st and the 15th UTC.
@@ -40,7 +63,8 @@ export class ServiceError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfterSeconds?: number,
-    readonly code?: "daily_allowance",
+    readonly code?: "capacity" | "puzzle_required",
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -51,7 +75,6 @@ type Offer = {
   suite: number | null;
   admitted: boolean;
   used: boolean;
-  counted_today: boolean;
   group_claim?: Buffer | null;
   group_done?: boolean;
 };
@@ -69,15 +92,28 @@ type BookingResult = {
 export class Bookings {
   readonly pool: Pool;
   private readonly notices: SeatNotifications;
+  private work!: AdmissionWork;
+  readonly capacity: number;
+  private readonly baseBits: number;
   constructor(
     url: string,
-    private readonly sponsoredPerDay = 16,
-    private readonly totalPerDay = 32,
+    options: { capacity?: number; baseBits?: number } = {},
     private readonly network: Pick<
       typeof pilot,
       "chainId" | "ledgerGenesis" | "genesisFileSha256"
     > = pilot,
   ) {
+    this.capacity = options.capacity ?? defaultSeatCapacity;
+    this.baseBits = options.baseBits ?? 19;
+    if (
+      !Number.isSafeInteger(this.capacity) ||
+      this.capacity < 2 ||
+      this.capacity % 2 !== 0 ||
+      !Number.isInteger(this.baseBits) ||
+      this.baseBits < 1 ||
+      this.baseBits > 20
+    )
+      throw Error("Invalid introduction admission settings");
     this.pool = new Pool({
       ...postgresConnection(url),
       max: 6,
@@ -86,17 +122,10 @@ export class Bookings {
       lock_timeout: 3000,
       idle_in_transaction_session_timeout: 5000,
     });
-    this.notices = new SeatNotifications(this.pool, seatCapacity);
+    this.notices = new SeatNotifications(this.pool, this.capacity);
     this.pool.on("error", () =>
       console.error("Rendezvous database connection interrupted"),
     );
-    if (
-      !Number.isSafeInteger(sponsoredPerDay) ||
-      sponsoredPerDay < 0 ||
-      !Number.isSafeInteger(totalPerDay) ||
-      totalPerDay < sponsoredPerDay
-    )
-      throw Error("Invalid daily booking limits");
   }
   async initialize(
     receivers: readonly { commitment: string; suite: number }[] = [],
@@ -108,16 +137,29 @@ export class Bookings {
       )
         throw Error("Invalid operator payment request");
     }
-    await inTransaction(this.pool, async (db) => {
+    this.work = await inTransaction(this.pool, async (db) => {
       // Gateways can boot together against a fresh schema. PostgreSQL's
       // IF NOT EXISTS alone doesn't serialize concurrent catalog updates.
       await db.query("SELECT pg_advisory_xact_lock(179246120,0)");
       await db.query(schema);
+      await db.query(
+        "INSERT INTO p2party_rendezvous.admission_key(singleton,secret) VALUES(true,$1) ON CONFLICT DO NOTHING",
+        [randomBytes(64)],
+      );
+      const {
+        rows: [{ secret }],
+      } = await db.query<{ secret: Buffer }>(
+        "SELECT secret FROM p2party_rendezvous.admission_key WHERE singleton",
+      );
       for (const r of receivers)
         await db.query(
           "INSERT INTO p2party_rendezvous.receivers(commitment,suite) VALUES($1,$2) ON CONFLICT DO NOTHING",
           [Buffer.from(r.commitment.slice(2), "hex"), r.suite],
         );
+      return new AdmissionWork(
+        secret.toString("hex"),
+        "sponsored-introduction",
+      );
     });
   }
   private async requirePaymentLedger(db: PoolClient) {
@@ -137,45 +179,67 @@ export class Bookings {
         "Paid introductions require the pinned Hazel ledger. You can still create a free invitation.",
       );
   }
-  private async admit(
-    db: PoolClient,
-    id: Buffer,
-    key: string,
-    price: number,
-    alreadyCounted: boolean,
+  private async availability(db: PoolClient | Pool) {
+    const {
+      rows: [state],
+    } = await db.query<{ count: number; now: Date; retry_after: number }>(
+      `SELECT COUNT(*)::int AS count, statement_timestamp() AS now,
+        GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(COALESCE(ends_at,start_by))-statement_timestamp()))))::integer AS retry_after
+        FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)>statement_timestamp()`,
+    );
+    return state;
+  }
+  private async checkAdmission(
+    db: PoolClient | Pool,
+    sponsored?: { binding: string; solution?: SponsoredProof },
   ) {
-    const date = "(now() AT TIME ZONE 'UTC')::date";
-    await db.query(
-      "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=now()",
-    );
-    const active = await db.query(
-      "SELECT COUNT(*)::int AS count, GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(COALESCE(ends_at,start_by))-now()))))::integer AS retry_after FROM p2party_rendezvous.seats",
-    );
-    if (active.rows[0].count + roles.length > seatCapacity)
+    const state = await this.availability(db);
+    const now = state.now.getTime();
+    const verified =
+      sponsored?.solution &&
+      this.work.verify("sponsored", sponsored.binding, sponsored.solution);
+    const live =
+      verified &&
+      Math.max(
+        verified.expiresAt,
+        this.work.retryExpiry(verified.id, sponsored?.solution?.retry),
+      ) > now;
+    if (state.count + roles.length > this.capacity) {
+      // Include time to make the round trip after Retry-After. If the service is
+      // still full, a timely retry can renew the same proof again.
+      const retry =
+        verified && live
+          ? this.work.retryReceipt(
+              verified.id,
+              now + 1000 * state.retry_after + 30_000,
+            )
+          : undefined;
       throw new ServiceError(
         429,
         "All introductions are in use. Try again when a place opens.",
-        active.rows[0].retry_after,
+        state.retry_after,
+        "capacity",
+        retry ? { retry } : undefined,
       );
-    if (!alreadyCounted) {
-      const day = await db.query(
-        `INSERT INTO p2party_rendezvous.days(day,sponsored,admitted) SELECT ${date}, $1::integer,1 WHERE $2::integer>0 AND ($1::integer=0 OR $3::integer>0)
-      ON CONFLICT(day) DO UPDATE SET sponsored=p2party_rendezvous.days.sponsored+EXCLUDED.sponsored, admitted=p2party_rendezvous.days.admitted+1
-      WHERE p2party_rendezvous.days.admitted<$2 AND ($1=0 OR p2party_rendezvous.days.sponsored<$3) RETURNING day`,
-        [price === 0 ? 1 : 0, this.totalPerDay, this.sponsoredPerDay],
-      );
-      if (!day.rowCount) {
-        const reset = await db.query(
-          `SELECT CEIL(EXTRACT(EPOCH FROM ((${date} + 1)::timestamp - (now() AT TIME ZONE 'UTC'))))::int AS seconds`,
-        );
-        throw new ServiceError(
-          429,
-          "Today's introduction allowance has been used. Try again after midnight UTC.",
-          reset.rows[0].seconds,
-          "daily_allowance",
-        );
-      }
     }
+    if (sponsored && !live)
+      throw new ServiceError(
+        428,
+        "Solve the introduction puzzle and retry this checkout.",
+        undefined,
+        "puzzle_required",
+        this.work.issue(
+          "sponsored",
+          sponsored.binding,
+          occupancyDifficulty(this.baseBits, state.count, this.capacity),
+          now,
+        ),
+      );
+  }
+  private async admit(db: PoolClient, id: Buffer, key: string) {
+    await db.query(
+      "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=statement_timestamp()",
+    );
     const seats = roles.map((role) => derive(key, role));
     const credits = seats.flatMap((seat) =>
       [0, 1].map((store) => ({
@@ -215,9 +279,11 @@ export class Bookings {
     price: number,
     maxCharge: number,
     claim?: string,
+    solution?: SponsoredProof,
   ): Promise<BookingResult> {
     if (
       !validBearer(key) ||
+      (solution !== undefined && price !== 0) ||
       (claim !== undefined && (price !== 0 || !validBearer(claim))) ||
       ![0, pilot.price].includes(price) ||
       !Number.isSafeInteger(maxCharge) ||
@@ -232,12 +298,25 @@ export class Bookings {
         503,
         "The stores are rotating their keys. Retry this checkout in a few minutes.",
       );
+    const id = digest(key);
+    const binding = createHash("sha512")
+      .update(JSON.stringify([key, price, maxCharge, claim ?? null]))
+      .digest("hex");
+    const sponsored = price === 0 ? { binding, solution } : undefined;
+    // Anonymous challenge requests need a read of the shared occupancy, not a
+    // checkout row or a place in the serialized redemption queue.
+    if (sponsored && !solution) {
+      const existing = await this.pool.query(
+        "SELECT 1 FROM p2party_rendezvous.bookings WHERE id=$1",
+        [id],
+      );
+      if (!existing.rowCount) await this.checkAdmission(this.pool, sponsored);
+    }
     return inTransaction(this.pool, async (db) => {
       // Serialize the short booking decision across gateways. Data traffic never takes this lock.
       await db.query("SELECT pg_advisory_xact_lock(179246120,1)");
-      const id = digest(key);
       const found = await db.query<Offer>(
-        "SELECT b.price, b.recipient, r.suite,b.used,b.group_claim,b.group_done, (b.admitted_at AT TIME ZONE 'UTC')::date=(now() AT TIME ZONE 'UTC')::date AS counted_today, b.admitted_at IS NOT NULL AS admitted FROM p2party_rendezvous.bookings b LEFT JOIN p2party_rendezvous.receivers r ON r.commitment=b.recipient WHERE b.id=$1",
+        "SELECT b.price, b.recipient, r.suite,b.used,b.group_claim,b.group_done, b.admitted_at IS NOT NULL AS admitted FROM p2party_rendezvous.bookings b LEFT JOIN p2party_rendezvous.receivers r ON r.commitment=b.recipient WHERE b.id=$1",
         [id],
       );
       let offer = found.rows[0];
@@ -254,6 +333,8 @@ export class Bookings {
           "This checkout already has different terms.",
         );
       if (price > 0) await this.requirePaymentLedger(db);
+      if (sponsored && !offer?.admitted)
+        await this.checkAdmission(db, sponsored);
       if (!offer) {
         let recipient: Buffer | null = null,
           suite: number | null = null;
@@ -272,7 +353,7 @@ export class Bookings {
           if (!free.rowCount)
             throw new ServiceError(
               503,
-              "The operator has no paid invitations available. Sponsored invitations use a separate allowance.",
+              "The operator has no paid invitations available. Choose a sponsored invitation instead.",
             );
           ({ commitment: recipient, suite } = free.rows[0]);
         }
@@ -286,7 +367,6 @@ export class Bookings {
           suite,
           admitted: false,
           used: false,
-          counted_today: false,
         };
       }
       if (offer.admitted) {
@@ -301,7 +381,8 @@ export class Bookings {
               "This introduction has ended. Create a new invitation.",
             );
           // A paid reservation that neither party activated can be collected later.
-          await this.admit(db, id, key, price, offer.counted_today);
+          await this.checkAdmission(db);
+          await this.admit(db, id, key);
         }
       } else {
         if (offer.recipient) {
@@ -325,7 +406,8 @@ export class Bookings {
               },
             };
         }
-        await this.admit(db, id, key, price, false);
+        if (!sponsored) await this.checkAdmission(db);
+        await this.admit(db, id, key);
       }
       return {
         price,

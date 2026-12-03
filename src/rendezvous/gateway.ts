@@ -6,7 +6,13 @@ import {
   type RelayGrants,
 } from "../relay/grants";
 import { meetWaitSeconds } from "./seatNotifications";
-import { Bookings, ServiceError, pilot, validBearer } from "./bookings";
+import {
+  Bookings,
+  ServiceError,
+  pilot,
+  seatsForUplink,
+  validBearer,
+} from "./bookings";
 
 const descriptorPath = "/.well-known/p2party-store/prototype-v1";
 const timeHeader = "x-p2party-server-time-ms";
@@ -181,11 +187,14 @@ export function gateway(
         const raw = getBearer(request);
         if (!validBearer(raw))
           throw new ServiceError(401, "Invalid checkout key.");
-        const body = await request.text();
-        if (body.length > 256) throw new ServiceError(400, "Invalid checkout.");
         let input;
         try {
-          input = JSON.parse(body);
+          const bytes = await readRequestBody(request, 3000, 4000, () =>
+            Error("Checkout timed out"),
+          );
+          input = JSON.parse(
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          );
         } catch {
           throw new ServiceError(400, "Invalid checkout.");
         }
@@ -200,9 +209,22 @@ export function gateway(
           return json({ finished: true });
         }
         if (
-          fields !== "maxCharge,price" &&
-          (fields !== "claim,maxCharge,price" ||
-            typeof input.claim !== "string")
+          ![
+            "maxCharge,price",
+            "claim,maxCharge,price",
+            "maxCharge,price,work",
+            "claim,maxCharge,price,work",
+          ].includes(fields) ||
+          (input.claim !== undefined && typeof input.claim !== "string") ||
+          (input.work !== undefined &&
+            (!input.work ||
+              !["challenge,nonce", "challenge,nonce,retry"].includes(
+                Object.keys(input.work).sort().join(),
+              ) ||
+              typeof input.work.challenge !== "string" ||
+              typeof input.work.nonce !== "string" ||
+              (input.work.retry !== undefined &&
+                typeof input.work.retry !== "string")))
         )
           throw new ServiceError(400, "Invalid checkout terms.");
         return json(
@@ -211,6 +233,7 @@ export function gateway(
             input.price,
             input.maxCharge,
             input.claim,
+            input.work,
           ),
         );
       }
@@ -311,7 +334,7 @@ export function gateway(
         );
       if (error instanceof ServiceError)
         return json(
-          { error: error.message, code: error.code },
+          { error: error.message, code: error.code, ...error.details },
           error.status,
           error.retryAfterSeconds,
         );
@@ -374,7 +397,13 @@ export async function openHostedGateway(
   config: ReturnType<typeof hostedGatewayConfig>,
   relay?: RelayGrants | null,
 ) {
-  const bookings = new Bookings(env.DATABASE_URL ?? "");
+  const bookings = new Bookings(env.DATABASE_URL ?? "", {
+    capacity: seatsForUplink(env.RENDEZVOUS_UPLINK_BPS),
+    baseBits:
+      env.RENDEZVOUS_WORK_BITS === undefined
+        ? undefined
+        : Number(env.RENDEZVOUS_WORK_BITS),
+  });
   try {
     await bookings.initialize(config.inventory);
     const hosts = new Set(config.origins.map((origin) => new URL(origin).host));

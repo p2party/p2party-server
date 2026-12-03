@@ -31,8 +31,7 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.tickets (
   requests integer NOT NULL CHECK(requests>=0),
   UNIQUE (seat,store)
 );
-CREATE TABLE IF NOT EXISTS p2party_rendezvous.days (
-  day date PRIMARY KEY,
-  sponsored integer NOT NULL DEFAULT 0,
-  admitted integer NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS p2party_rendezvous.admission_key (
+  singleton boolean PRIMARY KEY CHECK (singleton),
+  secret bytea NOT NULL CHECK(octet_length(secret)=64)
 );

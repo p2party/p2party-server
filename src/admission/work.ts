@@ -20,6 +20,14 @@ export function meetsDifficulty(digest: Uint8Array, bits: number) {
   return (bits & 7) === 0 || digest[bits >>> 3] >>> (8 - (bits & 7)) === 0;
 }
 
+export function occupancyDifficulty(
+  base: number,
+  active: number,
+  capacity: number,
+) {
+  return base + Math.max(0, Math.floor((8 * active) / capacity) - 3);
+}
+
 export interface WorkSolution {
   challenge: string;
   nonce: string;
@@ -36,6 +44,28 @@ export class AdmissionWork {
       .update("p2party/admission/challenge/v2\0")
       .update(payload)
       .digest();
+  }
+
+  // A full service can extend an already verified proof until a seat opens.
+  // The receipt is bound to the exact puzzle, independent of its nonce.
+  retryReceipt(puzzle: Buffer, expiresAt: number) {
+    const signature = this.mac(
+      "retry/" + puzzle.toString("hex") + "/" + expiresAt,
+    );
+    return expiresAt + "." + signature.toString("base64url");
+  }
+
+  retryExpiry(puzzle: Buffer, receipt?: string) {
+    if (
+      typeof receipt !== "string" ||
+      !/^[1-9]\d{12}\.[a-zA-Z0-9_-]{86}$/.test(receipt)
+    )
+      return 0;
+    const expiresAt = Number(receipt.slice(0, 13));
+    const expected = this.retryReceipt(puzzle, expiresAt);
+    return timingSafeEqual(Buffer.from(receipt), Buffer.from(expected))
+      ? expiresAt
+      : 0;
   }
 
   issue(profile: string, binding: string, difficulty: number, now: number) {

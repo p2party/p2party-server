@@ -1,3 +1,4 @@
+import { solve, reserveSponsored } from "./utils/sponsoredAdmission";
 import { expect, test } from "bun:test";
 import {
   createHash,
@@ -41,23 +42,6 @@ const permits = {
   issue: async (_name: string) => {},
   retire: async (_name: string) => {},
 };
-
-function solve(puzzle: { challenge: string; difficulty: number }) {
-  const work = workInput(puzzle.challenge);
-  for (let nonce = 0; ; nonce++) {
-    work.writeBigUInt64BE(BigInt(nonce), work.length - 8);
-    if (
-      meetsDifficulty(
-        createHash("sha512").update(work).digest(),
-        puzzle.difficulty,
-      )
-    )
-      return {
-        challenge: puzzle.challenge,
-        nonce: work.subarray(-8).toString("hex"),
-      };
-  }
-}
 
 test("admission v2 agrees with a native Web Crypto SHA-512 work vector", async () => {
   const input = workInput("p2party admission SHA-512 vector 1");
@@ -110,6 +94,7 @@ for (const withBinary of [false, true]) {
         await db.client.query("CREATE SCHEMA p2party_rendezvous");
         worker = await startSignalingWorker(db.url, {
           P2PARTY_ROLES: "signal,introduce,relay",
+          RENDEZVOUS_WORK_BITS: "4",
           RENDEZVOUS_ORIGINS: "https://first.test,https://second.test",
           ...(withBinary
             ? {
@@ -138,11 +123,14 @@ for (const withBinary of [false, true]) {
         member = await login(worker, { ip: "127.0.0.1" });
         expect((await joinRoom(member, roomLocator())).type).toBe("roomId");
         expect(member.received.some((f) => "turnCredentials" in f)).toBe(false);
-        const checkout = await post(
-          "reserve",
-          randomBytes(32).toString("base64url"),
-          { price: 0, maxCharge: 0 },
-        );
+        const key = randomBytes(32).toString("base64url");
+        const terms = { price: 0, maxCharge: 0 };
+        const challenge = await post("reserve", key, terms);
+        expect(challenge.status).toBe(428);
+        const checkout = await post("reserve", key, {
+          ...terms,
+          work: solve(await challenge.json()),
+        });
         expect(checkout.status).toBe(200);
         const seat = (await checkout.json()).participants.host;
         expect((await post("activate", seat)).status).toBe(200);
@@ -340,7 +328,7 @@ local(
   "the hosted endpoint issues only to a currently active seat, with Hazel absent",
   async () => {
     const db = await freshDatabase([]);
-    const bookings = new Bookings(db.url);
+    const bookings = new Bookings(db.url, { baseBits: 4 });
     let healthy = true;
     const grants = new RelayGrants(
       bookings.pool,
@@ -357,7 +345,7 @@ local(
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await Promise.all([bookings.initialize(), grants.initialize()]);
       const key = randomBytes(32).toString("base64url");
-      const reservation = await bookings.reserve(key, 0, 0);
+      const reservation = await reserveSponsored(bookings, key);
       const hostSeat = reservation.participants?.host;
       if (!hostSeat) throw Error("missing sponsored seat");
       const call = (seat: string, body: unknown) =>

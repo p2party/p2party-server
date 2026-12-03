@@ -1,6 +1,17 @@
+import {
+  solve,
+  sponsoredWork,
+  reserveSponsored,
+} from "./utils/sponsoredAdmission";
+import { occupancyDifficulty, AdmissionWork } from "../src/admission/work";
 import { expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { Bookings, pilot, rotationPause } from "../src/rendezvous/bookings";
+import {
+  Bookings,
+  pilot,
+  rotationPause,
+  seatsForUplink,
+} from "../src/rendezvous/bookings";
 import { gateway } from "../src/rendezvous/gateway";
 import { freshDatabase, throwawayServerUrl } from "./db/throwawayPostgres";
 import ledgerSchema from "../src/ledger/schema.sql" with { type: "text" };
@@ -22,6 +33,30 @@ import {
 
 const key = () => randomBytes(32).toString("base64url");
 const raw = (value: string) => Buffer.from(value.slice(2), "hex");
+test("the configured egress budget admits only complete pairs", () => {
+  expect(seatsForUplink(undefined)).toBe(8);
+  expect(seatsForUplink("36171776")).toBe(8);
+  expect(seatsForUplink("36171775")).toBe(6);
+  for (const budget of ["0", "9000000", "NaN", "1.5", "-1"])
+    expect(() => seatsForUplink(budget)).toThrow();
+});
+test("admission work doubles per eighth starting at half occupancy", () => {
+  expect(
+    Array.from({ length: 8 }, (_, seats) => occupancyDifficulty(12, seats, 8)),
+  ).toEqual([12, 12, 12, 12, 13, 14, 15, 16]);
+});
+test("a capacity retry receipt extends one exact puzzle and cannot be changed", () => {
+  const work = new AdmissionWork("test secret", "test");
+  const id = randomBytes(64),
+    expiresAt = Date.now() + 180_000;
+  const receipt = work.retryReceipt(id, expiresAt);
+  expect(work.retryExpiry(id, receipt)).toBe(expiresAt);
+  expect(work.retryExpiry(randomBytes(64), receipt)).toBe(0);
+  expect(work.retryExpiry(id, String(expiresAt + 1) + receipt.slice(13))).toBe(
+    0,
+  );
+  expect(work.retryExpiry(id, "0" + receipt.slice(1))).toBe(0);
+});
 test("rotation drains reservations across month and year boundaries", () => {
   for (const stamp of [
     "2026-02-14T23:57:00Z",
@@ -34,11 +69,11 @@ test("rotation drains reservations across month and year boundaries", () => {
 });
 const local = test.skipIf(!throwawayServerUrl);
 local(
-  "two gateways without Hazel enforce the same seats, store budgets, expiry and sponsored quota",
+  "two gateways without Hazel enforce the same seats, store budgets, expiry and signed sponsored admission",
   async () => {
     const db = await freshDatabase([]),
-      first = new Bookings(db.url, 1, 2),
-      second = new Bookings(db.url, 1, 2);
+      first = new Bookings(db.url, { baseBits: 4 }),
+      second = new Bookings(db.url, { baseBits: 4 });
     try {
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await Promise.all([first.initialize(), second.initialize()]);
@@ -52,9 +87,10 @@ local(
         AbortSignal.timeout(6000),
         true,
       );
+      const proof = await sponsoredWork(first, checkout);
       const record = await Promise.all([
-        first.reserve(checkout, 0, 0),
-        second.reserve(checkout, 0, 0),
+        first.reserve(checkout, 0, 0, undefined, proof),
+        second.reserve(checkout, 0, 0, undefined, proof),
       ]);
       expect(record[0]).toEqual(record[1]);
       const seats = record[0].participants!;
@@ -75,9 +111,8 @@ local(
         status: 409,
       });
       await expect(first.reserve(key(), 0, 0)).rejects.toMatchObject({
-        status: 429,
-        code: "daily_allowance",
-        retryAfterSeconds: expect.any(Number),
+        status: 428,
+        code: "puzzle_required",
       });
       const pending = await first.activate(seats.host, true);
       expect(pending).toMatchObject({ waiting: true });
@@ -185,19 +220,6 @@ local(
       } finally {
         upstream.mockRestore();
       }
-      const exhausted = await proxy(
-        new Request(pilot.stores[0] + "/service/reserve", {
-          method: "POST",
-          headers: { authorization: "Bearer " + key() },
-          body: JSON.stringify({ price: 0, maxCharge: 0 }),
-        }),
-      );
-      expect(exhausted.status).toBe(429);
-      expect(await exhausted.json()).toMatchObject({ code: "daily_allowance" });
-      const now = new Date();
-      const midnight = new Date(now).setUTCHours(24, 0, 0, 0);
-      const wait = Number(exhausted.headers.get("retry-after")) * 1000;
-      expect(Math.abs(now.getTime() + wait - midnight)).toBeLessThan(2000);
       expect(
         (
           await proxy(
@@ -237,7 +259,7 @@ local(
 
 local("only paid checkouts require the pinned Hazel ledger", async () => {
   const db = await freshDatabase([]);
-  const bookings = new Bookings(db.url);
+  const bookings = new Bookings(db.url, { baseBits: 4 });
   const receiver = {
     suite: 1,
     commitment: "0x" + randomBytes(64).toString("hex"),
@@ -258,7 +280,9 @@ local("only paid checkouts require the pinned Hazel ledger", async () => {
       (await db.client.query("SELECT id FROM p2party_rendezvous.bookings"))
         .rows,
     ).toEqual([]);
-    expect((await bookings.reserve(key(), 0, 0)).participants).toBeDefined();
+    expect(
+      (await reserveSponsored(bookings, key())).participants,
+    ).toBeDefined();
     await db.client.query("UPDATE p2party_ledger.chain SET genesis_hash=$1", [
       raw(pilot.ledgerGenesis),
     ]);
@@ -330,11 +354,15 @@ test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
       },
       db.url,
     );
-    const bookings = new Bookings(db.url, 0, 1, {
-      chainId,
-      ledgerGenesis: network.genesisHash,
-      genesisFileSha256: pilot.genesisFileSha256,
-    });
+    const bookings = new Bookings(
+      db.url,
+      {},
+      {
+        chainId,
+        ledgerGenesis: network.genesisHash,
+        genesisFileSha256: pilot.genesisFileSha256,
+      },
+    );
     try {
       await ledger.initialize();
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
@@ -382,7 +410,7 @@ test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
       expect(
         (
           await db.client.query(
-            "SELECT sum(admitted)::int AS count FROM p2party_rendezvous.days",
+            "SELECT count(*)::int AS count FROM p2party_rendezvous.bookings WHERE admitted_at IS NOT NULL",
           )
         ).rows[0].count,
       ).toBe(1);
@@ -401,8 +429,8 @@ local(
   "two gateways claim each group opening once, reuse it only for the same guest, and protect completion",
   async () => {
     const db = await freshDatabase([]),
-      first = new Bookings(db.url, 8, 8),
-      second = new Bookings(db.url, 8, 8);
+      first = new Bookings(db.url, { baseBits: 4 }),
+      second = new Bookings(db.url, { baseBits: 4 });
     try {
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await Promise.all([first.initialize(), second.initialize()]);
@@ -413,8 +441,8 @@ local(
         waiting: true,
       });
       const competing = await Promise.allSettled([
-        first.reserve(slot, 0, 0, claims[0]),
-        second.reserve(slot, 0, 0, claims[1]),
+        reserveSponsored(first, slot, claims[0]),
+        reserveSponsored(second, slot, claims[1]),
       ]);
       expect(
         competing.filter((result) => result.status === "fulfilled"),
@@ -451,7 +479,7 @@ local(
       await expect(
         first.reserve(slot, 0, 0, claims[winner]),
       ).rejects.toMatchObject({ status: 409 });
-      expect(await first.reserve(key(), 0, 0, key())).toMatchObject({
+      expect(await reserveSponsored(first, key(), key())).toMatchObject({
         price: 0,
       });
     } finally {
@@ -460,4 +488,90 @@ local(
       await db.drop();
     }
   },
+);
+
+local(
+  "sponsored HTTP checkouts retain paid work at capacity and have no daily ration",
+  async () => {
+    const db = await freshDatabase([]);
+    const options = { capacity: 2, baseBits: 4 };
+    const first = new Bookings(db.url, options);
+    const second = new Bookings(db.url, options);
+    const origins = ["https://first.test", "https://second.test"];
+    const handlers = [first, second].map((bookings) =>
+      gateway(bookings, origins, [
+        "http://127.0.0.1:59991",
+        "http://127.0.0.1:59992",
+      ]),
+    );
+    const call = (checkout: string, terms: object, replica = 0) =>
+      handlers[replica](
+        new Request(origins[0] + "/service/reserve", {
+          method: "POST",
+          headers: { authorization: "Bearer " + checkout },
+          body: JSON.stringify({ price: 0, maxCharge: 0, ...terms }),
+        }),
+      );
+    const counts = async () =>
+      (
+        await db.client.query(
+          "SELECT (SELECT count(*)::int FROM p2party_rendezvous.bookings) AS bookings, (SELECT count(*)::int FROM p2party_rendezvous.seats) AS seats, (SELECT count(*)::int FROM p2party_rendezvous.tickets) AS tickets",
+        )
+      ).rows[0];
+    try {
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await Promise.all([first.initialize(), second.initialize()]);
+      const next = key(),
+        claim = key();
+      const challenge = await call(next, { claim });
+      expect(challenge.status).toBe(428);
+      const puzzle = await challenge.json();
+      expect(puzzle).toMatchObject({
+        code: "puzzle_required",
+        difficulty: 4,
+      });
+      expect(typeof puzzle.expiresAt).toBe("number");
+      const work = solve(puzzle);
+      expect((await call(key(), { claim, work })).status).toBe(428);
+      expect((await call(next, { claim: key(), work })).status).toBe(428);
+      expect((await call(next, { claim, maxCharge: 1, work })).status).toBe(
+        428,
+      );
+      expect(await counts()).toEqual({ bookings: 0, seats: 0, tickets: 0 });
+      const occupying = key(),
+        occupyingClaim = key();
+      await reserveSponsored(first, occupying, occupyingClaim);
+      const refused = await call(next, { claim, work }, 1);
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+      const { code, retry } = await refused.json();
+      expect(code).toBe("capacity");
+      expect(typeof retry).toBe("string");
+      expect(Number(retry.split(".")[0])).toBeGreaterThan(puzzle.expiresAt);
+      expect((await call(key(), {})).status).toBe(429);
+      expect(await counts()).toEqual({ bookings: 1, seats: 2, tickets: 4 });
+      await first.finishGroupOpening(occupying, occupyingClaim);
+      const accepted = await call(next, { claim, work: { ...work, retry } }, 1);
+      expect(accepted.status).toBe(200);
+      expect(await (await call(next, { claim })).json()).toEqual(
+        await accepted.json(),
+      );
+      await second.finishGroupOpening(next, claim);
+      for (let i = 0; i < 16; i++) {
+        const checkout = key(),
+          guest = key();
+        await reserveSponsored(first, checkout, guest);
+        await second.finishGroupOpening(checkout, guest);
+      }
+      expect(
+        (await reserveSponsored(second, key())).participants,
+      ).toBeDefined();
+      expect(await counts()).toEqual({ bookings: 19, seats: 2, tickets: 4 });
+    } finally {
+      await first.close();
+      await second.close();
+      await db.drop();
+    }
+  },
+  15000,
 );

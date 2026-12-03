@@ -139,6 +139,12 @@
         mode: "0600"
         content: |
           DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          {% if rendezvous_uplink_bps is defined %}
+          RENDEZVOUS_UPLINK_BPS={{ rendezvous_uplink_bps }}
+          {% endif %}
+          {% if rendezvous_work_bits is defined %}
+          RENDEZVOUS_WORK_BITS={{ rendezvous_work_bits }}
+          {% endif %}
           {% if receiver_file %}
           RENDEZVOUS_RECEIVERS=/etc/p2party-rendezvous/receivers.json
           {% endif %}

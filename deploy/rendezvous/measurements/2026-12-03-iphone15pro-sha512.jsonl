@@ -1,0 +1,10 @@
+{"difficulty":16,"ms":277,"attempts":125824,"verified":true}
+{"difficulty":19,"ms":1883,"attempts":1073344,"verified":true}
+{"difficulty":19,"ms":410,"attempts":208384,"verified":true}
+{"difficulty":19,"ms":596,"attempts":293248,"verified":true}
+{"difficulty":19,"ms":1264,"attempts":743296,"verified":true}
+{"difficulty":19,"ms":961,"attempts":557696,"verified":true}
+{"difficulty":19,"ms":2170,"attempts":1294208,"verified":true}
+{"difficulty":19,"ms":575,"attempts":289856,"verified":true}
+{"difficulty":19,"ms":1962,"attempts":998464,"verified":true}
+{"hardware":"iPhone 15 Pro","os":"iOS 27.2.1","browser":"Safari 27.2","engine":"native WebCrypto SHA-512","sourceSHA512":"570d68cedb82767a5f0d6e8c6ad678bd537ae3f28e9ee78b800d7e9ec93c0ea51bd1647146c908fb5e149e2bc4ac3609b2f8f2beae4796516f5bc6e87d210f17","trials":8,"aggregateDigestsPerSecond":555798,"expectedSeconds19":0.9433067409382545}
