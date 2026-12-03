@@ -178,7 +178,7 @@ export async function openHostedStores(
     for (let i = 0; i < origins.length; i++)
       stops.push(
         await startStore(
-          env.DATABASE_URL ?? "",
+          env.RENDEZVOUS_DATABASE_URL ?? env.DATABASE_URL ?? "",
           origins[i],
           upstreams[i],
           dirs[i],

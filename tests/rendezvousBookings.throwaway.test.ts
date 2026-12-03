@@ -1,3 +1,4 @@
+import { localPaidRole } from "../src/rendezvous/paidRole";
 import {
   solve,
   sponsoredWork,
@@ -307,6 +308,42 @@ local("only paid checkouts require the pinned Hazel ledger", async () => {
           ).json()
         ).paidEnabled,
       ).toBe(false);
+      const localStores = ["http://127.0.0.1:59991", "http://127.0.0.1:59992"];
+      const ledgerProcess = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: gateway(bookings, origins, localStores),
+      });
+      try {
+        const routed = gateway(
+          freeOnly,
+          origins,
+          localStores,
+          null,
+          localPaidRole(ledgerProcess.port!, origins[0]),
+        );
+        const terms = () => routed(new Request(origins[0] + "/service/terms"));
+        const reserve = (price: number, bearer: string) =>
+          routed(
+            new Request(origins[0] + "/service/reserve", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer " + bearer,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ price, maxCharge: price }),
+            }),
+          );
+        expect((await (await terms()).json()).paidEnabled).toBe(true);
+        expect(await (await reserve(1, checkout)).json()).toEqual(await paid());
+        expect((await reserve(0, key())).status).toBe(428);
+        await ledgerProcess.stop(true);
+        expect((await (await terms()).json()).paidEnabled).toBe(false);
+        expect((await reserve(1, checkout)).status).toBe(503);
+        expect((await reserve(0, key())).status).toBe(428);
+      } finally {
+        await ledgerProcess.stop(true);
+      }
     } finally {
       await freeOnly.close();
     }

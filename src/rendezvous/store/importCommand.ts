@@ -21,7 +21,10 @@ export async function importStoreCommand(
     );
   const root = storeDirectories(env)[Number(index) - 1],
     origin = hostedGatewayConfig(env).origins[Number(index) - 1];
-  const session = await StoreSession.acquire(env.DATABASE_URL ?? "", origin);
+  const session = await StoreSession.acquire(
+    env.RENDEZVOUS_DATABASE_URL ?? env.DATABASE_URL ?? "",
+    origin,
+  );
   if (!session)
     throw Error("Stop this origin’s PostgreSQL owner before importing");
   try {

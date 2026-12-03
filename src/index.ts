@@ -31,7 +31,8 @@ const hostedConfig = roles.has("introduce")
 const identityConfig =
   signaling || turnConfig?.relay ? signalingIdentityConfig(env) : undefined;
 const publication = directoryConfig(env, roles, hostedConfig, turnConfig);
-if (hostedConfig) postgresConnection(env.DATABASE_URL ?? "");
+if (hostedConfig)
+  postgresConnection(env.RENDEZVOUS_DATABASE_URL ?? env.DATABASE_URL ?? "");
 
 if (process.argv[2] === "--import-hosted-store") {
   if (!hostedConfig) throw Error("Hosted introductions are disabled");

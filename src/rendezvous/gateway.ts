@@ -1,3 +1,9 @@
+import {
+  localPaidRole,
+  paidRolePort,
+  paidRoleRequest,
+  type LocalPaidRole,
+} from "./paidRole";
 import { readRequestBody } from "../utils/readRequestBody";
 import { readFileSync } from "node:fs";
 import { relayGrantPath, type RelayGrants } from "../relay/grants";
@@ -80,6 +86,7 @@ export function gateway(
   origins: readonly string[],
   upstreams: readonly string[],
   relay?: RelayGrants | null,
+  paidRole?: LocalPaidRole,
 ) {
   if (
     origins.length !== 2 ||
@@ -108,11 +115,18 @@ export function gateway(
         return json({ error: "Unknown endpoint." }, 404);
       if (request.method === "OPTIONS")
         return new Response(null, { status: 204, headers: cors });
+      if (paidRoleRequest(request) && !bookings.paidEnabled)
+        return json(
+          { error: "The local paid introduction role is unavailable." },
+          503,
+        );
       if (request.method === "GET" && url.pathname === "/service/terms")
         return json({
           ...pilot,
           stores: origins,
-          paidEnabled: bookings.paidEnabled,
+          paidEnabled:
+            bookings.paidEnabled ||
+            !!(paidRole && (await paidRole.available(request))),
         });
       if (store === 0 && url.pathname === relayGrantPath)
         return relayGrantResponse(request, relay, true);
@@ -189,6 +203,14 @@ export function gateway(
                 typeof input.work.retry !== "string")))
         )
           throw new ServiceError(400, "Invalid checkout terms.");
+        if (input.price === pilot.price && paidRole && !bookings.paidEnabled) {
+          const remote = await paidRole.reserve(request, input);
+          const headers = new Headers(cors);
+          const retry = remote.headers.get("retry-after");
+          if (retry) headers.set("retry-after", retry);
+          headers.set("content-type", "application/json");
+          return new Response(remote.body, { status: remote.status, headers });
+        }
         return json(
           await bookings.reserve(
             raw,
@@ -346,6 +368,7 @@ export function hostedGatewayConfig(env: NodeJS.ProcessEnv) {
     throw Error("Expected two distinct HTTPS introduction origins");
   return {
     inventory,
+    paidPort: paidRolePort(env),
     origins,
     upstreams: ports.map((p) => "http://127.0.0.1:" + p),
   };
@@ -357,20 +380,31 @@ export async function openHostedGateway(
   relay?: RelayGrants | null,
   paid = true,
 ) {
-  const bookings = new Bookings(env.DATABASE_URL ?? "", {
-    paid,
-    capacity: seatsForUplink(env.RENDEZVOUS_UPLINK_BPS),
-    baseBits:
-      env.RENDEZVOUS_WORK_BITS === undefined
-        ? undefined
-        : Number(env.RENDEZVOUS_WORK_BITS),
-  });
+  const bookings = new Bookings(
+    env.RENDEZVOUS_DATABASE_URL ?? env.DATABASE_URL ?? "",
+    {
+      paid,
+      capacity: seatsForUplink(env.RENDEZVOUS_UPLINK_BPS),
+      baseBits:
+        env.RENDEZVOUS_WORK_BITS === undefined
+          ? undefined
+          : Number(env.RENDEZVOUS_WORK_BITS),
+    },
+  );
   try {
     await bookings.initialize(config.inventory);
     const hosts = new Set(config.origins.map((origin) => new URL(origin).host));
     return {
       accepts: (url: URL) => hosts.has(url.host),
-      fetch: gateway(bookings, config.origins, config.upstreams, relay),
+      fetch: gateway(
+        bookings,
+        config.origins,
+        config.upstreams,
+        relay,
+        !paid && config.paidPort
+          ? localPaidRole(config.paidPort, config.origins[0])
+          : undefined,
+      ),
       close: () => bookings.close(),
     };
   } catch (error) {
