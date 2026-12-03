@@ -6,7 +6,7 @@ import {
 } from "./utils/sponsoredAdmission";
 import { occupancyDifficulty, AdmissionWork } from "../src/admission/work";
 import { expect, spyOn, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   Bookings,
   pilot,
@@ -635,4 +635,108 @@ local(
     }
   },
   15000,
+);
+
+local(
+  "a migrated v1 booking reissues its original seats and tickets while new bookings use full SHA-512 identifiers",
+  async () => {
+    const db = await freshDatabase([]),
+      initial = new Bookings(db.url, { baseBits: 4 }),
+      reopened = new Bookings(db.url, { baseBits: 4 });
+    const checkout = key(),
+      claim = key();
+    const oldDigest = (value: string) =>
+      createHash("sha256").update(Buffer.from(value, "base64url")).digest();
+    const oldAccess = (value: string, purpose: string) =>
+      createHmac("sha256", Buffer.from(value, "base64url"))
+        .update("p2party/rendezvous/access/v1/" + purpose)
+        .digest("base64url");
+    const oldSeats = {
+      host: oldAccess(checkout, "host"),
+      guest: oldAccess(checkout, "guest"),
+    };
+    try {
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await initial.initialize();
+      // Reproduce the original constraints before restarting with a live guest claim.
+      for (const [table, column] of [
+        ["bookings", "id"],
+        ["bookings", "group_claim"],
+        ["seats", "id"],
+        ["tickets", "id"],
+      ]) {
+        const name = table + "_" + column + "_check";
+        await db.client.query(
+          `ALTER TABLE p2party_rendezvous.${table} DROP CONSTRAINT ${name}_versions, ADD CONSTRAINT ${name} CHECK(octet_length(${column})=32)`,
+        );
+      }
+      await db.client.query(
+        "INSERT INTO p2party_rendezvous.bookings(id,price,group_claim,admitted_at) VALUES($1,0,$2,now())",
+        [oldDigest(checkout), oldDigest(claim)],
+      );
+      for (const seat of Object.values(oldSeats)) {
+        await db.client.query(
+          "INSERT INTO p2party_rendezvous.seats(id,booking,start_by) VALUES($1,$2,now()+interval '3 minutes')",
+          [oldDigest(seat), oldDigest(checkout)],
+        );
+        for (const store of [0, 1])
+          await db.client.query(
+            "INSERT INTO p2party_rendezvous.tickets(id,seat,store,remaining,requests) VALUES($1,$2,$3,2048,12)",
+            [
+              oldDigest(oldAccess(seat, "store/" + store)),
+              oldDigest(seat),
+              store,
+            ],
+          );
+      }
+      await reopened.initialize();
+      expect(
+        (await reopened.reserve(checkout, 0, 0, claim)).participants,
+      ).toEqual(oldSeats);
+      expect(await reopened.findSponsored(checkout)).toEqual(oldSeats);
+      const opened = await reopened.activate(oldSeats.guest);
+      expect(opened.tickets).toEqual([
+        oldAccess(oldSeats.guest, "store/0"),
+        oldAccess(oldSeats.guest, "store/1"),
+      ]);
+      expect(
+        (await reopened.allot(opened.tickets[1], 1, 1, 1)).calls,
+      ).toBeGreaterThan(0);
+      await reopened.finishGroupOpening(checkout, claim);
+      expect(
+        await reopened.findGroupOpening(
+          checkout,
+          new AbortController().signal,
+          false,
+        ),
+      ).toEqual({ available: false });
+      const modern = key(),
+        seats = (await reserveSponsored(reopened, modern)).participants!;
+      const modernHost = createHmac("sha512", Buffer.from(modern, "base64url"))
+        .update("p2party/rendezvous/access/v2/host")
+        .digest()
+        .subarray(0, 32)
+        .toString("base64url");
+      expect(seats.host).toBe(modernHost);
+      const stored = (
+        await db.client.query(
+          "SELECT id FROM p2party_rendezvous.bookings WHERE octet_length(id)=64",
+        )
+      ).rows.map((row) => row.id);
+      expect(stored).toEqual([
+        createHash("sha512").update(Buffer.from(modern, "base64url")).digest(),
+      ]);
+      expect(
+        (
+          await db.client.query(
+            "SELECT DISTINCT octet_length(id) AS width FROM p2party_rendezvous.tickets",
+          )
+        ).rows,
+      ).toEqual([{ width: 64 }]);
+    } finally {
+      await initial.close();
+      await reopened.close();
+      await db.drop();
+    }
+  },
 );

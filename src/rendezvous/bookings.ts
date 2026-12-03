@@ -3,9 +3,16 @@ import {
   occupancyDifficulty,
   type WorkSolution,
 } from "../admission/work";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { inTransaction } from "../db/transaction";
-import { validBearer, bookingBearerDigest as digest } from "./bearer";
+import {
+  validBearer,
+  bookingBearerDigest as digest,
+  bookingAccess as derive,
+  bookingVersion,
+  storedBearerId,
+  type BookingVersion,
+} from "./bearer";
 export { bearerPattern, validBearer } from "./bearer";
 import { Pool, type PoolClient } from "pg";
 import { postgresConnection } from "../db/ssl";
@@ -52,12 +59,9 @@ export function rotationPause(now: Date) {
       (pilot.startWithinSeconds + pilot.seconds + 5) * 1000
   );
 }
-const derive = (key: string, purpose: string) =>
-  createHmac("sha256", Buffer.from(key, "base64url"))
-    .update("p2party/rendezvous/access/v1/" + purpose)
-    .digest("base64url");
 const roles = ["host", "guest"] as const;
-const ticket = (seat: string, index: number) => derive(seat, "store/" + index);
+const ticket = (seat: string, index: number, version: BookingVersion) =>
+  derive(seat, "store/" + index, version);
 export class ServiceError extends Error {
   constructor(
     readonly status: number,
@@ -96,6 +100,7 @@ export class Bookings {
   readonly capacity: number;
   readonly paidEnabled: boolean;
   private readonly baseBits: number;
+  private legacyBookings = false;
   constructor(
     url: string,
     options: { capacity?: number; baseBits?: number; paid?: boolean } = {},
@@ -144,6 +149,11 @@ export class Bookings {
       // IF NOT EXISTS alone doesn't serialize concurrent catalog updates.
       await db.query("SELECT pg_advisory_xact_lock(179246120,0)");
       await db.query(schema);
+      this.legacyBookings = (
+        await db.query(
+          "SELECT EXISTS(SELECT 1 FROM p2party_rendezvous.bookings WHERE octet_length(id)=32) AS legacy",
+        )
+      ).rows[0].legacy;
       await db.query(
         "INSERT INTO p2party_rendezvous.admission_key(singleton,secret) VALUES(true,$1) ON CONFLICT DO NOTHING",
         [randomBytes(64)],
@@ -247,12 +257,13 @@ export class Bookings {
     await db.query(
       "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=statement_timestamp()",
     );
-    const seats = roles.map((role) => derive(key, role));
+    const version = bookingVersion(id);
+    const seats = roles.map((role) => derive(key, role, version));
     const credits = seats.flatMap((seat) =>
       [0, 1].map((store) => ({
-        seat: digest(seat),
+        seat: digest(seat, version),
         store,
-        id: digest(ticket(seat, store)),
+        id: digest(ticket(seat, store, version), version),
       })),
     );
     // A single round trip creates both seats and all four independent store credits.
@@ -268,7 +279,7 @@ export class Bookings {
       [
         id,
         pilot.startWithinSeconds,
-        seats.map(digest),
+        seats.map((seat) => digest(seat, version)),
         credits.map((t) => t.id),
         credits.map((t) => t.seat),
         credits.map((t) => t.store),
@@ -305,7 +316,12 @@ export class Bookings {
         503,
         "The stores are rotating their keys. Retry this checkout in a few minutes.",
       );
-    const id = digest(key);
+    const id = await storedBearerId(
+      this.pool,
+      "bookings",
+      key,
+      this.legacyBookings,
+    );
     const binding = createHash("sha512")
       .update(JSON.stringify([key, price, maxCharge, claim ?? null]))
       .digest("hex");
@@ -330,7 +346,8 @@ export class Bookings {
       if (
         offer &&
         (claim
-          ? !offer.group_claim?.equals(digest(claim)) || offer.group_done
+          ? !offer.group_claim?.equals(digest(claim, bookingVersion(id))) ||
+            offer.group_done
           : !!offer.group_claim)
       )
         throw new ServiceError(409, "This introduction is already claimed.");
@@ -366,7 +383,12 @@ export class Bookings {
         }
         await db.query(
           "INSERT INTO p2party_rendezvous.bookings(id,price,recipient,group_claim) VALUES($1,$2,$3,$4)",
-          [id, price, recipient, claim ? digest(claim) : null],
+          [
+            id,
+            price,
+            recipient,
+            claim ? digest(claim, bookingVersion(id)) : null,
+          ],
         );
         offer = {
           price,
@@ -419,8 +441,8 @@ export class Bookings {
       return {
         price,
         participants: {
-          host: derive(key, "host"),
-          guest: derive(key, "guest"),
+          host: derive(key, "host", bookingVersion(id)),
+          guest: derive(key, "guest", bookingVersion(id)),
         },
       };
     });
@@ -430,14 +452,22 @@ export class Bookings {
    * this free reservation. No room identifier or participant list is accepted. */
   async findSponsored(key: string, signal?: AbortSignal, wait = false) {
     if (!validBearer(key)) throw new ServiceError(401, "Invalid checkout key.");
-    const id = digest(key);
+    const id = await storedBearerId(
+      this.pool,
+      "bookings",
+      key,
+      this.legacyBookings,
+    );
     const lookup = async () => {
       const active = await this.pool.query(
         "SELECT 1 FROM p2party_rendezvous.seats s JOIN p2party_rendezvous.bookings b ON b.id=s.booking WHERE s.booking=$1 AND b.price=0 AND COALESCE(s.ends_at,s.start_by)>now() LIMIT 1",
         [id],
       );
       return active.rowCount
-        ? { host: derive(key, "host"), guest: derive(key, "guest") }
+        ? {
+            host: derive(key, "host", bookingVersion(id)),
+            guest: derive(key, "guest", bookingVersion(id)),
+          }
         : { waiting: true as const };
     };
     if (!signal) return lookup();
@@ -445,7 +475,12 @@ export class Bookings {
   }
   async findGroupOpening(key: string, signal: AbortSignal, wait: boolean) {
     if (!validBearer(key)) throw new ServiceError(401, "Invalid opening.");
-    const id = digest(key);
+    const id = await storedBearerId(
+      this.pool,
+      "bookings",
+      key,
+      this.legacyBookings,
+    );
     return this.waitForPair(
       id,
       async () => {
@@ -463,9 +498,15 @@ export class Bookings {
   async finishGroupOpening(key: string, claim: unknown) {
     if (!validBearer(key) || typeof claim !== "string" || !validBearer(claim))
       throw new ServiceError(400, "Invalid opening.");
+    const id = await storedBearerId(
+      this.pool,
+      "bookings",
+      key,
+      this.legacyBookings,
+    );
     await this.pool.query(
       "WITH finished AS (UPDATE p2party_rendezvous.bookings SET group_done=true WHERE id=$1 AND group_claim=$2 AND NOT group_done RETURNING id) DELETE FROM p2party_rendezvous.seats AS seat USING finished WHERE seat.booking=finished.id",
-      [digest(key), digest(claim)],
+      [id, digest(claim, bookingVersion(id))],
     );
   }
   async close() {
@@ -475,7 +516,7 @@ export class Bookings {
 
   async meet(seat: string, signal: AbortSignal, wait: boolean) {
     return this.waitForPair(
-      digest(seat),
+      await storedBearerId(this.pool, "seats", seat, this.legacyBookings),
       () => this.activate(seat, true),
       signal,
       wait,
@@ -527,7 +568,12 @@ export class Bookings {
   ): Promise<StoreAccess | Waiting> {
     if (!validBearer(seat))
       throw new ServiceError(401, "Invalid invitation pass.");
-    const id = digest(seat);
+    const id = await storedBearerId(
+      this.pool,
+      "seats",
+      seat,
+      this.legacyBookings,
+    );
     const expired = () =>
       new ServiceError(
         410,
@@ -598,7 +644,10 @@ export class Bookings {
       }
       return {
         endsAt: ends.getTime(),
-        tickets: [ticket(seat, 0), ticket(seat, 1)],
+        tickets: [
+          ticket(seat, 0, bookingVersion(bookingId)),
+          ticket(seat, 1, bookingVersion(bookingId)),
+        ],
       };
     });
   }
@@ -613,7 +662,12 @@ export class Bookings {
       FROM p2party_rendezvous.tickets t JOIN p2party_rendezvous.seats s ON s.id=t.seat
       WHERE t.id=$1 AND t.store=$2 AND s.ends_at>now() AND t.remaining >= $3 AND t.requests >= $4 FOR UPDATE OF t)
       UPDATE p2party_rendezvous.tickets t SET remaining=t.remaining-a.bytes, requests=t.requests-a.calls FROM active a WHERE t.id=a.id RETURNING a.bytes,a.calls,a.ends_at`,
-      [digest(raw), store, minBytes, minCalls],
+      [
+        await storedBearerId(this.pool, "tickets", raw, this.legacyBookings),
+        store,
+        minBytes,
+        minCalls,
+      ],
     );
     if (!q.rowCount)
       throw new ServiceError(

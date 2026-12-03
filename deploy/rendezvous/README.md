@@ -59,6 +59,8 @@ PostgreSQL owns the admission decisions, expiry and counters. Gateways reserve s
 
 The store services rotate to a fresh key and SQLite chain on the 1st and 15th at midnight UTC. The gateway pauses new reservations during the preceding 245 seconds and the first ten seconds of the new period. Restarts within each generation reuse the same chain. The rotation removes ephemeral data belonging to the retired store. The PostgreSQL ledger and checkout records have a separate lifecycle.
 
+New checkout, seat, claim and ticket lookup IDs use native SHA-512. Their 64-byte width identifies version 2. Seat and ticket bearers remain 32 bytes on the wire, derived from the first 32 bytes of a domain-separated HMAC-SHA-512. Existing 32-byte database IDs retain the original SHA-256 lookup and HMAC-SHA-256 derivation, including paid quotes collected after their initial seats expire. Stop all v1 writers before admitting new checkouts with v2. A v1 worker cannot locate new v2 seats.
+
 ## PostgreSQL store migration
 
 The integrated `p2party-server` starts both signed stores with `P2PARTY_ROLES=introduce`. Gateway workers on one host use the same two loopback ports, private state directories and operator database. Each origin has its own signing seed. One live PostgreSQL session per origin owns the signer, serves its HTTP reads and commits its timer updates. On session loss the worker closes its listener and discards the signer. Another worker acquires the lock and restores its state. Separate operators supply their own database and keys.

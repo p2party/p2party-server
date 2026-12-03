@@ -12,7 +12,7 @@ import {
   type WorkSolution,
 } from "../admission/work";
 import { inTransaction } from "../db/transaction";
-import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
+import { validBearer, storedBearerId } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
 import { grantUsername, type RelayPermits } from "./permits";
 
@@ -173,7 +173,7 @@ export class RelayGrants {
         throw new RelayRefusal(401, "invalid_seat");
       const live = await db.query(
         "SELECT 1 FROM p2party_rendezvous.seats WHERE id=$1 AND ends_at>clock_timestamp() FOR SHARE",
-        [bookingBearerDigest(principal.id)],
+        [await storedBearerId(db, "seats", principal.id, true)],
       );
       if (!live.rowCount) throw new RelayRefusal(401, "invalid_seat");
     }

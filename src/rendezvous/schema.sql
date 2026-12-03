@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.receivers (
   suite smallint NOT NULL
 );
 CREATE TABLE IF NOT EXISTS p2party_rendezvous.bookings (
-  id bytea PRIMARY KEY CHECK(octet_length(id)=32),
+  id bytea PRIMARY KEY CHECK(octet_length(id) IN (32,64)),
   price smallint NOT NULL CHECK(price IN (0,1)),
   recipient bytea UNIQUE REFERENCES p2party_rendezvous.receivers(commitment),
   booked_at timestamptz NOT NULL DEFAULT now(),
@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.bookings (
   used boolean NOT NULL DEFAULT false,
   CHECK ((price=0)=(recipient IS NULL))
 );
-ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_claim bytea CHECK(octet_length(group_claim)=32);
+ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_claim bytea CHECK(octet_length(group_claim) IN (32,64));
 ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_done boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS bookings_quoted ON p2party_rendezvous.bookings(booked_at) WHERE price>0;
 CREATE TABLE IF NOT EXISTS p2party_rendezvous.seats (
@@ -19,12 +19,12 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.seats (
   booking bytea NOT NULL REFERENCES p2party_rendezvous.bookings(id),
   start_by timestamptz NOT NULL,
   ends_at timestamptz,
-  CHECK(octet_length(id)=32)
+  CHECK(octet_length(id) IN (32,64))
 );
 ALTER TABLE p2party_rendezvous.seats ADD COLUMN IF NOT EXISTS ready_at timestamptz;
 CREATE INDEX IF NOT EXISTS seats_start_by ON p2party_rendezvous.seats(start_by);
 CREATE TABLE IF NOT EXISTS p2party_rendezvous.tickets (
-  id bytea PRIMARY KEY CHECK(octet_length(id)=32),
+  id bytea PRIMARY KEY CHECK(octet_length(id) IN (32,64)),
   seat bytea NOT NULL REFERENCES p2party_rendezvous.seats(id) ON DELETE CASCADE,
   store smallint NOT NULL CHECK(store IN (0,1)),
   remaining integer NOT NULL CHECK(remaining>=0),
@@ -35,3 +35,20 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.admission_key (
   singleton boolean PRIMARY KEY CHECK (singleton),
   secret bytea NOT NULL CHECK(octet_length(secret)=64)
 );
+
+-- SHA-512 is the new lookup and derivation version. Existing 32-byte IDs
+-- continue to identify their original checkout, seat, claim and ticket.
+DO $$
+DECLARE rule record;
+BEGIN
+  FOR rule IN SELECT * FROM (VALUES
+    ('bookings','id','bookings_id_check'),
+    ('bookings','group_claim','bookings_group_claim_check'),
+    ('seats','id','seats_id_check'),
+    ('tickets','id','tickets_id_check')
+  ) AS fields(relation,field,old_constraint) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=format('p2party_rendezvous.%I',rule.relation)::regclass AND conname=rule.old_constraint || '_versions') THEN
+      EXECUTE format('ALTER TABLE p2party_rendezvous.%I DROP CONSTRAINT IF EXISTS %I, ADD CONSTRAINT %I CHECK(octet_length(%I) IN (32,64))',rule.relation,rule.old_constraint,rule.old_constraint || '_versions',rule.field);
+    END IF;
+  END LOOP;
+END $$;
