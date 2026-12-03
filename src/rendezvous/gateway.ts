@@ -1,10 +1,7 @@
 import { readRequestBody } from "../utils/readRequestBody";
 import { readFileSync } from "node:fs";
-import {
-  RelayRefusal,
-  relayUnavailable,
-  type RelayGrants,
-} from "../relay/grants";
+import { relayGrantPath, type RelayGrants } from "../relay/grants";
+import { relayGrantResponse } from "../relay/http";
 import { meetWaitSeconds } from "./seatNotifications";
 import {
   Bookings,
@@ -113,47 +110,8 @@ export function gateway(
         return new Response(null, { status: 204, headers: cors });
       if (request.method === "GET" && url.pathname === "/service/terms")
         return json({ ...pilot, stores: origins });
-      if (
-        request.method === "POST" &&
-        store === 0 &&
-        url.pathname === "/service/relay-grant"
-      ) {
-        if (relay === undefined)
-          return json({ error: "Unknown endpoint." }, 404);
-        if (!relay) throw relayUnavailable();
-        let payload;
-        try {
-          const body = await readRequestBody(request, 2300, 4000, () =>
-            Error("Request timed out"),
-          );
-          payload = JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(body),
-          );
-        } catch {
-          throw new ServiceError(400, "Invalid relay request.");
-        }
-        if (!payload || typeof payload !== "object" || Array.isArray(payload))
-          throw new ServiceError(400, "Invalid relay request.");
-        const keys = Object.keys(payload).sort().join();
-        // The introduction seat can end before the pair moves to direct.
-        // The grant's opaque password authorizes only the return of that grant.
-        if (keys === "returnUsername")
-          return json(
-            await relay.returnGrant(
-              payload.returnUsername,
-              request.headers
-                .get("authorization")
-                ?.match(/^Bearer (\S+)$/)?.[1],
-            ),
-          );
-        const seat = getBearer(request);
-        if (!validBearer(seat)) throw new RelayRefusal(401, "invalid_seat");
-        const actor = { kind: "seat" as const, id: seat };
-        if (!keys) return json(await relay.challenge(actor));
-        if (keys === "challenge,nonce")
-          return json(await relay.redeem(actor, payload));
-        throw new ServiceError(400, "Invalid relay request.");
-      }
+      if (store === 0 && url.pathname === relayGrantPath)
+        return relayGrantResponse(request, relay, true);
       if (
         request.method === "POST" &&
         store === 0 &&
@@ -326,12 +284,6 @@ export function gateway(
         headers: responseHeaders,
       });
     } catch (error) {
-      if (error instanceof RelayRefusal)
-        return json(
-          { code: error.code, retryAfterSeconds: error.retryAfterSeconds },
-          error.status,
-          error.retryAfterSeconds,
-        );
       if (error instanceof ServiceError)
         return json(
           { error: error.message, code: error.code, ...error.details },

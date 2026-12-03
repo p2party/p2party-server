@@ -3,7 +3,7 @@ import {
   type DirectoryConfig,
   type DirectoryRoles,
 } from "./directory";
-import { RELAY_LIMITS } from "./relay/grants";
+import { relayGrantPath, RELAY_LIMITS } from "./relay/grants";
 import type { turnSettings } from "./relay/role";
 import type { hostedGatewayConfig } from "./rendezvous/gateway";
 import { seatsForUplink } from "./rendezvous/bookings";
@@ -50,10 +50,10 @@ export function directoryConfig(
         .split(",")
         .map((s) => s.trim()),
     };
-  // Current grant routes authenticate either a signaling account or a local
-  // introduction seat. Publish the relay only where a client can get a grant.
-  if (turn?.relay && (enabled.has("signal") || hosted))
+  if (turn?.relay)
     roles.relay = {
+      url: origin + relayGrantPath,
+      grants: hosted ? ["account", "local-seat"] : ["account"],
       urls: turn.relay.urls,
       bytesPerSecond: RELAY_LIMITS.bytesPerSecond,
       grantSeconds: RELAY_LIMITS.seconds,

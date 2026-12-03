@@ -1,3 +1,6 @@
+import { directoryConfig } from "../src/roles";
+import { hostedGatewayConfig } from "../src/rendezvous/gateway";
+import { turnSettings } from "../src/relay/role";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
@@ -54,6 +57,33 @@ test("verify the signed descriptor, issuer origin, clock and protocol", () => {
   expect(verifyDescriptor(fixture, alpha, fixture.issuedAt - 300001)).toBe(
     false,
   );
+});
+test("relay advertisements distinguish account authentication from this operator's introduction seats", () => {
+  const keys = generateKeyPairSync("ed25519");
+  const env = {
+    P2PARTY_ORIGIN: alpha,
+    DATABASE_URL:
+      "postgresql://test:fixture@127.0.0.1:57587/example?sslmode=disable",
+    P2PARTY_STATE_DIR: "/tmp/example-state",
+    RENDEZVOUS_ORIGINS: alpha + "," + beta,
+    COTURN_URLS: "turn:alpha.example:53478",
+    COTURN_SECRET: "example-secret".repeat(4),
+  };
+  for (const withIntro of [false, true]) {
+    const enabled = new Set(withIntro ? ["introduce", "relay"] : ["relay"]);
+    const settings = directoryConfig(
+      env,
+      enabled,
+      withIntro ? hostedGatewayConfig(env) : undefined,
+      turnSettings(env, enabled),
+    )!;
+    const signed = signingDescriptor(settings, keys.privateKey, []);
+    expect(verifyDescriptor(signed, alpha)).toBe(true);
+    expect(signed.roles.relay?.url).toBe(alpha + "/service/relay-grant");
+    expect(signed.roles.relay?.grants).toEqual(
+      withIntro ? ["account", "local-seat"] : ["account"],
+    );
+  }
 });
 test("the independent operator key persists across concurrent starts", async () => {
   const state = await mkdtemp(join(tmpdir(), "p2party-operator-"));

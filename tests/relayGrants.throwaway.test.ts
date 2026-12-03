@@ -1,3 +1,5 @@
+import { accountRelayProof, publicRelay } from "../src/relay/http";
+import { ed25519Only } from "../src/utils/signalingIdentity";
 import { solve, reserveSponsored } from "./utils/sponsoredAdmission";
 import { expect, test } from "bun:test";
 import {
@@ -561,6 +563,146 @@ local(
     } finally {
       await pool.end();
       await db.drop();
+    }
+  },
+);
+
+local(
+  "a relay-only operator grants a visiting account once and refuses an introduction seat",
+  async () => {
+    const db = await freshDatabase([]);
+    const pool = new Pool({ connectionString: db.url });
+    const grants = new RelayGrants(pool, config, () => true, permits, {
+      baseBits: 4,
+    });
+    const origin = "https://relay.example";
+    const handler = publicRelay(origin, grants, false, ed25519Only);
+    // Incoming TLS is normally terminated by the operator's proxy.
+    const worker = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        return handler.accepts(new URL(req.url))
+          ? handler.fetch(req)
+          : new Response(null, { status: 404 });
+      },
+    });
+    const send = (body: unknown, token?: string) =>
+      fetch("http://127.0.0.1:" + worker.port + "/service/relay-grant", {
+        method: "POST",
+        headers: {
+          host: "relay.example",
+          ...(token ? { authorization: "Bearer " + token } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const requester = generateKeyPairSync("ed25519");
+    const account = Buffer.from(
+      requester.publicKey.export({ format: "jwk" }).x!,
+      "base64url",
+    ).toString("hex");
+    try {
+      expect(worker.port!).toBeGreaterThan(5000);
+      await grants.initialize();
+      const available = await send({ account });
+      expect(available.status).toBe(200);
+      const work = solve(await available.json());
+      const signFor = (url: string) =>
+        sign(
+          null,
+          accountRelayProof(url, account, work.challenge, work.nonce),
+          requester.privateKey,
+        ).toString("hex");
+      expect(
+        (
+          await send({
+            account,
+            ...work,
+            signature: signFor("https://other.example"),
+          })
+        ).status,
+      ).toBe(401);
+      const request = { account, ...work, signature: signFor(origin) };
+      const reply = await send(request);
+      expect(reply.status).toBe(200);
+      const grant = await reply.json();
+      expect(grant.urls).toEqual(config.urls);
+      expect((await send(request)).status).toBe(401);
+      expect(
+        (await send({}, randomBytes(32).toString("base64url"))).status,
+      ).toBe(401);
+      expect(
+        (await send({ returnUsername: grant.username }, grant.credential))
+          .status,
+      ).toBe(200);
+      expect(
+        (
+          await db.client.query(
+            "SELECT count(*)::int AS issued FROM p2party_relay.grants",
+          )
+        ).rows[0].issued,
+      ).toBe(1);
+      expect(
+        (
+          await db.client.query(
+            "SELECT to_regnamespace('p2party_rendezvous') AS intro",
+          )
+        ).rows[0].intro,
+      ).toBeNull();
+    } finally {
+      await worker.stop(true);
+      await pool.end();
+      await db.drop();
+    }
+  },
+);
+
+local(
+  "a real introduction seat obtains relay work only from the operator that issued it",
+  async () => {
+    const databases = await Promise.all([freshDatabase([]), freshDatabase([])]);
+    const bookings = databases.map(
+      (db) => new Bookings(db.url, { baseBits: 4 }),
+    );
+    try {
+      const handlers = await Promise.all(
+        bookings.map(async (local, i) => {
+          await databases[i].client.query("CREATE SCHEMA p2party_rendezvous");
+          const origin = "https://operator-" + i + ".example";
+          const grants = new RelayGrants(
+            local.pool,
+            {
+              ...config,
+              scope: new URL(origin).host,
+              secret: randomBytes(64).toString("hex"),
+            },
+            () => true,
+            permits,
+            { baseBits: 4 },
+          );
+          await Promise.all([local.initialize(), grants.initialize()]);
+          const relay = publicRelay(origin, grants, true, ed25519Only);
+          return (seat: string) =>
+            relay.fetch(
+              new Request(origin + "/service/relay-grant", {
+                method: "POST",
+                headers: { authorization: "Bearer " + seat },
+                body: "{}",
+              }),
+            );
+        }),
+      );
+      const booking = await reserveSponsored(
+        bookings[0],
+        randomBytes(32).toString("base64url"),
+      );
+      const seat = booking.participants!.guest;
+      await bookings[0].activate(seat);
+      expect((await handlers[0](seat)).status).toBe(200);
+      expect((await handlers[1](seat)).status).toBe(401);
+    } finally {
+      await Promise.all(bookings.map((instance) => instance.close()));
+      await Promise.all(databases.map((db) => db.drop()));
     }
   },
 );

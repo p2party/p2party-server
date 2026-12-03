@@ -1,10 +1,8 @@
+import type { PublicRelay } from "./relay/http";
 import type { ServerDirectory } from "./directory";
 import type { RelayGrants } from "./relay/grants";
 import type { HostedGateway } from "./rendezvous/gateway";
-import {
-  signalingIdentityConfig,
-  openSignalingIdentityPolicy,
-} from "./utils/signalingIdentity";
+import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import { ledgerConfig } from "./ledger/config";
 import { LedgerStore } from "./ledger/store";
 import { ledgerBodyLimit, ledgerRpc } from "./ledger/rpc";
@@ -26,7 +24,6 @@ import type {
 
 const signalingHost = requireSignalingHost(process.env.SIGNALING_HOST);
 const configuredLedger = ledgerConfig(process.env);
-const identityConfig = signalingIdentityConfig(process.env);
 
 export async function checkLedgerState() {
   if (!configuredLedger) throw new Error("Native ledger is disabled");
@@ -80,9 +77,11 @@ export async function checkSchema() {
 
 export async function startSignaling(
   port: number,
+  identityPolicy: SignalingIdentityPolicy,
   relay?: RelayGrants,
   hosted?: HostedGateway,
   directory?: ServerDirectory,
+  publicGrants?: PublicRelay,
 ) {
   // Cross-instance routing must be live before the first socket is accepted:
   // a peer that connects before this process can be reached by the others is a
@@ -92,7 +91,6 @@ export async function startSignaling(
     ? new LedgerStore(configuredLedger, process.env.DATABASE_URL!)
     : undefined;
   if (ledger) await ledger.initialize();
-  const identityPolicy = await openSignalingIdentityPolicy(identityConfig);
   let wsServer: P2PartyWS | undefined;
   const workerLease = await startWorkerLease(prisma, () => wsServer?.fence());
   await initPubSub();
@@ -109,6 +107,7 @@ export async function startSignaling(
     relay,
     hosted,
     directory,
+    publicGrants,
   );
 
   // A surviving worker recovers leases left by an interrupted shutdown.
@@ -119,7 +118,6 @@ export async function startSignaling(
       wsServer?.drain(),
       Promise.resolve(renewalsStopped).then(shutdownPubSub),
       ledger?.close(),
-      identityPolicy.close(),
     ]);
   };
 }

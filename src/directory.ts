@@ -1,3 +1,4 @@
+import { relayGrantPath } from "./relay/grants";
 import {
   createPrivateKey,
   createPublicKey,
@@ -25,7 +26,13 @@ export type DirectoryRoles = {
   signal?: Endpoint;
   introduce?: Endpoint & { seats: number };
   lookup?: { urls: string[] };
-  relay?: { urls: string[]; bytesPerSecond: number; grantSeconds: number };
+  relay?: {
+    url: string;
+    urls: string[];
+    bytesPerSecond: number;
+    grantSeconds: number;
+    grants: ("account" | "local-seat")[];
+  };
   witness?: Endpoint;
   ledger?: Endpoint & { chainId: string };
 };
@@ -93,7 +100,7 @@ function iceList(value: unknown, relay: boolean) {
 function positive(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
-function validRoles(roles: unknown) {
+function validRoles(roles: unknown, origin: string) {
   if (!roles || typeof roles !== "object" || Array.isArray(roles)) return false;
   return Object.entries(roles).every(([role, item]) => {
     switch (role) {
@@ -118,7 +125,14 @@ function validRoles(roles: unknown) {
         return exact(item, "urls") && iceList(item.urls, false);
       case "relay":
         return (
-          exact(item, "bytesPerSecond,grantSeconds,urls") &&
+          exact(item, "bytesPerSecond,grantSeconds,grants,url,urls") &&
+          item.url === origin + relayGrantPath &&
+          Array.isArray(item.grants) &&
+          item.grants[0] === "account" &&
+          (item.grants.length === 1 ||
+            (item.grants.length === 2 &&
+              item.grants[1] === "local-seat" &&
+              Object.hasOwn(roles, "introduce"))) &&
           iceList(item.urls, true) &&
           positive(item.bytesPerSecond) &&
           positive(item.grantSeconds)
@@ -184,7 +198,7 @@ export function verifyDescriptor(
     !Number.isSafeInteger(d.issuedAt) ||
     d.issuedAt < now - 2 * hour ||
     d.issuedAt > now + 5 * 60_000 ||
-    !validRoles(d.roles)
+    !validRoles(d.roles, origin)
   )
     return false;
   const key = d.operator.key;

@@ -1,3 +1,8 @@
+import { publicRelay, type PublicRelay } from "./relay/http";
+import {
+  signalingIdentityConfig,
+  openSignalingIdentityPolicy,
+} from "./utils/signalingIdentity";
 import {
   descriptorPath,
   operatorKey,
@@ -34,6 +39,8 @@ const turnConfig = turnSettings(env, roles);
 const hostedConfig = roles.has("introduce")
   ? hostedGatewayConfig(env)
   : undefined;
+const identityConfig =
+  signaling || turnConfig?.relay ? signalingIdentityConfig(env) : undefined;
 const publication = directoryConfig(env, roles, hostedConfig, turnConfig);
 if (hostedConfig) postgresConnection(env.DATABASE_URL ?? "");
 
@@ -51,6 +58,9 @@ await signaling?.checkSchema();
 let turn: Awaited<ReturnType<typeof openTurnRole>> | undefined;
 let hosted: Awaited<ReturnType<typeof openHostedGateway>> | undefined;
 let directory: ServerDirectory | undefined;
+let identity:
+  Awaited<ReturnType<typeof openSignalingIdentityPolicy>> | undefined;
+let publicGrants: PublicRelay | undefined;
 let stopListener: (() => Promise<void>) | undefined;
 let stopping: Promise<unknown> | undefined;
 const stop = () =>
@@ -59,7 +69,7 @@ const stop = () =>
     hosted?.close(),
     directory?.close(),
     turn?.close(),
-  ]));
+  ]).finally(() => identity?.close()));
 try {
   if (turnConfig) turn = await openTurnRole(env, turnConfig);
   if (hostedConfig)
@@ -68,14 +78,25 @@ try {
       hostedConfig,
       roles.has("relay") ? (turn?.grants ?? null) : undefined,
     );
+  if (identityConfig)
+    identity = await openSignalingIdentityPolicy(identityConfig);
+  if (publication?.roles.relay && identity)
+    publicGrants = publicRelay(
+      publication.origin,
+      turn?.grants ?? null,
+      !!hosted,
+      identity,
+    );
   if (publication)
     directory = startDirectory(publication, await operatorKey(env));
   if (signaling) {
     stopListener = await signaling.startSignaling(
       +rawPort,
+      identity!,
       turn?.grants,
       hosted,
       directory,
+      publicGrants,
     );
   } else if (hosted || directory) {
     const listener = Bun.serve({
@@ -86,6 +107,7 @@ try {
         const url = new URL(req.url);
         if (url.pathname === descriptorPath && directory)
           return directory.fetch(req);
+        if (publicGrants?.accepts(url)) return publicGrants.fetch(req);
         if (hosted?.accepts(url)) return hosted.fetch(req);
         return new Response(null, { status: 404 });
       },

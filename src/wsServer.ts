@@ -1,3 +1,4 @@
+import { maxAccountRelayBody, type PublicRelay } from "./relay/http";
 import { descriptorPath, type ServerDirectory } from "./directory";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import type { RelayGrants } from "./relay/grants";
@@ -93,14 +94,16 @@ export class P2PartyWS {
     relay?: RelayGrants,
     hosted?: HostedGateway,
     directory?: ServerDirectory,
+    publicGrants?: PublicRelay,
   ) {
     this.server = Bun.serve({
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
       idleTimeout: 15,
-      ...((ledgerHandler || hosted) && {
+      ...((ledgerHandler || hosted || publicGrants) && {
         maxRequestBodySize: Math.max(
           ledgerBodyBytes,
           hosted ? hostedBodyBytes : 0,
+          publicGrants ? maxAccountRelayBody : 0,
         ),
       }),
       websocket: {
@@ -219,6 +222,7 @@ export class P2PartyWS {
             sources.coarse,
           );
         }
+        if (publicGrants?.accepts(url)) return publicGrants.fetch(req);
         if (hosted?.accepts(url)) return hosted.fetch(req);
         if (
           url.pathname.startsWith("/service/") ||

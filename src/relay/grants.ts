@@ -16,6 +16,7 @@ import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
 import { grantUsername, type RelayPermits } from "./permits";
 
+export const relayGrantPath = "/service/relay-grant";
 export const RELAY_LIMITS = Object.freeze({
   seconds: 900,
   bytesPerSecond: 32000,
@@ -87,7 +88,11 @@ export class RelayRefusal extends Error {
   constructor(
     readonly status: number,
     readonly code:
-      "relay_busy" | "invalid_work" | "invalid_seat" | "invalid_grant",
+      | "relay_busy"
+      | "invalid_work"
+      | "invalid_seat"
+      | "invalid_account"
+      | "invalid_grant",
     readonly retryAfterSeconds?: number,
   ) {
     super(code);
