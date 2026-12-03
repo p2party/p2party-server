@@ -1,17 +1,17 @@
 ---
-- name: "Run the booking and metering gateway on port {{ gateway_port }}"
+- name: "Start the integrated introduction role on port {{ gateway_port }}"
   ansible.builtin.systemd_service:
-    name: "p2party-rendezvous-gateway@{{ gateway_port }}"
-    state: "{{ 'restarted' if gateway_build_changed or service_units.results[1].changed or gateway_config.changed or receive_config.changed else 'started' }}"
+    name: "p2party-server@{{ gateway_port }}"
+    state: "{{ 'restarted' if server_build_changed or server_unit.changed or gateway_config.changed or receive_config.changed else 'started' }}"
     enabled: true
     daemon_reload: true
 
-- name: "Verify admissions on port {{ gateway_port }} before proceeding"
+- name: "Verify the introduction role on port {{ gateway_port }}"
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ gateway_port }}/service/terms"
     headers:
       Host: "{{ rendezvous_public.stores[0] | regex_replace('^https://','') }}"
   register: ready_gateway
-  until: ready_gateway.status == 200 and ready_gateway.json == rendezvous_public
-  retries: 10
+  until: ready_gateway.status == 200 and ready_gateway.json.stores == rendezvous_public.stores and ready_gateway.json.paidEnabled == with_hazel
+  retries: 20
   delay: 2

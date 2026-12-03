@@ -1,0 +1,105 @@
+---
+- name: Pause new reservations while existing seats can finish using the old stores
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../templates/rendezvous.caddy.j2"
+    dest: /etc/caddy/p2party-sites/rendezvous.caddy
+    mode: "0644"
+  vars:
+    rendezvous_pause: true
+
+- name: Validate the admission pause on both configured virtual hosts
+  ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  changed_when: false
+
+- name: Apply the pause without interrupting existing room sockets
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: reloaded
+
+- name: Wait until issued introduction seats are finished or expired
+  ansible.builtin.command:
+    argv:
+      [
+        runuser,
+        -u,
+        postgres,
+        --,
+        psql,
+        -XAt,
+        -v,
+        ON_ERROR_STOP=1,
+        -p,
+        "{{ ports.postgres }}",
+        -d,
+        "{{ database.name }}",
+        -c,
+        "SELECT count(*) FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)>now()",
+      ]
+  register: draining_seats
+  until: draining_seats.stdout | trim == '0'
+  retries: 90
+  delay: 3
+  changed_when: false
+  delegate_to: "{{ groups['databases_production'][0] }}"
+
+- name: Read the current UTC generation once after reservations drain
+  ansible.builtin.command: date -u +%Y-%m-%d
+  changed_when: false
+  register: cutover_date
+
+- name: Save the generation for interrupted cutover recovery
+  ansible.builtin.copy:
+    dest: "{{ migration_dir }}/generation"
+    content: "{{ cutover_date.stdout[:8] }}{{ '01' if cutover_date.stdout[8:] | int < 15 else '15' }}\n"
+    force: false
+    mode: "0600"
+
+- name: Read the original generation from the migration record
+  ansible.builtin.slurp:
+    src: "{{ migration_dir }}/generation"
+  register: sealed_generation
+
+- ansible.builtin.set_fact:
+    store_generation: "{{ sealed_generation.content | b64decode | trim }}"
+
+- name: Check for earlier descriptor captures after an interrupted cutover
+  ansible.builtin.stat:
+    path: "{{ migration_dir }}/descriptor-{{ item }}.bin"
+  loop: [1, 2]
+  register: sealed_descriptors
+
+- name: Capture the exact signed descriptor from each private store listener
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ 5910 + item.item }}/.well-known/p2party-store/prototype-v1"
+    dest: "{{ migration_dir }}/descriptor-{{ item.item }}.bin"
+    mode: "0600"
+    follow_redirects: none
+    status_code: 200
+  loop: "{{ sealed_descriptors.results }}"
+  when: not item.stat.exists
+
+- name: Stop and disable the old signers and gateway workers before importing their state
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ ansible_facts.services.keys() | select('match', '^p2party-rendezvous-(store@[0-9]+|gateway(@[0-9]+)?)[.]service$') | list }}"
+
+- name: Mask the old per-origin SQLite signer instances
+  ansible.builtin.systemd_service:
+    name: "p2party-rendezvous-store@{{ item }}.service"
+    masked: true
+  loop: [1, 2]
+
+- name: Stop any integrated worker started by an interrupted cutover before retrying its import
+  ansible.builtin.systemd_service:
+    name: "p2party-server@{{ item }}"
+    state: stopped
+  loop: "{{ rendezvous_gateway_ports }}"
+  when: "'p2party-server@' ~ item ~ '.service' in ansible_facts.services"
+
+- name: Import the two independently signed source chains
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/rendezvous-store-import.yml"
+  loop: [1, 2]
+  loop_control:
+    loop_var: store_number

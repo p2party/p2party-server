@@ -46,7 +46,7 @@ export function seatsForUplink(bitsPerSecond: string | undefined) {
 type SponsoredProof = WorkSolution & { retry?: string };
 const seatBytes = 32 * 1024 * 1024;
 const seatRequests = 4096;
-// run-store.sh changes both store identities on the 1st and the 15th UTC.
+// The hosted store changes both identities on the 1st and the 15th UTC.
 export function rotationPause(now: Date) {
   const y = now.getUTCFullYear(),
     m = now.getUTCMonth(),
@@ -100,16 +100,23 @@ export class Bookings {
   readonly capacity: number;
   readonly paidEnabled: boolean;
   private readonly baseBits: number;
+  private readonly schemaOwner?: string;
   private legacyBookings = false;
   constructor(
     url: string,
-    options: { capacity?: number; baseBits?: number; paid?: boolean } = {},
+    options: {
+      capacity?: number;
+      baseBits?: number;
+      paid?: boolean;
+      schemaOwner?: string;
+    } = {},
     private readonly network: Pick<
       typeof pilot,
       "chainId" | "ledgerGenesis" | "genesisFileSha256"
     > = pilot,
   ) {
     this.paidEnabled = options.paid ?? true;
+    this.schemaOwner = options.schemaOwner;
     this.capacity = options.capacity ?? defaultSeatCapacity;
     this.baseBits = options.baseBits ?? 19;
     if (
@@ -148,6 +155,10 @@ export class Bookings {
       // Gateways can boot together against a fresh schema. PostgreSQL's
       // IF NOT EXISTS alone doesn't serialize concurrent catalog updates.
       await db.query("SELECT pg_advisory_xact_lock(179246120,0)");
+      // All booking workers must create tables under the same schema owner.
+      // PostgreSQL verifies membership and restores the login role at commit.
+      if (this.schemaOwner)
+        await db.query("SELECT set_config('role',$1,true)", [this.schemaOwner]);
       await db.query(schema);
       this.legacyBookings = (
         await db.query(

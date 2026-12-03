@@ -1,0 +1,82 @@
+---
+- name: Create a dedicated database password once on the signaling host
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    openssl rand -hex 32 > /etc/p2party-rendezvous/database-password.new
+    mv /etc/p2party-rendezvous/database-password.new /etc/p2party-rendezvous/database-password
+  args:
+    creates: /etc/p2party-rendezvous/database-password
+- ansible.builtin.slurp:
+    src: /etc/p2party-rendezvous/database-password
+  register: gate_password
+  no_log: true
+- name: Create the paid worker's separate database password
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    openssl rand -hex 32 > /etc/p2party-rendezvous/paid-password.new
+    mv /etc/p2party-rendezvous/paid-password.new /etc/p2party-rendezvous/paid-password
+  args:
+    creates: /etc/p2party-rendezvous/paid-password
+  when: with_hazel
+- ansible.builtin.slurp:
+    src: /etc/p2party-rendezvous/paid-password
+  register: paid_password
+  no_log: true
+  when: with_hazel
+- name: Provision introduction and paid login rights separately
+  ansible.builtin.command:
+    argv:
+      [
+        runuser,
+        -u,
+        postgres,
+        --,
+        psql,
+        -X,
+        -v,
+        ON_ERROR_STOP=1,
+        -p,
+        "{{ ports.postgres }}",
+        -d,
+        "{{ database.name }}",
+      ]
+    stdin: |
+      BEGIN;
+      SELECT 'CREATE ROLE p2party_rendezvous LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='p2party_rendezvous')
+      \gexec
+      ALTER ROLE p2party_rendezvous PASSWORD '{{ gate_password.content | b64decode | trim }}';
+      CREATE SCHEMA IF NOT EXISTS p2party_rendezvous AUTHORIZATION p2party_rendezvous;
+      CREATE SCHEMA IF NOT EXISTS p2party_store AUTHORIZATION p2party_rendezvous;
+      SELECT 'REVOKE SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain FROM p2party_rendezvous' WHERE to_regclass('p2party_ledger.chain') IS NOT NULL
+      \gexec
+      SELECT 'REVOKE SELECT(commitment,suite,weight,created) ON p2party_ledger.units FROM p2party_rendezvous' WHERE to_regclass('p2party_ledger.units') IS NOT NULL
+      \gexec
+      SELECT 'REVOKE USAGE ON SCHEMA p2party_ledger FROM p2party_rendezvous' WHERE to_regnamespace('p2party_ledger') IS NOT NULL
+      \gexec
+      {% if with_hazel %}
+      SELECT 'CREATE ROLE p2party_rendezvous_paid LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='p2party_rendezvous_paid')
+      \gexec
+      ALTER ROLE p2party_rendezvous_paid LOGIN INHERIT PASSWORD '{{ paid_password.content | b64decode | trim }}';
+      GRANT p2party_rendezvous TO p2party_rendezvous_paid;
+      GRANT USAGE ON SCHEMA p2party_ledger TO p2party_rendezvous_paid;
+      GRANT SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain TO p2party_rendezvous_paid;
+      GRANT SELECT(commitment,suite,weight,created) ON p2party_ledger.units TO p2party_rendezvous_paid;
+      {% else %}
+      SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='p2party_rendezvous_paid') AS has_paid_role
+      \gset
+      \if :has_paid_role
+      ALTER ROLE p2party_rendezvous_paid NOLOGIN;
+      REVOKE p2party_rendezvous FROM p2party_rendezvous_paid;
+      SELECT 'REVOKE SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain FROM p2party_rendezvous_paid' WHERE to_regclass('p2party_ledger.chain') IS NOT NULL
+      \gexec
+      SELECT 'REVOKE SELECT(commitment,suite,weight,created) ON p2party_ledger.units FROM p2party_rendezvous_paid' WHERE to_regclass('p2party_ledger.units') IS NOT NULL
+      \gexec
+      SELECT 'REVOKE USAGE ON SCHEMA p2party_ledger FROM p2party_rendezvous_paid' WHERE to_regnamespace('p2party_ledger') IS NOT NULL
+      \gexec
+      \endif
+      {% endif %}
+      COMMIT;
+  delegate_to: "{{ groups['databases_production'][0] }}"
+  no_log: true

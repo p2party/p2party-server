@@ -366,8 +366,12 @@ export function hostedGatewayConfig(env: NodeJS.ProcessEnv) {
     )
   )
     throw Error("Expected two distinct HTTPS introduction origins");
+  const ownership = env.RENDEZVOUS_STORE_OWNERSHIP ?? "eligible";
+  if (ownership !== "eligible" && ownership !== "cohosted")
+    throw Error("Use eligible or cohosted for RENDEZVOUS_STORE_OWNERSHIP");
   return {
     inventory,
+    canOwnStores: ownership === "eligible",
     paidPort: paidRolePort(env),
     origins,
     upstreams: ports.map((p) => "http://127.0.0.1:" + p),
@@ -384,6 +388,7 @@ export async function openHostedGateway(
     env.RENDEZVOUS_DATABASE_URL ?? env.DATABASE_URL ?? "",
     {
       paid,
+      schemaOwner: env.RENDEZVOUS_BOOKING_SCHEMA_OWNER,
       capacity: seatsForUplink(env.RENDEZVOUS_UPLINK_BPS),
       baseBits:
         env.RENDEZVOUS_WORK_BITS === undefined
@@ -414,16 +419,3 @@ export async function openHostedGateway(
 }
 export type HostedGateway = Awaited<ReturnType<typeof openHostedGateway>>;
 export const hostedBodyBytes = 1052672;
-
-if (import.meta.main) {
-  const hosted = await openHostedGateway(
-    process.env,
-    hostedGatewayConfig(process.env),
-  );
-  Bun.serve({
-    hostname: "127.0.0.1",
-    port: Number(process.env.RENDEZVOUS_PORT ?? 5920),
-    maxRequestBodySize: hostedBodyBytes,
-    fetch: hosted.fetch,
-  });
-}

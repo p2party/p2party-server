@@ -1,5 +1,17 @@
 {% for origin in rendezvous_public.stores %}
 {{ origin | regex_replace('^https://', '') }} {
+{% if rendezvous_pause | default(false) %}
+    @hold {
+        method POST
+        path /service/reserve
+    }
+    handle @hold {
+        header Access-Control-Allow-Origin "*"
+        header Access-Control-Expose-Headers "Retry-After"
+        header Retry-After "5"
+        respond "The introduction stores are being migrated." 503
+    }
+{% endif %}
 {% if with_hazel %}
     @ledger path /rpc /rpc/health
     handle @ledger {

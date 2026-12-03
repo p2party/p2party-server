@@ -13,14 +13,17 @@
   vars:
     rendezvous_public: "{{ lookup('file', playbook_dir ~ '/../../rendezvous/pilot.json') | from_json }}"
     with_hazel: "{{ ledger_enabled | default(false) | bool }}"
-    bundle_files: "{{ ['store.mjs', 'libcrypto.wasm', 'gateway.mjs', 'run-store.sh'] + (['replica.mjs'] if with_hazel else []) }}"
+    bundle_files: "{{ ['p2party-server'] + (['replica.mjs'] if with_hazel else []) }}"
     bundle_dir: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_BUILD') }}"
+    migration_dir: /var/lib/p2party-rendezvous-migration
+    store_state_root: /var/lib/p2party-introduce
     replica_database: p2party_hazel_validator2
     replica_port: 5933
     receiver_file: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_PUBLIC_RECEIVERS') }}"
   tasks:
     - name: Confirm the pinned Bun runtime before selecting the store build
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-bun.yml"
+      when: with_hazel
     - name: Require the tested build and disjoint local listener ports
       ansible.builtin.assert:
         that:
@@ -49,15 +52,25 @@
     - name: Determine release identity from the tested artifacts
       ansible.builtin.stat:
         path: "{{ bundle_dir }}/{{ item }}"
-        checksum_algorithm: sha256
+        checksum_algorithm: sha512
       loop: "{{ bundle_files }}"
       register: local_artifacts
       delegate_to: localhost
       become: false
       vars:
         ansible_become: false
+    - name: Require the ordinary installed signaling release to match the tested integrated binary
+      ansible.builtin.stat:
+        path: "{{ app.home }}/server/p2party-server"
+        checksum_algorithm: sha512
+      register: canonical_binary
+    - ansible.builtin.assert:
+        that:
+          - local_artifacts.results[0].stat.isreg | default(false)
+          - canonical_binary.stat.checksum | default('') == local_artifacts.results[0].stat.checksum
+        fail_msg: Deploy the matching tested p2party-server binary through the ordinary release first.
     - ansible.builtin.set_fact:
-        release_dir: "/opt/p2party-rendezvous/{{ local_artifacts.results | map(attribute='stat.checksum') | join | hash('sha256') }}"
+        release_dir: "/opt/p2party-rendezvous/{{ local_artifacts.results | map(attribute='stat.checksum') | join | hash('sha512') }}"
     - name: Create operator directories
       ansible.builtin.file:
         path: "{{ item }}"
@@ -71,59 +84,10 @@
       ansible.builtin.copy:
         src: "{{ bundle_dir }}/{{ item }}"
         dest: "{{ release_dir }}/{{ item }}"
-        mode: "0644"
+        mode: "{{ '0755' if item == 'p2party-server' else '0644' }}"
       loop: "{{ bundle_files }}"
-    - name: Create a dedicated database password once on the signaling host
-      ansible.builtin.shell: |
-        set -eu
-        umask 077
-        openssl rand -hex 32 > /etc/p2party-rendezvous/database-password.new
-        mv /etc/p2party-rendezvous/database-password.new /etc/p2party-rendezvous/database-password
-      args:
-        creates: /etc/p2party-rendezvous/database-password
-    - ansible.builtin.slurp:
-        src: /etc/p2party-rendezvous/database-password
-      register: gate_password
-      no_log: true
-    - name: Provision the introduction schema and grant payment reads only with Hazel enabled
-      ansible.builtin.command:
-        argv:
-          [
-            runuser,
-            -u,
-            postgres,
-            --,
-            psql,
-            -X,
-            -v,
-            ON_ERROR_STOP=1,
-            -p,
-            "{{ ports.postgres }}",
-            -d,
-            "{{ database.name }}",
-          ]
-        stdin: |
-          BEGIN;
-          SELECT 'CREATE ROLE p2party_rendezvous LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='p2party_rendezvous')
-          \gexec
-          ALTER ROLE p2party_rendezvous PASSWORD '{{ gate_password.content | b64decode | trim }}';
-          CREATE SCHEMA IF NOT EXISTS p2party_rendezvous AUTHORIZATION p2party_rendezvous;
-          CREATE SCHEMA IF NOT EXISTS p2party_store AUTHORIZATION p2party_rendezvous;
-          {% if with_hazel %}
-          GRANT USAGE ON SCHEMA p2party_ledger TO p2party_rendezvous;
-          GRANT SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain TO p2party_rendezvous;
-          GRANT SELECT(commitment,suite,weight,created) ON p2party_ledger.units TO p2party_rendezvous;
-          {% else %}
-          SELECT 'REVOKE SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain FROM p2party_rendezvous' WHERE to_regclass('p2party_ledger.chain') IS NOT NULL
-          \gexec
-          SELECT 'REVOKE SELECT(commitment,suite,weight,created) ON p2party_ledger.units FROM p2party_rendezvous' WHERE to_regclass('p2party_ledger.units') IS NOT NULL
-          \gexec
-          SELECT 'REVOKE USAGE ON SCHEMA p2party_ledger FROM p2party_rendezvous' WHERE to_regnamespace('p2party_ledger') IS NOT NULL
-          \gexec
-          {% endif %}
-          COMMIT;
-      delegate_to: "{{ groups['databases_production'][0] }}"
-      no_log: true
+    - name: Provision booking credentials and role-specific database rights
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/rendezvous-booking-database.yml"
     - name: Provision the separate Hazel replica database and its restricted login
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/hazel-replica-database.yml"
       when: with_hazel
@@ -134,12 +98,61 @@
         mode: "0644"
       register: receive_config
       when: receiver_file | length > 0
-    - name: Configure the dedicated gateway
+    - name: Create the restricted introduction worker identity
+      ansible.builtin.group:
+        name: p2party-introduce
+        system: true
+    - ansible.builtin.user:
+        name: p2party-introduce
+        group: p2party-introduce
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+    - name: Keep the worker's signing state separate from the signaling user's home
+      ansible.builtin.file:
+        path: "{{ store_state_root }}"
+        owner: p2party-introduce
+        group: p2party-introduce
+        state: directory
+        mode: "0700"
+    - name: Protect migration records independently of the worker account
+      ansible.builtin.file:
+        path: "{{ migration_dir }}"
+        owner: root
+        group: root
+        state: directory
+        mode: "0700"
+    - name: Configure free introduction workers without a signaling or ledger login
       ansible.builtin.copy:
-        dest: /etc/p2party-rendezvous/gateway.env
+        dest: /etc/p2party-rendezvous/introduce.env
         mode: "0600"
         content: |
-          DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          P2PARTY_ROLES=introduce
+          SIGNALING_BIND_HOST=127.0.0.1
+          RENDEZVOUS_DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          RENDEZVOUS_ORIGINS={{ rendezvous_public.stores | join(',') }}
+          RENDEZVOUS_STORE_STATE_DIRS={{ store_state_root }}/1,{{ store_state_root }}/2
+          {% if with_hazel %}
+          RENDEZVOUS_PAID_ROLE_PORT={{ signaling_ports | first }}
+          {% endif %}
+          {% if rendezvous_uplink_bps is defined %}
+          RENDEZVOUS_UPLINK_BPS={{ rendezvous_uplink_bps }}
+          {% endif %}
+          {% if rendezvous_work_bits is defined %}
+          RENDEZVOUS_WORK_BITS={{ rendezvous_work_bits }}
+          {% endif %}
+      register: gateway_config
+      no_log: true
+    - name: Configure funded bookings for the existing ledger-enabled process
+      ansible.builtin.copy:
+        dest: /etc/p2party-rendezvous/paid.env
+        mode: "0600"
+        content: |
+          P2PARTY_ROLES={{ ((signaling_server_roles | default(['signal','ledger'])) + ['introduce','ledger']) | unique | join(',') }}
+          RENDEZVOUS_DATABASE_URL=postgresql://p2party_rendezvous_paid:{{ paid_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          RENDEZVOUS_ORIGINS={{ rendezvous_public.stores | join(',') }}
+          RENDEZVOUS_STORE_OWNERSHIP=cohosted
+          RENDEZVOUS_BOOKING_SCHEMA_OWNER=p2party_rendezvous
           {% if rendezvous_uplink_bps is defined %}
           RENDEZVOUS_UPLINK_BPS={{ rendezvous_uplink_bps }}
           {% endif %}
@@ -149,55 +162,92 @@
           {% if receiver_file %}
           RENDEZVOUS_RECEIVERS=/etc/p2party-rendezvous/receivers.json
           {% endif %}
-      register: gateway_config
+      register: paid_config
       no_log: true
-    - name: Configure each signed store origin and its own durable state
-      ansible.builtin.copy:
-        dest: "/etc/p2party-rendezvous/{{ item }}.env"
-        mode: "0600"
-        content: |
-          P2PARTY_STORE_PROTOTYPE=1
-          P2PARTY_STORE_OPEN_ALLOCATION=1
-          P2PARTY_STORE_DELIVERY_PROFILE={{ (lookup('file', playbook_dir ~ '/../../rendezvous/sdk.json') | from_json).deliveryProfile }}
-          P2PARTY_STORE_WINDOW_MS={{ rendezvous_public.windowMs }}
-          P2PARTY_STORE_PORT={{ 5910 + item }}
-          P2PARTY_STORE_PUBLIC_ORIGIN={{ rendezvous_public.stores[item-1] }}
-      loop: [1, 2]
-      register: store_config
-    - name: Install the service definitions
+      when: with_hazel
+    - name: Check that the installed ledger binary supports the migrated introduction role before pausing service
+      ansible.builtin.command:
+        argv: ["{{ app.home }}/server/p2party-server", --check-config]
+      become_user: "{{ app.user }}"
+      environment:
+        P2PARTY_ROLES: introduce
+        RENDEZVOUS_DATABASE_URL: "postgresql://unused@127.0.0.1:57555/unused?sslmode=disable"
+        RENDEZVOUS_ORIGINS: '{{ rendezvous_public.stores | join(",") }}'
+      register: hosted_preflight
+      changed_when: false
+      failed_when: hosted_preflight.rc != 0 or 'PostgreSQL introduction store, SHA-512 booking v2' not in hosted_preflight.stdout
+      when: with_hazel
+    - name: Install the generic p2party-server worker unit
       ansible.builtin.template:
-        src: "{{ playbook_dir }}/../templates/{{ item }}.j2"
-        dest: "/etc/systemd/system/{{ item }}"
+        src: "{{ playbook_dir }}/../templates/p2party-server@.service.j2"
+        dest: /etc/systemd/system/p2party-server@.service
         mode: "0644"
-      loop: "{{ ['p2party-rendezvous-store@.service', 'p2party-rendezvous-gateway@.service'] + (['p2party-hazel-replica.service'] if with_hazel else []) }}"
-      register: service_units
-    - name: Compare the currently selected files before switching release directories
+      register: server_unit
+    - name: Install the existing Hazel replica definition when enabled
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/p2party-hazel-replica.service.j2"
+        dest: /etc/systemd/system/p2party-hazel-replica.service
+        mode: "0644"
+      register: replica_unit
+      when: with_hazel
+    - name: Compare selected artifacts before switching release directories
       ansible.builtin.stat:
         path: "/opt/p2party-rendezvous/current/{{ item }}"
-        checksum_algorithm: sha256
+        checksum_algorithm: sha512
       loop: "{{ bundle_files }}"
       register: previous_artifacts
-    - name: Determine which service processes need the new build
-      ansible.builtin.set_fact:
-        store_build_changed: >-
-          {{ previous_artifacts.results[0].stat.checksum | default('') != local_artifacts.results[0].stat.checksum or
-             previous_artifacts.results[1].stat.checksum | default('') != local_artifacts.results[1].stat.checksum or
-             previous_artifacts.results[3].stat.checksum | default('') != local_artifacts.results[3].stat.checksum }}
-        replica_build_changed: "{{ with_hazel and previous_artifacts.results[4].stat.checksum | default('') != local_artifacts.results[4].stat.checksum }}"
-        gateway_build_changed: "{{ previous_artifacts.results[2].stat.checksum | default('') != local_artifacts.results[2].stat.checksum }}"
-    - name: Select the tested introduction build
+    - ansible.builtin.set_fact:
+        server_build_changed: "{{ previous_artifacts.results[0].stat.checksum | default('') != local_artifacts.results[0].stat.checksum }}"
+        replica_build_changed: "{{ with_hazel and previous_artifacts.results[1].stat.checksum | default('') != local_artifacts.results[1].stat.checksum }}"
+    - name: Determine whether an old store installation still needs its signed data imported
+      ansible.builtin.stat:
+        path: "/var/lib/p2party-rendezvous-{{ item }}"
+      loop: [1, 2]
+      register: legacy_states
+    - ansible.builtin.stat:
+        path: "{{ migration_dir }}/postgresql-complete"
+      register: migration_done
+    - ansible.builtin.service_facts:
+    - ansible.builtin.set_fact:
+        migrating_stores: "{{ not migration_done.stat.exists and (legacy_states.results | selectattr('stat.exists') | list | length > 0) }}"
+    - ansible.builtin.assert:
+        that: not migrating_stores or (legacy_states.results | selectattr('stat.exists') | list | length == 2)
+        fail_msg: Both original independently keyed stores are required for an existing installation.
+    - name: Drain and import an existing installation before the new workers can sign
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/rendezvous-store-cutover.yml"
+      when: migrating_stores
+    - name: Select the tested integrated server build
       ansible.builtin.file:
         src: "{{ release_dir }}"
         dest: /opt/p2party-rendezvous/current
         state: link
-    - name: Bring up both independently keyed stores
+    - name: Configure the paid role on its existing signaling worker
+      ansible.builtin.file:
+        path: "/etc/systemd/system/p2party-signaling-{{ signaling_ports | first }}.service.d"
+        state: directory
+        mode: "0755"
+      when: with_hazel
+    - ansible.builtin.copy:
+        dest: "/etc/systemd/system/p2party-signaling-{{ signaling_ports | first }}.service.d/40-introductions.conf"
+        mode: "0644"
+        content: |
+          [Service]
+          EnvironmentFile=/etc/p2party-rendezvous/paid.env
+      register: paid_dropin
+      when: with_hazel
+    - name: Remove this paid-role override when Hazel is disabled
+      ansible.builtin.file:
+        path: "/etc/systemd/system/p2party-signaling-{{ signaling_ports | first }}.service.d/40-introductions.conf"
+        state: absent
+      register: removed_paid_dropin
+      when: not with_hazel
+    - name: Apply only the changed paid worker configuration
       ansible.builtin.systemd_service:
-        name: "p2party-rendezvous-store@{{ item }}"
-        state: "{{ 'restarted' if store_build_changed or service_units.results[0].changed or store_config.results[item-1].changed else 'started' }}"
-        enabled: true
+        name: "p2party-signaling-{{ signaling_ports | first }}"
         daemon_reload: true
-      loop: [1, 2]
-    - name: Start and verify one gateway worker at a time
+        state: restarted
+      when: paid_config.changed or paid_dropin.changed or removed_paid_dropin.changed
+    - name: Start and verify the configured integrated server workers
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/rendezvous-gateway-worker.yml"
       loop: "{{ rendezvous_gateway_ports }}"
       loop_control:
@@ -205,7 +255,7 @@
     - name: Start local native verification on the second database
       ansible.builtin.systemd_service:
         name: p2party-hazel-replica
-        state: "{{ 'restarted' if replica_build_changed or service_units.results[2].changed or replica_config.changed else 'started' }}"
+        state: "{{ 'restarted' if replica_build_changed or replica_unit.changed or replica_config.changed else 'started' }}"
         enabled: true
         daemon_reload: true
       when: with_hazel
@@ -226,6 +276,34 @@
       retries: 12
       delay: 2
       loop: [1, 2]
+    - name: Save each resumed descriptor from the migrated private listener
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v1"
+        dest: "{{ migration_dir }}/resumed-{{ item }}.bin"
+        force: true
+        follow_redirects: none
+        status_code: 200
+        mode: "0600"
+      loop: [1, 2]
+      when: migrating_stores
+    - name: Require exact signed descriptor continuity before opening admissions
+      ansible.builtin.command:
+        argv:
+          [
+            cmp,
+            "--",
+            "{{ migration_dir }}/descriptor-{{ item }}.bin",
+            "{{ migration_dir }}/resumed-{{ item }}.bin",
+          ]
+      loop: [1, 2]
+      changed_when: false
+      when: migrating_stores
+    - name: Record verified PostgreSQL ownership before reopening the public route
+      ansible.builtin.copy:
+        dest: "{{ migration_dir }}/postgresql-complete"
+        content: "PostgreSQL\n"
+        force: false
+        mode: "0600"
     - name: Install the two Caddy virtual hosts
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../templates/rendezvous.caddy.j2"
@@ -251,15 +329,10 @@
         state: stopped
         enabled: false
       when: not with_hazel and 'p2party-hazel-replica.service' in ansible_facts.services
-    - name: Stop gateway instances removed from the configured pool
+    - name: Stop integrated introduction workers removed from the configured pool
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         state: stopped
         enabled: false
-      loop: >-
-        {{ ansible_facts.services.keys()
-           | select('match', '^p2party-rendezvous-gateway(@[0-9]+)?[.]service$')
-           | list }}
-      when: >-
-        item == 'p2party-rendezvous-gateway.service' or
-        item.split('@')[1].split('.')[0] | int not in rendezvous_gateway_ports
+      loop: "{{ ansible_facts.services.keys() | select('match', '^p2party-server@[0-9]+[.]service$') | list }}"
+      when: "(item.split('@')[1].split('.')[0] | int) not in rendezvous_gateway_ports"

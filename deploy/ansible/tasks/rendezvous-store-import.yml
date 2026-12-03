@@ -1,0 +1,63 @@
+---
+- name: Inspect the sealed generation files
+  ansible.builtin.stat:
+    get_checksum: false
+    get_mime: false
+    path: "/var/lib/p2party-rendezvous-{{ store_number }}/chain-{{ store_generation }}/{{ item }}"
+  loop: [store.key, store.sqlite, store.sqlite-wal, store.sqlite-shm]
+  register: prototype_files
+
+- name: Require an existing database and its original key
+  ansible.builtin.assert:
+    that:
+      - prototype_files.results[0].stat.isreg | default(false)
+      - prototype_files.results[0].stat.size == 32
+      - prototype_files.results[1].stat.isreg | default(false)
+
+- name: Create this origin's private generation directory
+  ansible.builtin.file:
+    path: "{{ store_state_root }}/{{ store_number }}/chain-{{ store_generation }}"
+    state: directory
+    owner: p2party-introduce
+    group: p2party-introduce
+    mode: "0700"
+
+- name: Stage read-only source material for the unprivileged importer
+  ansible.builtin.copy:
+    remote_src: true
+    src: "/var/lib/p2party-rendezvous-{{ store_number }}/chain-{{ store_generation }}/{{ item.item }}"
+    dest: "{{ store_state_root }}/{{ store_number }}/chain-{{ store_generation }}/{{ item.item }}"
+    owner: p2party-introduce
+    group: p2party-introduce
+    mode: "0600"
+  loop: "{{ prototype_files.results }}"
+  when: item.stat.exists
+  no_log: true
+
+- name: Give the importer its captured public descriptor
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ migration_dir }}/descriptor-{{ store_number }}.bin"
+    dest: "{{ store_state_root }}/{{ store_number }}/original-descriptor.bin"
+    owner: p2party-introduce
+    group: p2party-introduce
+    mode: "0600"
+
+- name: Verify the original descriptor and import the stopped SQLite snapshot atomically
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --quiet
+      - --wait
+      - --pipe
+      - --collect
+      - --property=User=p2party-introduce
+      - --property=Group=p2party-introduce
+      - --property=EnvironmentFile=/etc/p2party-rendezvous/introduce.env
+      - "{{ release_dir }}/p2party-server"
+      - --import-hosted-store
+      - "{{ store_number }}"
+      - "{{ store_generation }}"
+      - "{{ store_state_root }}/{{ store_number }}/original-descriptor.bin"
+  register: store_import
+  changed_when: not (store_import.stdout | from_json).alreadyImported

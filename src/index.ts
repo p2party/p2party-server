@@ -43,6 +43,8 @@ if (process.argv[2] === "--import-hosted-store") {
 }
 if (process.argv[2] === "--check-config") {
   console.log("p2party: configuration valid");
+  if (hostedConfig)
+    console.log("p2party: PostgreSQL introduction store, SHA-512 booking v2");
   process.exit(0);
 }
 if (process.argv[2] === "--check-ledger-state") {
@@ -82,12 +84,14 @@ try {
   await ledger?.store.initialize();
   if (turnConfig) turn = await openTurnRole(env, turnConfig);
   if (hostedConfig) {
-    const { openHostedStores } = await import("./rendezvous/store/hosted");
-    stores = await openHostedStores(
-      env,
-      hostedConfig.origins,
-      hostedConfig.upstreams,
-    );
+    if (hostedConfig.canOwnStores) {
+      const { openHostedStores } = await import("./rendezvous/store/hosted");
+      stores = await openHostedStores(
+        env,
+        hostedConfig.origins,
+        hostedConfig.upstreams,
+      );
+    }
     hosted = await openHostedGateway(
       env,
       hostedConfig,

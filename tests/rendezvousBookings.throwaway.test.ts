@@ -70,6 +70,60 @@ test("rotation drains reservations across month and year boundaries", () => {
 });
 const local = test.skipIf(!throwawayServerUrl);
 local(
+  "the paid login initializes the shared schema for both workers",
+  async () => {
+    const db = await freshDatabase([]);
+    const free = "intro_" + randomBytes(6).toString("hex");
+    const paid = free + "_paid";
+    const password = randomBytes(16).toString("hex");
+    const login = (name: string) => {
+      const url = new URL(db.url);
+      url.username = name;
+      url.password = password;
+      return url.toString();
+    };
+    const freeBookings = new Bookings(login(free), {
+      baseBits: 4,
+      paid: false,
+    });
+    const paidBookings = new Bookings(login(paid), {
+      baseBits: 4,
+      schemaOwner: free,
+    });
+    try {
+      await db.client.query(`CREATE ROLE ${free} LOGIN PASSWORD '${password}';
+      CREATE ROLE ${paid} LOGIN PASSWORD '${password}' IN ROLE ${free};
+      CREATE SCHEMA p2party_rendezvous AUTHORIZATION ${free}`);
+      await paidBookings.initialize();
+      await freeBookings.initialize();
+      expect(
+        (
+          await db.client.query(
+            "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname='p2party_rendezvous'",
+          )
+        ).rows,
+      ).toEqual([{ tableowner: free }]);
+      expect(
+        (await paidBookings.pool.query("SELECT current_user")).rows,
+      ).toEqual([{ current_user: paid }]);
+      const intent = key();
+      await reserveSponsored(freeBookings, intent);
+      expect(await paidBookings.findSponsored(intent)).toEqual(
+        await freeBookings.findSponsored(intent),
+      );
+    } finally {
+      await Promise.all([freeBookings.close(), paidBookings.close()]);
+      try {
+        await db.client.query(
+          `DROP OWNED BY ${paid}, ${free} CASCADE; DROP ROLE ${paid}, ${free}`,
+        );
+      } finally {
+        await db.drop();
+      }
+    }
+  },
+);
+local(
   "two gateways without Hazel enforce the same seats, store budgets, expiry and signed sponsored admission",
   async () => {
     const db = await freshDatabase([]),
