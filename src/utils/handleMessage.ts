@@ -1,4 +1,6 @@
 import type { SignalingIdentityPolicy } from "./signalingIdentity";
+import { signalingRelayGrant, type RelayRequest } from "../relay/signaling";
+import type { RelayGrants } from "../relay/grants";
 import handleInterval from "./handleInterval";
 import { isRoomLocator } from "./roomIdentifier";
 import { isUUID, isHexadecimal } from "./formats";
@@ -15,6 +17,7 @@ import handlePeerConnection from "./handlePeerConnection";
 import handlePeerAcceptsConnection from "./handlePeerAcceptsConnection";
 import {
   areBoundedLabels,
+  SIGNALING_PROTOCOL_VERSION,
   isProtocolV5,
   MAX_SIGNALING_MESSAGE_CHARS,
   PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
@@ -216,6 +219,7 @@ const handleMessage = async (
   events: P2PartyWSEvents,
   signalingHost = process.env.SIGNALING_HOST,
   identityPolicy?: SignalingIdentityPolicy,
+  relay?: RelayGrants,
 ) => {
   try {
     const serialized = message.toString();
@@ -224,6 +228,7 @@ const handleMessage = async (
 
     const msg:
       | WebSocketMessagePong
+      | RelayRequest
       | WebSocketMessageRoomIdRequest
       | WebSocketMessageChallengeResponse
       | WebSocketMessageDescriptionSend
@@ -265,6 +270,37 @@ const handleMessage = async (
     }
 
     switch (msg.type) {
+      case "relay-challenge":
+      case "relay-grant": {
+        const keys = ["type", "protocolVersion", "fromPeerId", "requestId"];
+        if (msg.type === "relay-grant")
+          keys.push("challenge", "nonce", "signature");
+        if (
+          !hasExactKeys(msg, keys) ||
+          typeof msg.requestId !== "string" ||
+          !isUUID(msg.requestId, 4)
+        )
+          throw new MalformedProtocolV5Message("Malformed relay request");
+        const result = await signalingRelayGrant(
+          relay,
+          msg,
+          signalingHost!,
+          ws.data.socketGeneration,
+          ws.data.publicKey,
+          () => isCurrentVerifiedSocket(wsClients, ws),
+          identityPolicy,
+        );
+        sendBounded(
+          ws,
+          JSON.stringify({
+            type: msg.type,
+            protocolVersion: SIGNALING_PROTOCOL_VERSION,
+            requestId: msg.requestId,
+            result,
+          }),
+        );
+        break;
+      }
       case "pong": {
         if (!isExactPongMessage(msg))
           throw new MalformedProtocolV5Message("Malformed protocol-v5 pong");

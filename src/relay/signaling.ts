@@ -1,0 +1,81 @@
+import { readSigningIdentityId } from "../../vendor/p2party-contact-verifier/contact-verifier.mjs";
+import {
+  ed25519Only,
+  type SignalingIdentityPolicy,
+} from "../utils/signalingIdentity";
+import { requireSignalingHost } from "../utils/loginProof";
+import {
+  signingProofFits,
+  verifySignalingProof,
+} from "../utils/signalingProof";
+import { VerifierBusyError } from "../ledger/v2/verifierPool";
+import { RelayRefusal, relayUnavailable, type RelayGrants } from "./grants";
+
+type Frame = { fromPeerId: string; protocolVersion: number; requestId: string };
+export type RelayRequest = Frame &
+  (
+    | { type: "relay-challenge" }
+    | {
+        type: "relay-grant";
+        challenge: string;
+        nonce: string;
+        signature: string;
+      }
+  );
+
+export function relayProof(
+  host: string,
+  generation: string,
+  request: Extract<RelayRequest, { type: "relay-grant" }>,
+) {
+  return new TextEncoder().encode(
+    [
+      "p2party/signaling/relay-grant/v1",
+      requireSignalingHost(host),
+      generation,
+      request.fromPeerId,
+      request.requestId,
+      request.challenge,
+      request.nonce,
+    ].join("\0"),
+  );
+}
+
+export async function signalingRelayGrant(
+  grants: RelayGrants | undefined,
+  request: RelayRequest,
+  host: string,
+  generation: string,
+  key: string,
+  current: () => boolean,
+  policy: SignalingIdentityPolicy = ed25519Only,
+) {
+  try {
+    if (!grants) throw relayUnavailable();
+    const principal = { kind: "account" as const, id: key };
+    if (request.type === "relay-challenge")
+      return await grants.challenge(principal);
+    return await grants.redeem(principal, request, async () => {
+      const identity = readSigningIdentityId(key);
+      if (
+        !current() ||
+        !identity ||
+        !policy.suites.has(identity.credential?.suite ?? "Ed25519") ||
+        !signingProofFits(identity, key, request.signature)
+      )
+        return false;
+      const verified = await verifySignalingProof(
+        identity,
+        request.signature,
+        relayProof(host, generation, request),
+        policy,
+      );
+      return verified && current();
+    });
+  } catch (e) {
+    if (e instanceof VerifierBusyError) e = relayUnavailable();
+    if (e instanceof RelayRefusal)
+      return { code: e.code, retryAfterSeconds: e.retryAfterSeconds };
+    throw e;
+  }
+}

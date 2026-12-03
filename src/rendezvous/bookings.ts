@@ -1,4 +1,7 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { inTransaction } from "../db/transaction";
+import { validBearer, bookingBearerDigest as digest } from "./bearer";
+export { bearerPattern, validBearer } from "./bearer";
 import { Pool, type PoolClient } from "pg";
 import { postgresConnection } from "../db/ssl";
 import pilot from "../../deploy/rendezvous/pilot.json";
@@ -26,15 +29,6 @@ export function rotationPause(now: Date) {
       (pilot.startWithinSeconds + pilot.seconds + 5) * 1000
   );
 }
-export const bearerPattern = /^[A-Za-z0-9_-]{43}$/;
-export function validBearer(value: string) {
-  return (
-    bearerPattern.test(value) &&
-    Buffer.from(value, "base64url").toString("base64url") === value
-  );
-}
-const digest = (key: string) =>
-  createHash("sha256").update(Buffer.from(key, "base64url")).digest();
 const derive = (key: string, purpose: string) =>
   createHmac("sha256", Buffer.from(key, "base64url"))
     .update("p2party/rendezvous/access/v1/" + purpose)
@@ -114,7 +108,7 @@ export class Bookings {
       )
         throw Error("Invalid operator payment request");
     }
-    await this.transaction(async (db) => {
+    await inTransaction(this.pool, async (db) => {
       // Gateways can boot together against a fresh schema. PostgreSQL's
       // IF NOT EXISTS alone doesn't serialize concurrent catalog updates.
       await db.query("SELECT pg_advisory_xact_lock(179246120,0)");
@@ -142,25 +136,6 @@ export class Bookings {
         503,
         "Paid introductions require the pinned Hazel ledger. You can still create a free invitation.",
       );
-  }
-  private async transaction<T>(op: (db: PoolClient) => Promise<T>) {
-    const db = await this.pool.connect();
-    let discard = false;
-    try {
-      await db.query("BEGIN");
-      const result = await op(db);
-      await db.query("COMMIT");
-      return result;
-    } catch (e) {
-      try {
-        await db.query("ROLLBACK");
-      } catch {
-        discard = true;
-      }
-      throw e;
-    } finally {
-      db.release(discard);
-    }
   }
   private async admit(
     db: PoolClient,
@@ -257,7 +232,7 @@ export class Bookings {
         503,
         "The stores are rotating their keys. Retry this checkout in a few minutes.",
       );
-    return this.transaction(async (db) => {
+    return inTransaction(this.pool, async (db) => {
       // Serialize the short booking decision across gateways. Data traffic never takes this lock.
       await db.query("SELECT pg_advisory_xact_lock(179246120,1)");
       const id = digest(key);
@@ -469,7 +444,7 @@ export class Bookings {
         410,
         "This invitation's time has ended. Ask for a new invitation.",
       );
-    return this.transaction(async (db) => {
+    return inTransaction(this.pool, async (db) => {
       // Serialize admission for this booking across gateway processes. Read the
       // seats in a subsequent statement so a concurrent commit is visible.
       const booking = await db.query(

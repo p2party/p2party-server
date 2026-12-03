@@ -1,3 +1,4 @@
+import { readRequestBody } from "../utils/readRequestBody";
 import {
   hasTransferHexLength,
   isSuite,
@@ -139,42 +140,13 @@ const json = (v: unknown) => Response.json(v, { headers: responseHeaders });
 const parseBody = (body: Buffer): unknown =>
   JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
 
-/** The body's bytes, whole, within RPC_BODY_DEADLINE_MS and maxBody. */
-async function readBody(request: Request, maxBody: number): Promise<Buffer> {
-  if (Number(request.headers.get("content-length")) > maxBody)
-    throw new RangeError();
-  if (!request.body) throw new SyntaxError();
-  request.signal.throwIfAborted();
-  const reader = request.body.getReader();
-  const cancel = () => void reader.cancel().catch(() => {});
-  request.signal.addEventListener("abort", cancel, { once: true });
-  const parts: Uint8Array[] = [];
-  let length = 0,
-    expired = false;
-  const deadline = setTimeout(() => {
-    expired = true;
-    void reader.cancel().catch(() => {});
-  }, RPC_BODY_DEADLINE_MS);
-  try {
-    while (true) {
-      const part = await reader.read();
-      request.signal.throwIfAborted();
-      if (expired) throw new RpcError(-32005, "Request timed out");
-      if (part.done) break;
-      length += part.value.length;
-      if (length > maxBody) {
-        void reader.cancel().catch(() => {});
-        throw new RangeError();
-      }
-      parts.push(part.value);
-    }
-    return Buffer.concat(parts, length);
-  } finally {
-    clearTimeout(deadline);
-    request.signal.removeEventListener("abort", cancel);
-    reader.releaseLock();
-  }
-}
+const readBody = (request: Request, limit: number) =>
+  readRequestBody(
+    request,
+    limit,
+    RPC_BODY_DEADLINE_MS,
+    () => new RpcError(-32005, "Request timed out"),
+  );
 
 /** Counts held per key and in total; one map entry per key holding any. */
 class Slots {

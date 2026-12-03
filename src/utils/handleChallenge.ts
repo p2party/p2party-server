@@ -1,13 +1,13 @@
 import { VerifierBusyError } from "../ledger/v2/verifierPool";
-import {
-  checkContactProof,
-  isContactProofHex,
-  readSigningIdentityId,
-} from "../../vendor/p2party-contact-verifier/contact-verifier.mjs";
+import { readSigningIdentityId } from "../../vendor/p2party-contact-verifier/contact-verifier.mjs";
 import { ed25519Only, type SignalingIdentityPolicy } from "./signalingIdentity";
 import { loginProof, requireSignalingHost } from "./loginProof";
 import { provisionalPeerId } from "./peerIdentity";
-import ondemos from "@ondemos/core";
+import {
+  signingProofFits,
+  verifySignalingProof,
+  type VerifySignature,
+} from "./signalingProof";
 
 import {
   consumeSocketChallenge,
@@ -23,12 +23,6 @@ import type {
   WebSocketMessageError,
   WebSocketMessageSuccessfulChallenge,
 } from "./interfaces";
-
-type VerifySignature = (
-  message: Uint8Array,
-  signature: Uint8Array,
-  publicKey: Uint8Array,
-) => Promise<boolean>;
 
 export interface ChallengeVerificationOptions {
   signalingHost?: string;
@@ -81,13 +75,7 @@ const handleChallenge = async (
     );
   const identity = readSigningIdentityId(publicKey);
   const credential = identity?.credential;
-  if (
-    !identity ||
-    !(credential
-      ? isContactProofHex(signature) &&
-        signature.startsWith(publicKey.slice(0, 2))
-      : /^[0-9a-f]{128}$/.test(signature))
-  )
+  if (!identity || !signingProofFits(identity, publicKey, signature))
     return rejectAuthentication(ws, "Challenge signature is malformed", false);
   const policy = options.identityPolicy ?? ed25519Only;
   if (!policy.suites.has(credential?.suite ?? "Ed25519"))
@@ -103,30 +91,13 @@ const handleChallenge = async (
       requireSignalingHost(options.signalingHost ?? process.env.SIGNALING_HOST),
       challenge,
     );
-    const proof = Uint8Array.fromHex(signature);
-    const verification = credential
-      ? await checkContactProof(
-          "login",
-          proof,
-          credential,
-          new Uint8Array(await crypto.subtle.digest("SHA-512", message)),
-          (suite, signature, digest, publicKey, context) => {
-            if (!policy.verifyPostQuantum)
-              throw new Error("Native signing verifier unavailable");
-            return policy.verifyPostQuantum({
-              suite,
-              signature,
-              message: digest,
-              publicKey,
-              context,
-            });
-          },
-        )
-      : await (options.verifySignature ?? ondemos.verify)(
-          message,
-          proof,
-          Uint8Array.fromHex(publicKey),
-        );
+    const verification = await verifySignalingProof(
+      identity,
+      signature,
+      message,
+      policy,
+      options.verifySignature,
+    );
     if (!verification)
       return rejectAuthentication(
         ws,

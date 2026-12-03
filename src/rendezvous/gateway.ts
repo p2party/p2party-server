@@ -1,4 +1,10 @@
+import { readRequestBody } from "../utils/readRequestBody";
 import { readFileSync } from "node:fs";
+import {
+  RelayRefusal,
+  relayUnavailable,
+  type RelayGrants,
+} from "../relay/grants";
 import { meetWaitSeconds } from "./seatNotifications";
 import { Bookings, ServiceError, pilot, validBearer } from "./bookings";
 
@@ -70,6 +76,7 @@ export function gateway(
   bookings: Bookings,
   origins: readonly string[],
   upstreams: readonly string[],
+  relay?: RelayGrants | null,
 ) {
   if (
     origins.length !== 2 ||
@@ -99,7 +106,37 @@ export function gateway(
       if (request.method === "OPTIONS")
         return new Response(null, { status: 204, headers: cors });
       if (request.method === "GET" && url.pathname === "/service/terms")
-        return json(pilot);
+        return json({ ...pilot, stores: origins });
+      if (
+        request.method === "POST" &&
+        store === 0 &&
+        url.pathname === "/service/relay-grant"
+      ) {
+        if (relay === undefined)
+          return json({ error: "Unknown endpoint." }, 404);
+        if (!relay) throw relayUnavailable();
+        const seat = getBearer(request);
+        if (!validBearer(seat)) throw new RelayRefusal(401, "invalid_seat");
+        let payload;
+        try {
+          const body = await readRequestBody(request, 2300, 4000, () =>
+            Error("Request timed out"),
+          );
+          payload = JSON.parse(
+            new TextDecoder("utf-8", { fatal: true }).decode(body),
+          );
+        } catch {
+          throw new ServiceError(400, "Invalid relay request.");
+        }
+        if (!payload || typeof payload !== "object" || Array.isArray(payload))
+          throw new ServiceError(400, "Invalid relay request.");
+        const actor = { kind: "seat" as const, id: seat };
+        const keys = Object.keys(payload).sort().join();
+        if (!keys) return json(await relay.challenge(actor));
+        if (keys === "challenge,nonce")
+          return json(await relay.redeem(actor, payload));
+        throw new ServiceError(400, "Invalid relay request.");
+      }
       if (
         request.method === "POST" &&
         store === 0 &&
@@ -255,6 +292,12 @@ export function gateway(
         headers: responseHeaders,
       });
     } catch (error) {
+      if (error instanceof RelayRefusal)
+        return json(
+          { code: error.code, retryAfterSeconds: error.retryAfterSeconds },
+          error.status,
+          error.retryAfterSeconds,
+        );
       if (error instanceof ServiceError)
         return json(
           { error: error.message, code: error.code },
@@ -273,39 +316,79 @@ export function gateway(
   };
 }
 
-if (import.meta.main) {
-  const filename = process.env.RENDEZVOUS_RECEIVERS;
+export function hostedGatewayConfig(env: NodeJS.ProcessEnv) {
+  const filename = env.RENDEZVOUS_RECEIVERS;
   const receivers = filename ? JSON.parse(readFileSync(filename, "utf8")) : [];
   if (!Array.isArray(receivers))
     throw Error("Expected an array of public one-unit receive requests");
-  const bookings = new Bookings(process.env.DATABASE_URL ?? "");
-  await bookings.initialize(
-    receivers.map((r) => {
-      if (
-        r.type !== "p2party.payment-request" ||
-        r.version !== 2 ||
-        r.chainId !== pilot.chainId ||
-        r.genesis !== pilot.genesisFileSha256 ||
-        r.weight !== "0x1"
-      )
-        throw Error("Invalid Hazel operator inventory");
-      return r.recipient;
-    }),
-  );
-  const ports = (process.env.RENDEZVOUS_STORE_PORTS ?? "5911,5912").split(",");
+  const inventory = receivers.map((r) => {
+    if (
+      r.type !== "p2party.payment-request" ||
+      r.version !== 2 ||
+      r.chainId !== pilot.chainId ||
+      r.genesis !== pilot.genesisFileSha256 ||
+      r.weight !== "0x1"
+    )
+      throw Error("Invalid Hazel operator inventory");
+    return r.recipient;
+  });
+  const ports = (env.RENDEZVOUS_STORE_PORTS ?? "5911,5912").split(",");
   if (
     ports.length !== 2 ||
     ports.some((p) => !/^\d{4,5}$/.test(p) || Number(p) > 65535)
   )
     throw Error("Invalid internal ports");
+  const origins =
+    env.RENDEZVOUS_ORIGINS?.split(",").map((s) => s.trim()) ?? pilot.stores;
+  if (
+    origins.length !== 2 ||
+    new Set(origins).size !== 2 ||
+    origins.some(
+      (s) =>
+        !URL.canParse(s) ||
+        new URL(s).origin !== s ||
+        new URL(s).protocol !== "https:",
+    )
+  )
+    throw Error("Expected two distinct HTTPS introduction origins");
+  return {
+    inventory,
+    origins,
+    upstreams: ports.map((p) => "http://127.0.0.1:" + p),
+  };
+}
+
+export async function openHostedGateway(
+  env: NodeJS.ProcessEnv,
+  config: ReturnType<typeof hostedGatewayConfig>,
+  relay?: RelayGrants | null,
+) {
+  const bookings = new Bookings(env.DATABASE_URL ?? "");
+  try {
+    await bookings.initialize(config.inventory);
+    const hosts = new Set(config.origins.map((origin) => new URL(origin).host));
+    return {
+      accepts: (url: URL) => hosts.has(url.host),
+      fetch: gateway(bookings, config.origins, config.upstreams, relay),
+      close: () => bookings.close(),
+    };
+  } catch (error) {
+    await bookings.close();
+    throw error;
+  }
+}
+export type HostedGateway = Awaited<ReturnType<typeof openHostedGateway>>;
+export const hostedBodyBytes = 1052672;
+
+if (import.meta.main) {
+  const hosted = await openHostedGateway(
+    process.env,
+    hostedGatewayConfig(process.env),
+  );
   Bun.serve({
     hostname: "127.0.0.1",
     port: Number(process.env.RENDEZVOUS_PORT ?? 5920),
-    maxRequestBodySize: 1052672,
-    fetch: gateway(
-      bookings,
-      pilot.stores,
-      ports.map((p) => "http://127.0.0.1:" + p),
-    ),
+    maxRequestBodySize: hostedBodyBytes,
+    fetch: hosted.fetch,
   });
 }

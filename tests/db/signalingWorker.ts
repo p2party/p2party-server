@@ -161,6 +161,7 @@ export type Frame = Record<string, unknown> & { type: string };
 export interface Session {
   ws: WebSocket;
   id: Identity;
+  challengeId?: string;
   /** Frames not yet taken by `next`, in arrival order. */
   frames: Frame[];
   /** Every frame received after login, for counting. */
@@ -250,6 +251,7 @@ export const login = (
         return;
       }
       if (frame.type === "challenge") {
+        session.challengeId = String(frame.challengeId);
         clearTimeout(timer);
         resolve(session);
         return;

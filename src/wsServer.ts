@@ -1,4 +1,6 @@
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
+import type { RelayGrants } from "./relay/grants";
+import { hostedBodyBytes, type HostedGateway } from "./rendezvous/gateway";
 import { requireSignalingHost } from "./utils/loginProof";
 import {
   admission,
@@ -61,7 +63,6 @@ export interface P2PartyWSEvents {
 
 /** Spread retries from one planned restart across half a second. */
 export const SHUTDOWN_STAGGER_MS = 500;
-export const SHUTDOWN_DEADLINE_MS = 5_000;
 
 export const wsClients = new Map<string, P2PartyWSClient>();
 
@@ -88,11 +89,18 @@ export class P2PartyWS {
     canServe: () => boolean = () => true,
     ledgerBodyBytes = 68 * 1024,
     identityPolicy?: SignalingIdentityPolicy,
+    relay?: RelayGrants,
+    hosted?: HostedGateway,
   ) {
     this.server = Bun.serve({
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
       idleTimeout: 15,
-      ...(ledgerHandler && { maxRequestBodySize: ledgerBodyBytes }),
+      ...((ledgerHandler || hosted) && {
+        maxRequestBodySize: Math.max(
+          ledgerBodyBytes,
+          hosted ? hostedBodyBytes : 0,
+        ),
+      }),
       websocket: {
         open: (ws: P2PartyWSClient) => {
           this.sockets.add(ws);
@@ -207,6 +215,7 @@ export class P2PartyWS {
             sources.coarse,
           );
         }
+        if (hosted?.accepts(url)) return hosted.fetch(req);
         if (req.headers.get("upgrade") !== "websocket") {
           // Everything else here needs an authenticated socket, which means a
           // deploy could not be verified without a valid Ed25519 key. Report
@@ -293,7 +302,14 @@ export class P2PartyWS {
       ws: P2PartyWSClient,
       message: P2PartyWSMsg,
     ) {
-      return handleMessage(ws, message, events, signalingHost, identityPolicy);
+      return handleMessage(
+        ws,
+        message,
+        events,
+        signalingHost,
+        identityPolicy,
+        relay,
+      );
     }
   }
 

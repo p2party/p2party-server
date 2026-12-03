@@ -339,6 +339,23 @@ post-expiry attempts delivered zero payload, and a fresh grant carried data.
 These measurements cover the native package on the VM. Browser fallback and
 connections between physical networks require separate measurements.
 
+The server can serve named-room requests, hosted booking requests and the
+relay from the same process. Set `P2PARTY_ROLES=signal,introduce,lookup,relay`,
+an absolute `P2PARTY_STATE_DIR`, `COTURN_URLS` and a randomly generated
+`COTURN_SECRET` of at least 32 bytes. For a TLS endpoint set
+`P2PARTY_TURN_CERT` and `P2PARTY_TURN_KEY` to absolute paths. UDP and TLS
+share the realm and the budget. Set `COTURN_REALM` when their hostnames
+differ. The supervisor reads the packaged executable at `/usr/bin/turnserver`.
+
+The introduction endpoint accepts a live seat from its primary origin. Set
+`RENDEZVOUS_ORIGINS` to the two public HTTPS store origins and
+`RENDEZVOUS_STORE_PORTS` to the two existing local stores. A named client
+uses the authenticated socket's challenge ID when signing the grant request.
+Both clients solve a fresh puzzle before the server issues credentials. Four
+grants per rolling hour can be issued to a named account. With the secret
+unset, named rooms and sponsored introductions can still open and a relay
+request receives `relay_busy` with a retry time.
+
 ## Upgrading to 0.2.0
 
 `deploy.yml` stops every 0.1.4 worker before it migrates, so no 0.1.4 worker

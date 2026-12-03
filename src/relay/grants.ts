@@ -1,0 +1,249 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { isIP } from "node:net";
+import type { Pool, PoolClient } from "pg";
+import { AdmissionWork, type WorkSolution } from "../admission/work";
+import { inTransaction } from "../db/transaction";
+import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
+import schema from "./schema.sql" with { type: "text" };
+
+export const RELAY_LIMITS = Object.freeze({
+  seconds: 900,
+  bytesPerSecond: 32000,
+  capacityBytesPerSecond: 4000000,
+  allocations: 200,
+  allocationsPerGrant: 4,
+  accountGrantsPerHour: 4,
+});
+const defaultCapacity = Math.min(
+  Math.floor(RELAY_LIMITS.allocations / RELAY_LIMITS.allocationsPerGrant),
+  Math.floor(RELAY_LIMITS.capacityBytesPerSecond / RELAY_LIMITS.bytesPerSecond),
+);
+
+export function relayConfig(env: NodeJS.ProcessEnv) {
+  const secret = env.COTURN_SECRET;
+  if (!secret) return;
+  if (
+    Buffer.byteLength(secret) < 32 ||
+    /[\r\n\0]/.test(secret) ||
+    secret.trim() !== secret
+  )
+    throw Error("COTURN_SECRET must contain at least 32 bytes on one line");
+  const urls = [
+    ...new Set(
+      (env.COTURN_URLS ?? "")
+        .split(",")
+        .map((url) => url.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!urls.length) return;
+  const names = new Set<string>();
+  const validHost = (name: string) =>
+    name.startsWith("[")
+      ? name.endsWith("]") && isIP(name.slice(1, -1)) === 6
+      : name.length <= 253 &&
+        name
+          .split(".")
+          .every((label) =>
+            /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label),
+          );
+  for (const url of urls) {
+    const endpoint =
+      /^(turns?):(\[[a-fA-F0-9:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(?:\?transport=(udp|tcp))?$/.exec(
+        url,
+      );
+    if (
+      !endpoint ||
+      !validHost(endpoint[2]) ||
+      (endpoint[3] && (+endpoint[3] === 0 || +endpoint[3] > 65535)) ||
+      (endpoint[1] === "turns" && endpoint[4] === "udp") ||
+      urls.length > 16
+    )
+      return;
+    names.add(endpoint[2].toLowerCase());
+  }
+  // UDP, TLS and alternate names are front doors of one operator's relay.
+  // Fix one realm when the advertised URLs use more than one hostname.
+  const scope =
+    env.COTURN_REALM?.toLowerCase() ??
+    (names.size === 1 ? [...names][0] : undefined);
+  if (!scope || !validHost(scope))
+    throw Error("Set COTURN_REALM to this operator's relay hostname");
+  return { secret, urls, scope };
+}
+type RelayConfig = NonNullable<ReturnType<typeof relayConfig>>;
+export type RelayPrincipal = { kind: "account" | "seat"; id: string };
+export class RelayRefusal extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: "relay_busy" | "invalid_work" | "invalid_seat",
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(code);
+  }
+}
+export const relayUnavailable = () => new RelayRefusal(503, "relay_busy", 30);
+
+function principalBinding(principal: RelayPrincipal) {
+  return createHash("sha256")
+    .update("p2party/relay/" + principal.kind + "/v1\0")
+    .update(principal.id)
+    .digest();
+}
+
+function createTurnCredentials(
+  config: RelayConfig,
+  expiresAtUnixSeconds: number,
+) {
+  const username =
+    expiresAtUnixSeconds + ":" + randomBytes(16).toString("base64url");
+  return {
+    urls: config.urls,
+    username,
+    credential: createHmac("sha1", config.secret)
+      .update(username)
+      .digest("base64"),
+    expiresAtUnixSeconds,
+  };
+}
+
+export class RelayGrants {
+  private readonly work: AdmissionWork;
+  private readonly capacity: number;
+  private readonly baseBits: number;
+
+  constructor(
+    private readonly pool: Pool,
+    private readonly config: RelayConfig,
+    private readonly ready: () => boolean,
+    options: { capacity?: number; baseBits?: number } = {},
+  ) {
+    this.work = new AdmissionWork(config.secret, config.scope);
+    this.capacity = options.capacity ?? defaultCapacity;
+    this.baseBits = options.baseBits ?? 18;
+    if (
+      !Number.isInteger(this.capacity) ||
+      this.capacity < 1 ||
+      this.capacity > defaultCapacity ||
+      !Number.isInteger(this.baseBits) ||
+      this.baseBits < 1 ||
+      this.baseBits > 20
+    )
+      throw Error("Invalid relay admission limits");
+  }
+  async initialize() {
+    await inTransaction(this.pool, async (db) => {
+      await db.query("SELECT pg_advisory_xact_lock(179246122,0)");
+      await db.query(schema);
+    });
+  }
+
+  private async available(
+    db: PoolClient,
+    principal: RelayPrincipal,
+    binding: Buffer,
+  ) {
+    if (!this.ready()) throw relayUnavailable();
+    if (principal.kind === "seat") {
+      if (!validBearer(principal.id))
+        throw new RelayRefusal(401, "invalid_seat");
+      const live = await db.query(
+        "SELECT 1 FROM p2party_rendezvous.seats WHERE id=$1 AND ends_at>clock_timestamp() FOR SHARE",
+        [bookingBearerDigest(principal.id)],
+      );
+      if (!live.rowCount) throw new RelayRefusal(401, "invalid_seat");
+    }
+    const {
+      rows: [state],
+    } = await db.query(
+      `
+      SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS now_ms,
+        count(*) FILTER (WHERE ends_at>statement_timestamp())::int AS active,
+        min(ends_at) FILTER (WHERE ends_at>statement_timestamp()) AS next_capacity,
+        count(*) FILTER (WHERE account=$2 AND issued_at>statement_timestamp()-interval '1 hour')::int AS hourly,
+        min(issued_at) FILTER (WHERE account=$2 AND issued_at>statement_timestamp()-interval '1 hour') AS oldest
+      FROM p2party_relay.grants WHERE scope=$1`,
+      [this.config.scope, principal.kind === "account" ? binding : null],
+    );
+    const now = Number(state.now_ms);
+    const until = Math.max(
+      state.active >= this.capacity ? state.next_capacity.getTime() : 0,
+      state.hourly >= RELAY_LIMITS.accountGrantsPerHour
+        ? state.oldest.getTime() + 3600000
+        : 0,
+    );
+    if (until)
+      throw new RelayRefusal(
+        429,
+        "relay_busy",
+        Math.max(1, Math.ceil((until - now) / 1000)),
+      );
+    return { now, active: state.active as number };
+  }
+
+  private async transaction<T>(operation: (db: PoolClient) => Promise<T>) {
+    if (!this.ready()) throw relayUnavailable();
+    try {
+      return await inTransaction(this.pool, operation);
+    } catch (error) {
+      if (error instanceof RelayRefusal) throw error;
+      throw relayUnavailable();
+    }
+  }
+
+  challenge(principal: RelayPrincipal) {
+    const binding = principalBinding(principal);
+    return this.transaction(async (db) => {
+      const { now, active } = await this.available(db, principal, binding);
+      const extraBits = Math.max(
+        0,
+        Math.floor((8 * active) / this.capacity) - 3,
+      );
+      return this.work.issue(
+        "relay",
+        binding.toString("hex"),
+        this.baseBits + extraBits,
+        now,
+      );
+    });
+  }
+
+  async redeem(
+    principal: RelayPrincipal,
+    solution: WorkSolution,
+    authorize?: () => Promise<boolean>,
+  ) {
+    if (!this.ready()) throw relayUnavailable();
+    const binding = principalBinding(principal);
+    const puzzle = this.work.verify("relay", binding.toString("hex"), solution);
+    if (!puzzle || (authorize && !(await authorize())))
+      throw new RelayRefusal(401, "invalid_work");
+    return this.transaction(async (db) => {
+      // The shared lock serializes redemption only. Hash and signature verification happen before it.
+      await db.query("SELECT pg_advisory_xact_lock(179246123,hashtext($1))", [
+        this.config.scope,
+      ]);
+      const { now } = await this.available(db, principal, binding);
+      if (puzzle.expiresAt <= now) throw new RelayRefusal(401, "invalid_work");
+      const expiresAt = Math.floor(now / 1000) + RELAY_LIMITS.seconds;
+      await db.query(
+        `DELETE FROM p2party_relay.grants WHERE scope=$1 AND
+        ((account IS NULL AND ends_at<=statement_timestamp()) OR issued_at<=statement_timestamp()-interval '1 hour')`,
+        [this.config.scope],
+      );
+      const inserted = await db.query(
+        `INSERT INTO p2party_relay.grants(scope,puzzle,account,issued_at,ends_at)
+        VALUES ($1,$2,$3,to_timestamp($4::double precision/1000),to_timestamp($5)) ON CONFLICT DO NOTHING`,
+        [
+          this.config.scope,
+          puzzle.id,
+          principal.kind === "account" ? binding : null,
+          now,
+          expiresAt,
+        ],
+      );
+      if (!inserted.rowCount) throw new RelayRefusal(401, "invalid_work");
+      return createTurnCredentials(this.config, expiresAt);
+    });
+  }
+}
