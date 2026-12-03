@@ -15,7 +15,8 @@ ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_claim byt
 ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS group_done boolean NOT NULL DEFAULT false;
 ALTER TABLE p2party_rendezvous.bookings ADD COLUMN IF NOT EXISTS split_role text
   CHECK (split_role IS NULL OR (split_role IN ('primary','secondary') AND price=0 AND group_claim IS NOT NULL));
-CREATE INDEX IF NOT EXISTS split_bookings_age ON p2party_rendezvous.bookings(booked_at) WHERE split_role IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sponsored_bookings_age ON p2party_rendezvous.bookings(booked_at) WHERE price=0;
+DROP INDEX IF EXISTS p2party_rendezvous.split_bookings_age;
 CREATE INDEX IF NOT EXISTS bookings_quoted ON p2party_rendezvous.bookings(booked_at) WHERE price>0;
 CREATE TABLE IF NOT EXISTS p2party_rendezvous.seats (
   id bytea PRIMARY KEY,

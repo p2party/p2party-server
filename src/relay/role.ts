@@ -45,6 +45,7 @@ export async function openTurnRole(
   let initialized = false,
     closed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let stopCleanup: (() => Promise<void>) | undefined;
   const grants = new RelayGrants(
     pool,
     settings.relay,
@@ -54,6 +55,8 @@ export async function openTurnRole(
   const initialize = async (): Promise<void> => {
     try {
       await grants.initialize();
+      if (closed) return;
+      stopCleanup = grants.startCleanup();
       initialized = true;
     } catch {
       if (!closed) retry = setTimeout(() => void initialize(), 5000);
@@ -65,6 +68,7 @@ export async function openTurnRole(
     async close() {
       closed = true;
       clearTimeout(retry);
+      await stopCleanup?.();
       await Promise.all([child.close(), pool.end()]);
     },
   };

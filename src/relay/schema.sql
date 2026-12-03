@@ -12,6 +12,8 @@ ALTER TABLE p2party_relay.grants
     ADD COLUMN IF NOT EXISTS returned_at timestamptz;
 CREATE UNIQUE INDEX IF NOT EXISTS grants_return_key ON p2party_relay.grants(scope, return_key)
     WHERE return_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS seat_grant_expiry ON p2party_relay.grants(ends_at) WHERE account IS NULL;
+CREATE INDEX IF NOT EXISTS account_grant_age ON p2party_relay.grants(issued_at) WHERE account IS NOT NULL;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='p2party_relay.grants'::regclass

@@ -14,6 +14,7 @@ import {
 import { inTransaction } from "../db/transaction";
 import { validBearer, storedBearerId } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
+import { startPeriodicCleanup } from "../db/periodicCleanup";
 import { grantUsername, type RelayPermits } from "./permits";
 
 export const relayGrantPath = "/service/relay-grant";
@@ -162,6 +163,24 @@ export class RelayGrants {
     });
   }
 
+  startCleanup(intervalMs?: number) {
+    return startPeriodicCleanup(
+      async () => {
+        // Scopes change when TURN endpoints change. The same operator database
+        // still holds the old rows. Returned account grants count for a full hour.
+        await this.pool.query(`
+        DELETE FROM p2party_relay.grants WHERE (scope,puzzle) IN (
+          SELECT scope,puzzle FROM p2party_relay.grants
+          WHERE (account IS NULL AND ends_at<=statement_timestamp())
+             OR (account IS NOT NULL AND issued_at<=statement_timestamp()-interval '1 hour')
+          LIMIT 1024 FOR UPDATE SKIP LOCKED
+        )`);
+      },
+      () => console.error("p2party: could not prune relay grant records"),
+      intervalMs,
+    );
+  }
+
   private async available(
     db: PoolClient,
     principal: RelayPrincipal,
@@ -264,11 +283,6 @@ export class RelayGrants {
       if (puzzle.expiresAt <= now) throw new RelayRefusal(401, "invalid_work");
       const expiresAt = Math.floor(now / 1000) + RELAY_LIMITS.seconds;
       const grant = createTurnCredentials(this.config, expiresAt);
-      await db.query(
-        `DELETE FROM p2party_relay.grants WHERE scope=$1 AND
-        ((account IS NULL AND ends_at<=statement_timestamp()) OR issued_at<=statement_timestamp()-interval '1 hour')`,
-        [this.config.scope],
-      );
       const inserted = await db.query(
         `INSERT INTO p2party_relay.grants(scope,puzzle,account,issued_at,ends_at,return_key)
         VALUES ($1,$2,$3,to_timestamp($4::double precision/1000),to_timestamp($5),$6) ON CONFLICT DO NOTHING`,

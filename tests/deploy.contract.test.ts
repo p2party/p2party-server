@@ -732,6 +732,15 @@ describe("production deployment contract", () => {
     expect(setupCoturn).not.toContain("rotate 14");
   });
 
+  test("the introduction sites enable no request access log", () => {
+    const sites = readFileSync(
+      join(repoRoot, "deploy/ansible/templates/rendezvous.caddy.j2"),
+      "utf8",
+    );
+    expect(sites).toContain("rendezvous_public.stores");
+    expect(sites).not.toMatch(/^\s*log(?:\s|$)/m);
+  });
+
   test("Caddy's default logger records no request URI, headers or raw client IP", () => {
     // Upstream failures are logged by Caddy's default logger, not the site's
     // access log, with the request including the ?publickey= query.

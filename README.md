@@ -1,6 +1,6 @@
 # p2party-server
 
-Hazel’s validator host can earn a test P2PARTY by supplying a timed two-person blind introduction. Both origins serve wallet RPC. Validator 1 orders transfers. Validator 2 replays them with the native verifier in its own PostgreSQL database and checks a forwarded payment before returning its receipt. Browsers can also reserve a sponsored introduction. The host can wait for a guest before their shared minute starts. Each store has its own key and SQLite chain. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
+Hazel’s validator host can earn a test P2PARTY by supplying a timed two-person blind introduction. Both origins serve wallet RPC. Validator 1 orders transfers. Validator 2 replays them with the native verifier in its own PostgreSQL database and checks a forwarded payment before returning its receipt. Browsers can also reserve a sponsored introduction. The host can wait for a guest before their shared minute starts. The introduction role keeps each store’s signing key on its host and its signed chain in PostgreSQL. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
 
 A private group can use the same blind introduction for each new member or returning device. The client sends its signed group invitation and reply over the temporary encrypted connection. No named signaling registration is required. The hosted gateway can associate the two participants in each booking and see their connection times. [Room configurations and privacy](https://p2party.com/protocol/#private-groups)
 
@@ -1418,8 +1418,9 @@ access logs and from Caddy's default logger, which records upstream errors, so
 the public-key query parameter is retained in neither. The STUN host answers
 address lookups. Its Ansible playbook configures coturn in `stun-only` mode,
 disables traffic logging and verifies that a browser can discover its public
-address and that TURN allocation requests receive no relay. The signaling
-service issues no relay credentials. [STUN deployment](deploy/README.md)
+address. When an operator enables the relay role, signed-in clients can request,
+redeem and return limited TURN grants through signaling frames. Sponsored seats
+use the invitation operator’s HTTPS grant endpoint. [STUN and relay deployment](deploy/README.md)
 
 Both playbooks that provision the signaling host install a journald drop-in
 (`templates/journald-retention.conf.j2`, `MaxRetentionSec=7day` and

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 
-/** Only an opaque seat digest crosses this channel. PostgreSQL owns all readiness and
+/** Only opaque seat and booking digests cross this channel. PostgreSQL owns all readiness and
  * expiry state. A notification merely wakes one HTTP request to check that state. */
 export const seatReadyChannel = "p2party_rendezvous_seat_ready";
 export const meetWaitSeconds = 5;

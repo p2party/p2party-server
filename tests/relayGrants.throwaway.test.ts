@@ -46,6 +46,43 @@ const permits = {
   retire: async (_name: string) => {},
 };
 
+local(
+  "the relay periodically erases expired seat and hourly account records without another redemption",
+  async () => {
+    const db = await freshDatabase([]);
+    const pool = new Pool({ connectionString: db.url, max: 1 });
+    const grants = new RelayGrants(pool, config, () => true, permits);
+    let stop: (() => Promise<void>) | undefined;
+    try {
+      await grants.initialize();
+      stop = grants.startCleanup(100);
+      await pool.query("SELECT 1");
+      // The operator may have replaced its former TURN endpoints (and scope).
+      await pool.query(`INSERT INTO p2party_relay.grants(scope,puzzle,account,issued_at,ends_at,returned_at)
+      SELECT scope, decode(repeat(id,64),'hex'), CASE WHEN named THEN decode(repeat('ab',64),'hex') ELSE NULL END,
+             now()-issued_ago, now()-ended_ago, CASE WHEN returned THEN now() END
+      FROM (VALUES
+        ('old','01',false,interval '16 minutes',interval '1 minute',false),
+        ('current','02',false,interval '5 minutes',interval '-10 minutes',true),
+        ('old','03',true,interval '61 minutes',interval '46 minutes',true),
+        ('current','04',true,interval '45 minutes',interval '30 minutes',true)
+      ) AS sample(scope,id,named,issued_ago,ended_ago,returned)`);
+      const remaining = () =>
+        pool.query(
+          "SELECT encode(substring(puzzle from 1 for 1),'hex') AS id FROM p2party_relay.grants ORDER BY id",
+        );
+      const deadline = Date.now() + 2000;
+      while ((await remaining()).rowCount !== 2 && Date.now() < deadline)
+        await Bun.sleep(20);
+      expect((await remaining()).rows).toEqual([{ id: "02" }, { id: "04" }]);
+    } finally {
+      await stop?.();
+      await pool.end();
+      await db.drop();
+    }
+  },
+);
+
 test("admission v2 agrees with a native Web Crypto SHA-512 work vector", async () => {
   const input = workInput("p2party admission SHA-512 vector 1");
   input.writeBigUInt64BE(276n, input.length - 8);

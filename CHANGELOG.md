@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.1] — 2026-12-03
+
+Introduction workers now remove expired sponsored bookings on startup and once a minute. A buyer can still collect an outstanding paid quote. Relay workers also expire database records on a timer, retaining named grants long enough to enforce the account’s hourly allowance. [What the operator records](deploy/rendezvous/README.md#what-this-operator-records)
+
 ## [0.10.0] — 2026-12-03
 
 The introduction role now runs the signed stores inside the server and persists them in PostgreSQL. The migration preserves each store's key, signed checkpoints and opaque window bytes. Operators publish their roles in an Ed25519-signed HTTPS directory entry. A private invitation can choose two named operators, each responsible for one store. [Operator settings](README.md#operator-directory)

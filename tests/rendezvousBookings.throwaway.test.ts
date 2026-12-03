@@ -70,6 +70,59 @@ test("rotation drains reservations across month and year boundaries", () => {
 });
 const local = test.skipIf(!throwawayServerUrl);
 local(
+  "a finished sponsored booking disappears after the two opening windows and lease",
+  async () => {
+    const db = await freshDatabase([]);
+    const bookings = new Bookings(db.url, { baseBits: 4, paid: false });
+    try {
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await bookings.initialize();
+      const checkout = key(),
+        claim = key();
+      await reserveSponsored(bookings, checkout, claim);
+      await bookings.finishGroupOpening(checkout, claim);
+      const count = async () =>
+        (
+          await db.client.query(
+            "SELECT count(*)::int AS count FROM p2party_rendezvous.bookings",
+          )
+        ).rows[0].count;
+      await bookings.pruneSponsoredBookings();
+      expect(await count()).toBe(1);
+      await db.client.query(
+        "UPDATE p2party_rendezvous.bookings SET booked_at=now()-($1::int + 1)*interval '1 second'",
+        [2 * pilot.startWithinSeconds + pilot.seconds],
+      );
+      await bookings.pruneSponsoredBookings();
+      expect(await count()).toBe(0);
+      const live = await reserveSponsored(bookings, key());
+      await db.client.query(
+        "UPDATE p2party_rendezvous.bookings SET booked_at=now()-interval '1 hour'",
+      );
+      await bookings.pruneSponsoredBookings();
+      expect(await count()).toBe(1);
+      expect(await bookings.activate(live.participants!.host)).toHaveProperty(
+        "tickets",
+      );
+      await db.client.query(
+        "UPDATE p2party_rendezvous.seats SET start_by=now()-interval '1 minute', ends_at=now()-interval '1 second'",
+      );
+      await bookings.pruneSponsoredBookings();
+      expect(await count()).toBe(0);
+      expect(
+        (
+          await db.client.query(
+            "SELECT count(*)::int AS count FROM p2party_rendezvous.tickets",
+          )
+        ).rows[0].count,
+      ).toBe(0);
+    } finally {
+      await bookings.close();
+      await db.drop();
+    }
+  },
+);
+local(
   "the paid login initializes the shared schema for both workers",
   async () => {
     const db = await freshDatabase([]);
@@ -406,6 +459,14 @@ local("only paid checkouts require the pinned Hazel ledger", async () => {
       price: pilot.price,
       paymentRequest: { recipient: receiver },
     });
+    await db.client.query(
+      "UPDATE p2party_rendezvous.bookings SET booked_at=now()-interval '2 hours' WHERE price>0",
+    );
+    await bookings.pruneSponsoredBookings();
+    expect(await paid()).toEqual(quote);
+    await expect(
+      bookings.reserve(key(), pilot.price, pilot.price),
+    ).rejects.toMatchObject({ status: 503 });
     await db.client.query("UPDATE p2party_ledger.chain SET chain_id=$1", [
       randomBytes(32),
     ]);

@@ -5,6 +5,7 @@ import {
 } from "../admission/work";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { inTransaction } from "../db/transaction";
+import { startPeriodicCleanup } from "../db/periodicCleanup";
 import {
   validBearer,
   bookingBearerDigest as digest,
@@ -105,8 +106,7 @@ export class Bookings {
   private readonly baseBits: number;
   private readonly schemaOwner?: string;
   private legacyBookings = false;
-  private cleanupTimer?: Timer;
-  private cleanupPending?: Promise<void>;
+  private stopCleanup?: () => Promise<void>;
   constructor(
     url: string,
     options: {
@@ -193,18 +193,16 @@ export class Bookings {
     this.seatKey = createHmac("sha512", secret)
       .update("p2party/rendezvous/split-seat-key/v1")
       .digest();
-    this.cleanupTimer ??= setInterval(() => {
-      this.cleanupPending ??= this.pruneSplitBookings()
-        .catch(() => console.error("Rendezvous split booking cleanup failed"))
-        .finally(() => {
-          this.cleanupPending = undefined;
-        });
-    }, 60_000).unref();
+    this.stopCleanup ??= startPeriodicCleanup(
+      () => this.pruneSponsoredBookings(),
+      () => console.error("Rendezvous sponsored booking cleanup failed"),
+    );
   }
 
-  async pruneSplitBookings() {
+  async pruneSponsoredBookings() {
     // Hosts examine the current and previous opening windows. Keep the claim
     // through both windows and one full lease so a lost reply can be retried.
+    // Paid bookings keep the buyer's right to redeem an outstanding quote.
     const retainSeconds = 2 * pilot.startWithinSeconds + pilot.seconds;
     await inTransaction(this.pool, async (db) => {
       const lock = await db.query(
@@ -212,7 +210,7 @@ export class Bookings {
       );
       if (!lock.rows[0].acquired) return;
       const expired = await db.query<{ id: Buffer }>(
-        `SELECT b.id FROM p2party_rendezvous.bookings b WHERE b.split_role IS NOT NULL
+        `SELECT b.id FROM p2party_rendezvous.bookings b WHERE b.price=0
          AND b.booked_at < now() - $1 * interval '1 second'
          AND NOT EXISTS (SELECT FROM p2party_rendezvous.seats s WHERE s.booking=b.id
                          AND COALESCE(s.ends_at,s.start_by)>now())
@@ -606,8 +604,7 @@ export class Bookings {
     );
   }
   async close() {
-    clearInterval(this.cleanupTimer);
-    await this.cleanupPending;
+    await this.stopCleanup?.();
     await this.notices.close();
     await this.pool.end();
   }

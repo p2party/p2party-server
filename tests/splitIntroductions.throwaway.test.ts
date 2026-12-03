@@ -233,7 +233,7 @@ local(
       const sweeper = new Bookings(a.db.url, { paid: false });
       try {
         await sweeper.initialize();
-        await sweeper.pruneSplitBookings();
+        await sweeper.pruneSponsoredBookings();
         expect(
           (
             await a.db.client.query(
@@ -244,7 +244,7 @@ local(
         await a.db.client.query(
           "UPDATE p2party_rendezvous.bookings SET booked_at=now()-interval '8 minutes'",
         );
-        await sweeper.pruneSplitBookings();
+        await sweeper.pruneSponsoredBookings();
         for (const table of ["bookings", "seats", "tickets"])
           expect(
             (
