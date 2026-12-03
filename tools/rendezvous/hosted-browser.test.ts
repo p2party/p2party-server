@@ -1,3 +1,4 @@
+import { loopbackStun } from "./loopbackStun";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,7 +44,9 @@ test.skipIf(!throwawayServerUrl || !bundle || !site).each(scenarios)(
     const db = await freshDatabase([]);
     const children: Bun.Subprocess[] = [];
     let proxy: ReturnType<typeof Bun.serve> | undefined;
+    let stun: Awaited<ReturnType<typeof loopbackStun>> | undefined;
     try {
+      stun = await loopbackStun();
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       const makeProcess = (file: string, env: Record<string, string>) => {
         const proc = Bun.spawn([process.execPath, resolve(bundle!, file)], {
@@ -139,6 +142,7 @@ test.skipIf(!throwawayServerUrl || !bundle || !site).each(scenarios)(
           BROWSER: "chromium",
           BLIND_GUEST_BROWSER: "chromium",
           BLIND_HOSTED_LOOPBACK_PORT: String(proxy.port),
+          BLIND_HOSTED_LOOPBACK_STUN_PORT: String(stun.port),
           BLIND_CAPACITY_ROOMS: "4",
         },
         stdout: "inherit",
@@ -150,6 +154,7 @@ test.skipIf(!throwawayServerUrl || !bundle || !site).each(scenarios)(
       console.log("Requests handled per local gateway", requests);
     } finally {
       await proxy?.stop(true);
+      await stun?.close();
       for (const child of children) if (child.exitCode === null) child.kill();
       await Promise.all(children.map((child) => child.exited));
       await db.drop();
