@@ -3,9 +3,7 @@ import type { ServerDirectory } from "./directory";
 import type { RelayGrants } from "./relay/grants";
 import type { HostedGateway } from "./rendezvous/gateway";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
-import { ledgerConfig } from "./ledger/config";
-import { LedgerStore } from "./ledger/store";
-import { ledgerBodyLimit, ledgerRpc } from "./ledger/rpc";
+import type { LedgerRole } from "./ledger/role";
 import { requireSignalingHost } from "./utils/loginProof";
 import { P2PartyWS } from "./wsServer";
 import { prisma } from "./prismaClient";
@@ -23,22 +21,6 @@ import type {
 } from "./wsServer";
 
 const signalingHost = requireSignalingHost(process.env.SIGNALING_HOST);
-const configuredLedger = ledgerConfig(process.env);
-
-export async function checkLedgerState() {
-  if (!configuredLedger) throw new Error("Native ledger is disabled");
-  const candidate = new LedgerStore(
-    configuredLedger,
-    process.env.DATABASE_URL!,
-  );
-  try {
-    await candidate.preflight();
-  } finally {
-    await candidate.close();
-  }
-  console.log("p2party: ledger database preflight passed");
-}
-
 const events: P2PartyWSEvents = {
   // Peers appear in the journal only as per-boot tags, never by stable id.
   open: (ws: P2PartyWSClient) => {
@@ -82,15 +64,12 @@ export async function startSignaling(
   hosted?: HostedGateway,
   directory?: ServerDirectory,
   publicGrants?: PublicRelay,
+  ledger?: LedgerRole,
 ) {
   // Cross-instance routing must be live before the first socket is accepted:
   // a peer that connects before this process can be reached by the others is a
   // peer whose signals they silently drop. initPubSub throws rather than starting
   // degraded, because the degraded mode is invisible at runtime.
-  const ledger = configuredLedger
-    ? new LedgerStore(configuredLedger, process.env.DATABASE_URL!)
-    : undefined;
-  if (ledger) await ledger.initialize();
   let wsServer: P2PartyWS | undefined;
   const workerLease = await startWorkerLease(prisma, () => wsServer?.fence());
   await initPubSub();
@@ -100,9 +79,9 @@ export async function startSignaling(
     port,
     events,
     signalingHost,
-    ledger && ledgerRpc(ledger),
+    ledger?.fetch,
     workerLease.allowsTraffic,
-    ledger && ledgerBodyLimit(ledger.config),
+    ledger?.bodyBytes,
     identityPolicy,
     relay,
     hosted,
@@ -117,7 +96,6 @@ export async function startSignaling(
     await Promise.all([
       wsServer?.drain(),
       Promise.resolve(renewalsStopped).then(shutdownPubSub),
-      ledger?.close(),
     ]);
   };
 }

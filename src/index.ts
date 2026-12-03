@@ -1,33 +1,22 @@
+import { httpRoles } from "./httpRoles";
 import { publicRelay, type PublicRelay } from "./relay/http";
 import {
   signalingIdentityConfig,
   openSignalingIdentityPolicy,
 } from "./utils/signalingIdentity";
-import {
-  descriptorPath,
-  operatorKey,
-  startDirectory,
-  type ServerDirectory,
-} from "./directory";
-import { directoryConfig } from "./roles";
+import { operatorKey, startDirectory, type ServerDirectory } from "./directory";
+import { directoryConfig, serverRoles } from "./roles";
 import { openTurnRole, turnSettings } from "./relay/role";
-import {
-  hostedBodyBytes,
-  hostedGatewayConfig,
-  openHostedGateway,
-} from "./rendezvous/gateway";
+import { hostedGatewayConfig, openHostedGateway } from "./rendezvous/gateway";
 import { postgresConnection } from "./db/ssl";
 import { describeError } from "./utils/logError";
 
 // An existing signaling installation can upgrade without binding new listeners.
 const env = process.env;
-const roles = new Set(
-  (env.P2PARTY_ROLES ?? "signal").split(",").map((role) => role.trim()),
-);
-for (const role of roles) {
-  if (!["signal", "introduce", "lookup", "relay"].includes(role))
-    throw Error("Unknown P2PARTY_ROLES entry");
-}
+const roles = serverRoles(env);
+const ledger = roles.has("ledger")
+  ? (await import("./ledger/role")).ledgerRole(env)
+  : undefined;
 const rawPort = env.PORT ?? "3001";
 if (!/^\d+$/.test(rawPort) || +rawPort < 1 || +rawPort > 65535)
   throw Error("PORT must be an integer between 1 and 65535");
@@ -49,8 +38,13 @@ if (process.argv[2] === "--check-config") {
   process.exit(0);
 }
 if (process.argv[2] === "--check-ledger-state") {
-  if (!signaling) throw Error("Native ledger is disabled");
-  await signaling.checkLedgerState();
+  if (!ledger) throw Error("Native ledger is disabled");
+  try {
+    await ledger.store.preflight();
+  } finally {
+    await ledger.store.close();
+  }
+  console.log("p2party: ledger database preflight passed");
   process.exit(0);
 }
 
@@ -69,14 +63,16 @@ const stop = () =>
     hosted?.close(),
     directory?.close(),
     turn?.close(),
-  ]).finally(() => identity?.close()));
+  ]).finally(() => Promise.all([identity?.close(), ledger?.store.close()])));
 try {
+  await ledger?.store.initialize();
   if (turnConfig) turn = await openTurnRole(env, turnConfig);
   if (hostedConfig)
     hosted = await openHostedGateway(
       env,
       hostedConfig,
       roles.has("relay") ? (turn?.grants ?? null) : undefined,
+      roles.has("ledger"),
     );
   if (identityConfig)
     identity = await openSignalingIdentityPolicy(identityConfig);
@@ -97,19 +93,28 @@ try {
       hosted,
       directory,
       publicGrants,
+      ledger,
     );
-  } else if (hosted || directory) {
+  } else if (hosted || directory || ledger) {
+    const http = httpRoles(
+      ledger?.fetch,
+      ledger?.bodyBytes,
+      hosted,
+      directory,
+      publicGrants,
+    );
     const listener = Bun.serve({
       hostname: env.SIGNALING_BIND_HOST,
       port: +rawPort,
-      maxRequestBodySize: hostedBodyBytes,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (url.pathname === descriptorPath && directory)
-          return directory.fetch(req);
-        if (publicGrants?.accepts(url)) return publicGrants.fetch(req);
-        if (hosted?.accepts(url)) return hosted.fetch(req);
-        return new Response(null, { status: 404 });
+      maxRequestBodySize: http.maxBodyBytes || 0,
+      fetch(req, server) {
+        return (
+          http.dispatch(
+            req,
+            new URL(req.url),
+            () => server.requestIP(req)?.address,
+          ) ?? new Response(null, { status: 404 })
+        );
       },
     });
     stopListener = async () => {

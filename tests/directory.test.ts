@@ -1,4 +1,4 @@
-import { directoryConfig } from "../src/roles";
+import { directoryConfig, serverRoles } from "../src/roles";
 import { hostedGatewayConfig } from "../src/rendezvous/gateway";
 import { turnSettings } from "../src/relay/role";
 import { expect, test } from "bun:test";
@@ -57,6 +57,26 @@ test("verify the signed descriptor, issuer origin, clock and protocol", () => {
   expect(verifyDescriptor(fixture, alpha, fixture.issuedAt - 300001)).toBe(
     false,
   );
+});
+test("published installs default to four roles and explicit roles override legacy ledger settings", () => {
+  expect([...serverRoles({ P2PARTY_ORIGIN: alpha })]).toEqual([
+    "signal",
+    "introduce",
+    "lookup",
+    "relay",
+  ]);
+  expect([...serverRoles({ LEDGER_ENABLED: "true" })]).toEqual([
+    "signal",
+    "ledger",
+  ]);
+  expect([
+    ...serverRoles({ P2PARTY_ROLES: "introduce", LEDGER_ENABLED: "true" }),
+  ]).toEqual(["introduce"]);
+  expect([
+    ...serverRoles({ P2PARTY_ROLES: "ledger", LEDGER_ENABLED: "false" }),
+  ]).toEqual(["ledger"]);
+  expect([...serverRoles({ P2PARTY_ROLES: "" })]).toEqual([]);
+  expect(() => serverRoles({ P2PARTY_ROLES: "unknown" })).toThrow();
 });
 test("relay advertisements distinguish account authentication from this operator's introduction seats", () => {
   const keys = generateKeyPairSync("ed25519");

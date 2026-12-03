@@ -1,3 +1,4 @@
+import { verifyDescriptor } from "../src/directory";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,11 +84,11 @@ function checkLedger(dbUrl: string, env: Record<string, string>) {
     },
   ).exitCode;
 }
-async function ready(w: ReturnType<typeof launch>) {
+async function ready(w: ReturnType<typeof launch>, path = "/health") {
   for (let i = 0; i < 160; i++) {
     if (w.child.exitCode !== null)
       throw new Error(`worker exited ${w.child.exitCode}`);
-    const r = await fetch(w.url + "/health").catch(() => null);
+    const r = await fetch(w.url + path).catch(() => null);
     if (r?.ok) return w;
     await Bun.sleep(50);
   }
@@ -103,6 +104,56 @@ const rpc = async (url: string, method: string, ...params: unknown[]) =>
   (
     await post(url, { jsonrpc: "2.0", id: 1, method, params })
   ).json() as Promise<any>;
+
+test.skipIf(!enabled)(
+  "the ledger role alone serves a signed directory and confirmed head without signaling tables",
+  async () => {
+    db = await freshDatabase([]);
+    dir = mkdtempSync(join(tmpdir(), "ledger-only-role-"));
+    const v = JSON.parse(
+      execFileSync(fixture!, [], { encoding: "utf8", timeout: 20000 }),
+    );
+    const file = join(dir, "genesis.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        chainId: v.chainId,
+        rpcChainId: 8123,
+        spendSuites: [1, 2],
+        receiveSuites: [1, 2],
+        units: [
+          { id: v.inputId, weight: "0x8", suite: 1, commitment: v.commitment },
+        ],
+      }),
+    );
+    const env = {
+      P2PARTY_ROLES: "ledger",
+      LEDGER_ENABLED: "false",
+      P2PARTY_ORIGIN: "https://ledger.example",
+      P2PARTY_STATE_DIR: dir,
+      LEDGER_CHAIN_ID: v.chainId,
+      LEDGER_GENESIS_FILE: file,
+      LEDGER_VERIFIER: verifier!,
+    };
+    const worker = await ready(launch(db.url, env), "/rpc/health");
+    expect((await rpc(worker.url, "demos_getHead")).result.chainId).toBe(
+      v.chainId,
+    );
+    expect((await fetch(worker.url + "/health")).status).toBe(404);
+    expect(
+      (await fetch(worker.url + "/service/reserve", { method: "POST" })).status,
+    ).toBe(404);
+    const descriptor = await (
+      await fetch(worker.url + "/.well-known/p2party-server.json")
+    ).json();
+    expect(verifyDescriptor(descriptor, env.P2PARTY_ORIGIN)).toBe(true);
+    expect(Object.keys(descriptor.roles)).toEqual(["ledger"]);
+    expect(descriptor.roles.ledger.chainId).toBe(v.chainId);
+    expect(checkLedger(db.url, env)).toBe(0);
+  },
+  20000,
+);
 
 test.skipIf(!enabled)(
   "two signaling workers validate both native suites and atomically persist transfers across restart",

@@ -109,7 +109,11 @@ export function gateway(
       if (request.method === "OPTIONS")
         return new Response(null, { status: 204, headers: cors });
       if (request.method === "GET" && url.pathname === "/service/terms")
-        return json({ ...pilot, stores: origins });
+        return json({
+          ...pilot,
+          stores: origins,
+          paidEnabled: bookings.paidEnabled,
+        });
       if (store === 0 && url.pathname === relayGrantPath)
         return relayGrantResponse(request, relay, true);
       if (
@@ -348,8 +352,10 @@ export async function openHostedGateway(
   env: NodeJS.ProcessEnv,
   config: ReturnType<typeof hostedGatewayConfig>,
   relay?: RelayGrants | null,
+  paid = true,
 ) {
   const bookings = new Bookings(env.DATABASE_URL ?? "", {
+    paid,
     capacity: seatsForUplink(env.RENDEZVOUS_UPLINK_BPS),
     baseBits:
       env.RENDEZVOUS_WORK_BITS === undefined

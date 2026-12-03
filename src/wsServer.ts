@@ -1,15 +1,15 @@
-import { maxAccountRelayBody, type PublicRelay } from "./relay/http";
-import { descriptorPath, type ServerDirectory } from "./directory";
+import { httpRoles, type LedgerHandler } from "./httpRoles";
+import type { PublicRelay } from "./relay/http";
+import type { ServerDirectory } from "./directory";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import type { RelayGrants } from "./relay/grants";
-import { hostedBodyBytes, type HostedGateway } from "./rendezvous/gateway";
+import type { HostedGateway } from "./rendezvous/gateway";
 import { requireSignalingHost } from "./utils/loginProof";
 import {
   admission,
   admissionAddress,
   admissionLimits,
   admissionPool,
-  admissionSources,
   isAllowedOrigin,
   type AdmissionLease,
 } from "./utils/admission";
@@ -82,12 +82,7 @@ export class P2PartyWS {
     port: number,
     events: P2PartyWSEvents,
     signalingHost = requireSignalingHost(process.env.SIGNALING_HOST),
-    ledgerHandler?: (
-      request: Request,
-      source: string,
-      aggregate: string,
-      coarse: string,
-    ) => Promise<Response>,
+    ledgerHandler?: LedgerHandler,
     canServe: () => boolean = () => true,
     ledgerBodyBytes = 68 * 1024,
     identityPolicy?: SignalingIdentityPolicy,
@@ -96,16 +91,17 @@ export class P2PartyWS {
     directory?: ServerDirectory,
     publicGrants?: PublicRelay,
   ) {
+    const http = httpRoles(
+      ledgerHandler,
+      ledgerBodyBytes,
+      hosted,
+      directory,
+      publicGrants,
+    );
     this.server = Bun.serve({
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
       idleTimeout: 15,
-      ...((ledgerHandler || hosted || publicGrants) && {
-        maxRequestBodySize: Math.max(
-          ledgerBodyBytes,
-          hosted ? hostedBodyBytes : 0,
-          publicGrants ? maxAccountRelayBody : 0,
-        ),
-      }),
+      ...(http.maxBodyBytes && { maxRequestBodySize: http.maxBodyBytes }),
       websocket: {
         open: (ws: P2PartyWSClient) => {
           this.sockets.add(ws);
@@ -197,39 +193,12 @@ export class P2PartyWS {
       fetch(req: Request, server: Server<P2PartyWSData>) {
         const url = new URL(req.url);
 
-        if (url.pathname === descriptorPath)
-          return directory?.fetch(req) ?? new Response(null, { status: 404 });
-        if (url.pathname === "/rpc" || url.pathname === "/rpc/health") {
-          if (!ledgerHandler) return new Response(null, { status: 404 });
-          // The RPC's per-source slots use the admission key: the IPv4
-          // address or IPv6 /64 the trusted local proxy reports.
-          const address = admissionAddress(
-            server.requestIP(req)?.address,
-            req.headers.get("x-real-ip"),
-            process.env.TRUST_LOCAL_PROXY === "true",
-          );
-          const sources = address
-            ? admissionSources(address)
-            : {
-                key: "unparseable",
-                aggregate: "unparseable",
-                coarse: "unparseable",
-              };
-          return ledgerHandler(
-            req,
-            sources.key,
-            sources.aggregate,
-            sources.coarse,
-          );
-        }
-        if (publicGrants?.accepts(url)) return publicGrants.fetch(req);
-        if (hosted?.accepts(url)) return hosted.fetch(req);
-        if (
-          url.pathname.startsWith("/service/") ||
-          url.pathname.startsWith("/p2party/prototype-v1/") ||
-          url.pathname.startsWith("/.well-known/p2party-store/")
-        )
-          return new Response(null, { status: 404 });
+        const response = http.dispatch(
+          req,
+          url,
+          () => server.requestIP(req)?.address,
+        );
+        if (response) return response;
         if (req.headers.get("upgrade") !== "websocket") {
           // Everything else here needs an authenticated socket, which means a
           // deploy could not be verified without a valid Ed25519 key. Report

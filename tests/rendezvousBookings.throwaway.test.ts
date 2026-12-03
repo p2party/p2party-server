@@ -286,6 +286,30 @@ local("only paid checkouts require the pinned Hazel ledger", async () => {
     await db.client.query("UPDATE p2party_ledger.chain SET genesis_hash=$1", [
       raw(pilot.ledgerGenesis),
     ]);
+    const freeOnly = new Bookings(db.url, { paid: false, baseBits: 4 });
+    try {
+      await freeOnly.initialize();
+      await expect(
+        freeOnly.reserve(key(), pilot.price, pilot.price),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(
+        (await reserveSponsored(freeOnly, key())).participants,
+      ).toBeDefined();
+      const origins = ["https://first.test", "https://second.test"];
+      const endpoint = gateway(freeOnly, origins, [
+        "http://127.0.0.1:59991",
+        "http://127.0.0.1:59992",
+      ]);
+      expect(
+        (
+          await (
+            await endpoint(new Request(origins[0] + "/service/terms"))
+          ).json()
+        ).paidEnabled,
+      ).toBe(false);
+    } finally {
+      await freeOnly.close();
+    }
     const quote = await paid();
     expect(quote).toMatchObject({
       price: pilot.price,

@@ -94,15 +94,17 @@ export class Bookings {
   private readonly notices: SeatNotifications;
   private work!: AdmissionWork;
   readonly capacity: number;
+  readonly paidEnabled: boolean;
   private readonly baseBits: number;
   constructor(
     url: string,
-    options: { capacity?: number; baseBits?: number } = {},
+    options: { capacity?: number; baseBits?: number; paid?: boolean } = {},
     private readonly network: Pick<
       typeof pilot,
       "chainId" | "ledgerGenesis" | "genesisFileSha256"
     > = pilot,
   ) {
+    this.paidEnabled = options.paid ?? true;
     this.capacity = options.capacity ?? defaultSeatCapacity;
     this.baseBits = options.baseBits ?? 19;
     if (
@@ -163,6 +165,11 @@ export class Bookings {
     });
   }
   private async requirePaymentLedger(db: PoolClient) {
+    if (!this.paidEnabled)
+      throw new ServiceError(
+        503,
+        "Paid introductions are disabled on this server. You can still create a free invitation.",
+      );
     const chain = await db
       .query<{ chain_id: Buffer; genesis_hash: Buffer }>(
         "SELECT chain_id,genesis_hash FROM p2party_ledger.chain WHERE singleton",

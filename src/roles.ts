@@ -8,6 +8,34 @@ import type { turnSettings } from "./relay/role";
 import type { hostedGatewayConfig } from "./rendezvous/gateway";
 import { seatsForUplink } from "./rendezvous/bookings";
 
+const newInstallRoles = ["signal", "introduce", "lookup", "relay"];
+export function serverRoles(env: NodeJS.ProcessEnv) {
+  // A published operator uses the common defaults. Unconfigured existing
+  // sockets keep their previous listeners until the operator supplies an origin.
+  const legacy = env.P2PARTY_ROLES === undefined;
+  const selected = legacy
+    ? env.P2PARTY_ORIGIN
+      ? newInstallRoles
+      : ["signal"]
+    : env
+        .P2PARTY_ROLES!.split(",")
+        .map((role) => role.trim())
+        .filter(Boolean);
+  const roles = new Set(selected);
+  if (legacy && env.LEDGER_ENABLED !== undefined) {
+    if (!["true", "false"].includes(env.LEDGER_ENABLED))
+      throw Error("LEDGER_ENABLED must be true or false");
+    if (env.LEDGER_ENABLED === "true") roles.add("ledger");
+  }
+  for (const role of roles) {
+    if (role === "witness")
+      throw Error("The assembly witness protocol is not implemented");
+    if (![...newInstallRoles, "ledger"].includes(role))
+      throw Error("Unknown P2PARTY_ROLES entry");
+  }
+  return roles;
+}
+
 export function directoryConfig(
   env: NodeJS.ProcessEnv,
   enabled: ReadonlySet<string>,
@@ -58,7 +86,7 @@ export function directoryConfig(
       bytesPerSecond: RELAY_LIMITS.bytesPerSecond,
       grantSeconds: RELAY_LIMITS.seconds,
     };
-  if (enabled.has("signal") && env.LEDGER_ENABLED === "true")
+  if (enabled.has("ledger"))
     roles.ledger = { url: origin + "/rpc", chainId: env.LEDGER_CHAIN_ID! };
   return {
     origin,
