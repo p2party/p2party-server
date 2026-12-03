@@ -55,27 +55,16 @@ test.skipIf(!throwawayServerUrl || !bundle || !site).each(scenarios)(
         children.push(proc);
         return proc;
       };
-      const ports: number[] = [];
-      for (const [i, origin] of pilot.stores.entries()) {
-        const port = await availablePort();
-        makeProcess("store.mjs", {
-          P2PARTY_STORE_PROTOTYPE: "1",
-          P2PARTY_STORE_OPEN_ALLOCATION: "1",
-          P2PARTY_STORE_PORT: String(port),
-          P2PARTY_STORE_PUBLIC_ORIGIN: origin,
-          P2PARTY_STORE_WINDOW_MS: String(pilot.windowMs),
-          P2PARTY_STORE_DELIVERY_PROFILE: "experimental-compact-v1",
-          P2PARTY_STORE_DB: join(dir, i + ".sqlite"),
-          P2PARTY_STORE_KEY_FILE: join(dir, i + ".key"),
-        });
-        ports.push(port);
-      }
+      const ports = [await availablePort(), await availablePort()];
       const workers: number[] = [];
       for (let i = 0; i < 2; i++) {
         const port = await availablePort();
-        makeProcess("gateway.mjs", {
+        makeProcess("p2party-server.mjs", {
+          P2PARTY_ROLES: "introduce",
+          SIGNALING_BIND_HOST: "127.0.0.1",
+          P2PARTY_STATE_DIR: dir,
           DATABASE_URL: db.url,
-          RENDEZVOUS_PORT: String(port),
+          PORT: String(port),
           RENDEZVOUS_STORE_PORTS: ports.join(","),
           RENDEZVOUS_RECEIVERS: "",
         });

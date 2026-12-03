@@ -17,3 +17,4 @@ cp "$sdk/src/cryptography/libcrypto.wasm" "$out/libcrypto.wasm"
 (cd -- "$out" && printf '%s  %s\n' "$wasm" libcrypto.wasm | shasum -a 256 -c -)
 (cd -- "$repo" && bun build src/rendezvous/gateway.ts --target=bun --format=esm --outfile="$out/gateway.mjs")
 (cd -- "$repo" && bun build src/ledger/replicaServer.ts --target=bun --format=esm --outfile="$out/replica.mjs")
+(cd -- "$repo" && bun build src/index.ts --target=bun --format=esm --outfile="$out/p2party-server.mjs")

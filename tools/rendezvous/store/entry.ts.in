@@ -1,0 +1,74 @@
+// Compiled against the pinned p2party SDK by tools/rendezvous/store/sync.sh.
+import libcrypto from "./src/cryptography/libcrypto";
+import { secureRandomUint32 } from "./src/cryptography/random";
+import { deliveryProfileHash } from "./src/blindRendezvous/derivations";
+import {
+  selectPrototypeDeliveryProfile,
+  storeFinalizationIntervalMs,
+} from "./src/blindRendezvous/prototype/profile";
+import { PrototypeStoreCore } from "./src/blindRendezvous/prototype/store/storeCore";
+import { createPrototypeStoreHandler } from "./src/blindRendezvous/prototype/store/storeHttp";
+import {
+  PROTOTYPE_STORE_DESCRIPTOR_VALIDITY_MS,
+  PROTOTYPE_STORE_SWEEP_INTERVAL_MS,
+} from "./src/utils/constants";
+import {
+  fromDocument,
+  toDocument,
+} from "./src/blindRendezvous/prototype/store/storeSqlite";
+import wasmBytes from "./store-wasm";
+export {
+  decodeStoreWitnessRecordV1 as decodeWitness,
+  encodeStoreWitnessRecordV1 as encodeWitness,
+} from "./src/blindRendezvous/prototype/storeWire";
+export const decodeWindow = (bytes) =>
+  fromDocument(
+    JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+  );
+export const encodeWindow = (state) =>
+  new TextEncoder().encode(JSON.stringify(toDocument(state)));
+export async function prepareStore(profileName, windowMs) {
+  const profile = selectPrototypeDeliveryProfile(profileName, BigInt(windowMs));
+  const module = await libcrypto({
+    wasmBinary: wasmBytes,
+    wasmMemory: new WebAssembly.Memory({ initial: 1024, maximum: 1024 }),
+    getRandomValue: secureRandomUint32,
+  });
+  return {
+    profileHash: Buffer.from(await deliveryProfileHash(profile)).toString(
+      "hex",
+    ),
+    async create({
+      seed,
+      origin,
+      chainStart,
+      retentionWindows,
+      persistence,
+      nowMs,
+    }) {
+      const core = await PrototypeStoreCore.create({
+        module,
+        seed,
+        origin,
+        profile,
+        chainStartIngressWindow: chainStart,
+        retentionWindows,
+        persistence,
+        descriptorValidityMs: PROTOTYPE_STORE_DESCRIPTOR_VALIDITY_MS,
+        clock: { nowMs },
+        fault: null,
+      });
+      return {
+        descriptorHash: Buffer.from(core.descriptorHash),
+        fetch: createPrototypeStoreHandler({
+          core,
+          wholeWindowReads: profile.carrierEnvelopeCodec === 2,
+        }),
+        finalize: () => core.finalizeDue(),
+        sweep: () => core.sweepRetention(),
+        finalizeMs: storeFinalizationIntervalMs(profile),
+        sweepMs: PROTOTYPE_STORE_SWEEP_INTERVAL_MS,
+      };
+    },
+  };
+}

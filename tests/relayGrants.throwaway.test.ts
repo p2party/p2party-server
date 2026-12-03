@@ -21,6 +21,7 @@ import {
   joinRoom,
   roomLocator,
   startSignalingWorker,
+  freePort,
 } from "./db/signalingWorker";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -97,6 +98,8 @@ for (const withBinary of [false, true]) {
         worker = await startSignalingWorker(db.url, {
           P2PARTY_ROLES: "signal,introduce,relay",
           RENDEZVOUS_WORK_BITS: "4",
+          RENDEZVOUS_STORE_PORTS: [freePort(), freePort()].join(","),
+          P2PARTY_STATE_DIR: dir,
           RENDEZVOUS_ORIGINS: "https://first.test,https://second.test",
           ...(withBinary
             ? {

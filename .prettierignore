@@ -4,3 +4,4 @@ coverage
 clients/evm/native/provider.mjs
 LICENSE.md
 vendor/p2party-contact-verifier/
+vendor/p2party-store/store.mjs

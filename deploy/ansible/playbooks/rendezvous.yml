@@ -108,6 +108,7 @@
           \gexec
           ALTER ROLE p2party_rendezvous PASSWORD '{{ gate_password.content | b64decode | trim }}';
           CREATE SCHEMA IF NOT EXISTS p2party_rendezvous AUTHORIZATION p2party_rendezvous;
+          CREATE SCHEMA IF NOT EXISTS p2party_store AUTHORIZATION p2party_rendezvous;
           {% if with_hazel %}
           GRANT USAGE ON SCHEMA p2party_ledger TO p2party_rendezvous;
           GRANT SELECT(chain_id,genesis_hash,singleton) ON p2party_ledger.chain TO p2party_rendezvous;

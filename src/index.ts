@@ -33,6 +33,13 @@ const identityConfig =
 const publication = directoryConfig(env, roles, hostedConfig, turnConfig);
 if (hostedConfig) postgresConnection(env.DATABASE_URL ?? "");
 
+if (process.argv[2] === "--import-hosted-store") {
+  if (!hostedConfig) throw Error("Hosted introductions are disabled");
+  const { importStoreCommand } =
+    await import("./rendezvous/store/importCommand");
+  await importStoreCommand(env, process.argv.slice(3));
+  process.exit(0);
+}
 if (process.argv[2] === "--check-config") {
   console.log("p2party: configuration valid");
   process.exit(0);
@@ -51,6 +58,11 @@ if (process.argv[2] === "--check-ledger-state") {
 await signaling?.checkSchema();
 let turn: Awaited<ReturnType<typeof openTurnRole>> | undefined;
 let hosted: Awaited<ReturnType<typeof openHostedGateway>> | undefined;
+let stores:
+  | Awaited<
+      ReturnType<typeof import("./rendezvous/store/hosted").openHostedStores>
+    >
+  | undefined;
 let directory: ServerDirectory | undefined;
 let identity:
   Awaited<ReturnType<typeof openSignalingIdentityPolicy>> | undefined;
@@ -61,19 +73,27 @@ const stop = () =>
   (stopping ??= Promise.all([
     stopListener?.(),
     hosted?.close(),
+    stores?.close(),
     directory?.close(),
     turn?.close(),
   ]).finally(() => Promise.all([identity?.close(), ledger?.store.close()])));
 try {
   await ledger?.store.initialize();
   if (turnConfig) turn = await openTurnRole(env, turnConfig);
-  if (hostedConfig)
+  if (hostedConfig) {
+    const { openHostedStores } = await import("./rendezvous/store/hosted");
+    stores = await openHostedStores(
+      env,
+      hostedConfig.origins,
+      hostedConfig.upstreams,
+    );
     hosted = await openHostedGateway(
       env,
       hostedConfig,
       roles.has("relay") ? (turn?.grants ?? null) : undefined,
       roles.has("ledger"),
     );
+  }
   if (identityConfig)
     identity = await openSignalingIdentityPolicy(identityConfig);
   if (publication?.roles.relay && identity)

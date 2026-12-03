@@ -2,5 +2,6 @@
   "repository": "https://github.com/p2party/p2party-js",
   "commit": "f223e3efc299e2cadede06286a7c9c853198024a",
   "wasmSha256": "34a866df90d13b43292a0b1eaa3182b01d1994e03fc533c799ce01bdf11691a2",
+  "wasmSha512": "d4f293caaeb0877031f95d9dc363aec3dcd5f1c85401cf43dcf99dbe7452bdaf62f40f25a749b3f3f8fcb9009c8643fb21659e4dd27d9ca5c06bb504660cde8e",
   "deliveryProfile": "experimental-compact-v1"
 }

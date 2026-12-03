@@ -325,7 +325,10 @@ export function hostedGatewayConfig(env: NodeJS.ProcessEnv) {
   const ports = (env.RENDEZVOUS_STORE_PORTS ?? "5911,5912").split(",");
   if (
     ports.length !== 2 ||
-    ports.some((p) => !/^\d{4,5}$/.test(p) || Number(p) > 65535)
+    new Set(ports.map(Number)).size !== 2 ||
+    ports.some(
+      (p) => !/^\d{4,5}$/.test(p) || Number(p) <= 5000 || Number(p) > 65535,
+    )
   )
     throw Error("Invalid internal ports");
   const origins =

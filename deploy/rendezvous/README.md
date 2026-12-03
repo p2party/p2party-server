@@ -59,6 +59,23 @@ PostgreSQL owns the admission decisions, expiry and counters. Gateways reserve s
 
 The store services rotate to a fresh key and SQLite chain on the 1st and 15th at midnight UTC. The gateway pauses new reservations during the preceding 245 seconds and the first ten seconds of the new period. Restarts within each generation reuse the same chain. The rotation removes ephemeral data belonging to the retired store. The PostgreSQL ledger and checkout records have a separate lifecycle.
 
+## PostgreSQL store migration
+
+The integrated `p2party-server` starts both signed stores with `P2PARTY_ROLES=introduce`. Gateway workers on one host use the same two loopback ports, private state directories and operator database. Each origin has its own signing seed. One live PostgreSQL session per origin owns the signer, serves its HTTP reads and commits its timer updates. On session loss the worker closes its listener and discards the signer. Another worker acquires the lock and restores its state. Separate operators supply their own database and keys.
+
+Set `RENDEZVOUS_STORE_STATE_DIRS` to two absolute directories in the same order as `RENDEZVOUS_ORIGINS`. Fresh stores create each generation’s `store.key` there with mode 0600. Existing production directories are `/var/lib/p2party-rendezvous-1` and `/var/lib/p2party-rendezvous-2`. Provision schema `p2party_store` with the introduction database user as its owner. PostgreSQL must have `fsync` enabled. The signer enables synchronous commits. The signing seeds remain on the host. Back up the private keys together with the database.
+
+Before switching an existing installation, save the binary descriptor from each private store, pause new admissions, drain current reservations and stop both historical store units. Seal a backup of each generation directory with the WAL and key. For each stopped store run the following command using its configured operator environment and a private descriptor file captured from that specific origin.
+
+```sh
+p2party-server --import-hosted-store 1 YYYY-MM-01 descriptor-1.bin
+p2party-server --import-hosted-store 2 YYYY-MM-01 descriptor-2.bin
+```
+
+Use the generation’s actual date, either the first or the fifteenth UTC. Each import checks the original seed and signed descriptor, preserves opaque bytes and witness order, and commits all rows and a SHA-512 digest together. Repeating the command with the original snapshot is safe after the new chain has advanced. A different snapshot of the same generation fails closed. Stop the PostgreSQL owner before repeating an import. Once the new signer has processed traffic, recover from its current PostgreSQL state. Starting the old SQLite snapshot can sign a conflicting checkpoint.
+
+The local rehearsal starts the pinned historical SQLite binary and checks exact descriptor, checkpoint and chunk response bytes after migration. It also checks a terminated database session, ownership handoff, retention, ordered witness records and replay of the same import. Set `P2PARTY_TEST_POSTGRES_URL` to a disposable loopback database and run `tools/rendezvous/store/rehearse.sh /path/to/p2party-js /path/to/libcrypto.wasm`. The integrated runtime is generated from p2party’s measured SDK revision and the SHA-512-pinned WebAssembly image by `tools/rendezvous/store/sync.sh`. [Source revision and artifact digest](sdk.json)
+
 ## Reproduce the checks
 
 The throwaway PostgreSQL tests cover signed payment, duplicate submission, late collection, cross-worker contention, wrong-store tickets, signed puzzle admission and seat exhaustion. The sponsored and member-kept invitation tests run with only the introduction schema. The local funded case uses the same native verifier as Hazel. Supply the worker, SHA-256, native verifier and loopback database as in the repository tests and run `bun test tests/rendezvousBookings.throwaway.test.ts`. The site's browser fixture exchanges messages in both directions. Run it against local gateways. [Compact profile and timings](https://github.com/p2party/p2party-js/blob/ca0984841c7b7056e583d5e32f6d114842d1ae31/examples/browser-rendezvous/compact-profile.md)
