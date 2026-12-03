@@ -128,6 +128,9 @@
         mode: "0600"
         content: |
           P2PARTY_ROLES=introduce
+          P2PARTY_ORIGIN={{ rendezvous_public.stores[0] }}
+          P2PARTY_OPERATOR_NAME={{ rendezvous_public.operator }}
+          P2PARTY_STATE_DIR={{ store_state_root }}
           SIGNALING_BIND_HOST=127.0.0.1
           RENDEZVOUS_DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
           RENDEZVOUS_ORIGINS={{ rendezvous_public.stores | join(',') }}

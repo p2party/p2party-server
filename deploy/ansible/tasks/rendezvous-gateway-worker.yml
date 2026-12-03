@@ -15,3 +15,36 @@
   until: ready_gateway.status == 200 and ready_gateway.json.stores == rendezvous_public.stores and ready_gateway.json.paidEnabled == with_hazel
   retries: 20
   delay: 2
+
+- name: "Check the shared operator identity and origin on port {{ gateway_port }}"
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ gateway_port }}/.well-known/p2party-server.json"
+    headers:
+      Host: "{{ rendezvous_public.stores[0] | regex_replace('^https://','') }}"
+  register: ready_operator
+
+- name: Verify the operator's signature against its configured HTTPS origin
+  ansible.builtin.command:
+    chdir: "{{ repo_path }}"
+    argv:
+      - bun
+      - --no-env-file
+      - -e
+      - >-
+        import { verifyDescriptor } from './src/directory.ts';
+        if (!verifyDescriptor(await Bun.stdin.json(), process.argv[1])) process.exit(1)
+      - "{{ rendezvous_public.stores[0] }}"
+    stdin: "{{ ready_operator.json | to_json }}"
+  delegate_to: localhost
+  vars:
+    ansible_become: false
+  changed_when: false
+
+- ansible.builtin.assert:
+    that:
+      - ready_operator.json.operator.name == rendezvous_public.operator
+      - ready_operator.json.roles.introduce.url == rendezvous_public.stores[0]
+      - ready_operator.json.operator.key == (hosted_operator_key | default(ready_operator.json.operator.key))
+
+- ansible.builtin.set_fact:
+    hosted_operator_key: "{{ ready_operator.json.operator.key }}"
