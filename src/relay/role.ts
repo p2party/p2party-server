@@ -29,7 +29,7 @@ export async function openTurnRole(
   settings: NonNullable<ReturnType<typeof turnSettings>>,
 ) {
   const child = await superviseCoturn(env, settings.relay, settings.lookup);
-  if (!settings.relay || !settings.database)
+  if (!settings.relay || !settings.database || !child.permits)
     return { grants: undefined, close: child.close };
   const pool = new Pool({
     ...settings.database,
@@ -49,6 +49,7 @@ export async function openTurnRole(
     pool,
     settings.relay,
     () => !closed && initialized && child.ready(),
+    child.permits,
   );
   const initialize = async (): Promise<void> => {
     try {

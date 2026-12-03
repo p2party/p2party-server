@@ -271,10 +271,12 @@ const handleMessage = async (
 
     switch (msg.type) {
       case "relay-challenge":
+      case "relay-return":
       case "relay-grant": {
         const keys = ["type", "protocolVersion", "fromPeerId", "requestId"];
         if (msg.type === "relay-grant")
           keys.push("challenge", "nonce", "signature");
+        if (msg.type === "relay-return") keys.push("username", "credential");
         if (
           !hasExactKeys(msg, keys) ||
           typeof msg.requestId !== "string" ||

@@ -1,0 +1,208 @@
+--- a/src/apps/relay/mainrelay.c
++++ b/src/apps/relay/mainrelay.c
+@@ -2916,7 +2916,7 @@
+           printf("\n%s\n", Usage);
+           exit(0);
+         } else if (!strcmp(argv[i], "--version")) {
+-          printf("%s-p2party2\n", TURN_SERVER_VERSION);
++          printf("%s-p2party4\n", TURN_SERVER_VERSION);
+           exit(0);
+         }
+       }
+--- a/src/apps/relay/userdb.c
++++ b/src/apps/relay/userdb.c
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <getopt.h>
++#include <fcntl.h>
+ #include <limits.h>
+ #include <locale.h>
+ #include <stdio.h>
+@@ -47,6 +48,8 @@
+ #include <signal.h>
+ 
+ #include <sys/stat.h>
++#include <sys/file.h>
++#include <sys/mman.h>
+ #include <sys/types.h>
+ 
+ #include <event2/buffer.h>
+@@ -66,6 +69,7 @@
+ //////////// REALM //////////////
+ 
+ static realm_params_t *default_realm_params_ptr = NULL;
++static void free_rest_grant(void *value);
+ 
+ static ur_string_map *realms = NULL;
+ static TURN_MUTEX_DECLARE(o_to_realm_mutex);
+@@ -130,7 +134,7 @@
+   realms = ur_string_map_create(NULL);
+   lock_realms();
+   default_realm_params_ptr->status.alloc_counters = ur_string_map_create(NULL);
+-  default_realm_params_ptr->status.rest_grant_reservations = ur_string_map_create(free);
++  default_realm_params_ptr->status.rest_grant_reservations = ur_string_map_create(free_rest_grant);
+   default_realm_params_ptr->status.rest_grant_traffic = ur_string_map_create(free);
+   unlock_realms();
+ }
+@@ -167,7 +171,7 @@
+       value = (ur_string_map_value_type)ret;
+       ur_string_map_put(realms, key, value);
+       ret->status.alloc_counters = ur_string_map_create(NULL);
+-      ret->status.rest_grant_reservations = ur_string_map_create(free);
++      ret->status.rest_grant_reservations = ur_string_map_create(free_rest_grant);
+       ret->status.rest_grant_traffic = ur_string_map_create(free);
+       ret->status.rest_grant_second = 0;
+       add_to_secrets_list(&realms_list, name);
+@@ -601,8 +605,12 @@
+         const char *secret = get_secrets_list_elem(&sl, sll);
+ 
+         if (secret) {
++          /* A browser treats its temporary password as opaque. The issuer and
++           * this relay use OpenSSL SHA-512 to derive it. STUN message integrity
++           * below uses the algorithm selected by the client's wire protocol. */
++          const SHATYPE password_hash = getenv("P2PARTY_TURN_GRANTS_DIR") ? SHATYPE_SHA512 : SHATYPE_DEFAULT;
+           if (stun_calculate_hmac(usname, strlen((char *)usname), (const uint8_t *)secret, strlen(secret), hmac,
+-                                  &hmac_len, SHATYPE_DEFAULT)) {
++                                  &hmac_len, password_hash)) {
+             size_t pwd_length = 0;
+             char *pwd = base64_encode(hmac, hmac_len, &pwd_length);
+ 
+@@ -740,8 +748,60 @@
+   ur_string_map *map;
+   band_limit_t rate;
+   unsigned allocations;
++  int fd;
++  const volatile uint8_t *enabled;
+   char username[];
+ };
++
++/* One shared lock covers all allocations holding this grant. Returning it
++ * disables forwarding first. The issuer can take the exclusive lock only
++ * after the last relay worker has released its allocation and bandwidth. */
++static void free_rest_grant(void *value) {
++  struct rest_grant_reservation *grant = value;
++  if (grant->enabled) {
++    munmap((void *)grant->enabled, 1);
++  }
++  if (grant->fd >= 0) {
++    close(grant->fd);
++  }
++  free(grant);
++}
++
++static bool open_rest_grant(struct rest_grant_reservation *grant) {
++  const char *directory = getenv("P2PARTY_TURN_GRANTS_DIR");
++  if (!directory) {
++    return true; /* Standalone coturn has no p2party issuer. */
++  }
++  const char *id = grant->username;
++  const size_t digits = strspn(id, "0123456789");
++  if (directory[0] != '/' || digits == 0 || digits > 11 || id[digits] != ':' ||
++      strlen(id + digits + 1) != 22 ||
++      strspn(id + digits + 1, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != 22) {
++    return false;
++  }
++  int dir = open(directory, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
++  if (dir < 0) {
++    return false;
++  }
++  grant->fd = openat(dir, id, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
++  close(dir);
++  struct stat st;
++  if (grant->fd < 0 || flock(grant->fd, LOCK_SH | LOCK_NB) || fstat(grant->fd, &st) ||
++      !S_ISREG(st.st_mode) || st.st_size != 1) {
++    return false;
++  }
++  void *flag = mmap(NULL, 1, PROT_READ, MAP_SHARED, grant->fd, 0);
++  if (flag == MAP_FAILED) {
++    return false;
++  }
++  grant->enabled = flag;
++  return *grant->enabled == 1;
++}
++
++bool rest_grant_returned(const ts_ur_super_session *ss) {
++  const struct rest_grant_reservation *grant = ss->rest_grant;
++  return grant && grant->enabled && *grant->enabled != 1;
++}
+ 
+ band_limit_t reserve_session_bps(ts_ur_super_session *ss, band_limit_t requested) {
+   turn_turnserver *server = (turn_turnserver *)ss->server;
+@@ -757,19 +817,26 @@
+   ur_string_map_value_type stored = NULL;
+   ur_string_map_get(map, (char *)ss->username, &stored);
+   struct rest_grant_reservation *grant = stored;
++  if (grant && grant->enabled && *grant->enabled != 1) {
++    ur_string_map_unlock(map);
++    return 0;
++  }
+   if (!grant) {
+     const size_t len = strlen((char *)ss->username) + 1;
+     grant = calloc(1, sizeof(*grant) + len);
+     if (grant) {
++      grant->fd = -1;
+       grant->map = map;
+       memcpy(grant->username, ss->username, len);
+       const band_limit_t limit = ss->realm_options.perf_options.max_bps;
+-      grant->rate = server->allocate_bps_func(limit ? limit : requested, 1);
++      if (open_rest_grant(grant)) {
++        grant->rate = server->allocate_bps_func(limit ? limit : requested, 1);
++      }
+       if (!grant->rate || !ur_string_map_put(map, grant->username, grant)) {
+         if (grant->rate) {
+           server->allocate_bps_func(grant->rate, 0);
+         }
+-        free(grant);
++        free_rest_grant(grant);
+         grant = NULL;
+       }
+     }
+@@ -803,6 +870,9 @@
+ /* Each realm owns one current UTC second of counters. Closing an allocation
+  * cannot refill a grant, and UDP and TLS workers charge the same username. */
+ bool charge_rest_grant_traffic(ts_ur_super_session *ss, size_t bytes, bool from_client) {
++  if (rest_grant_returned(ss)) {
++    return false;
++  }
+   if (ss->oauth || !ss->oauth_expiration_time || !ss->bps) {
+     return true;
+   }
+--- a/src/apps/relay/userdb.h
++++ b/src/apps/relay/userdb.h
+@@ -173,6 +173,7 @@
+ band_limit_t reserve_session_bps(ts_ur_super_session *ss, band_limit_t requested);
+ void release_session_bps(ts_ur_super_session *ss);
+ bool charge_rest_grant_traffic(ts_ur_super_session *ss, size_t bytes, bool from_client);
++bool rest_grant_returned(const ts_ur_super_session *ss);
+ int change_total_quota(char *realm, int value);
+ int change_user_quota(char *realm, int value);
+ 
+--- a/src/server/ns_turn_server.c
++++ b/src/server/ns_turn_server.c
+@@ -1127,11 +1127,25 @@
+   }
+ }
+ 
++static void close_returned_grant(ioa_engine_handle e, void *arg) {
++  UNUSED_ARG(e);
++  ts_ur_super_session *ss = arg;
++  IOA_EVENT_DEL(ss->to_be_allocated_timeout_ev);
++  shutdown_client_connection(ss->server, ss, 1, "REST grant returned");
++}
++
+ static bool sweep_session_cb(ur_map_key_type key, ur_map_value_type value, void *arg) {
+   UNUSED_ARG(key);
+   if (value) {
+     ts_ur_super_session *ss = (ts_ur_super_session *)value;
+     turn_turnserver *server = (turn_turnserver *)arg;
++    if (rest_grant_returned(ss)) {
++      /* Teardown mutates sessions_map, so run it just after this walk. Its
++       * lifetime follows the session's existing cancellable watchdog. */
++      IOA_EVENT_DEL(ss->to_be_allocated_timeout_ev);
++      ss->to_be_allocated_timeout_ev = set_ioa_timer(server->e, 0, 1, close_returned_grant, ss, 0, "return_grant");
++      return false;
++    }
+     /* RFC 8016: if a mobility handoff has been open past its deadline without the
+      * client sending on the new path, abandon it — keep the allocation on the
+      * old path and reap the pending session. Only marks sessions to_be_closed /

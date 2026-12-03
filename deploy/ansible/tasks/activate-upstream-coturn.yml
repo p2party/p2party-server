@@ -6,7 +6,7 @@
 
 - name: Identify the verified native package
   set_fact:
-    coturn_new_version: 4.19.2-1p2party2~noble1
+    coturn_new_version: 4.19.2-1p2party4~noble1
     coturn_cache: /var/cache/p2party-coturn
 
 - name: Compute the package filename
@@ -15,7 +15,7 @@
 
 - name: Verify the cached native package digest
   command:
-    argv: [sha256sum, --check, --strict, "{{ coturn_deb }}.sha256"]
+    argv: [sha512sum, --check, --strict, "{{ coturn_deb }}.sha512"]
     chdir: "{{ coturn_cache }}"
   changed_when: false
 
@@ -122,7 +122,7 @@
         pid=$(systemctl show coturn -p MainPID --value)
         test "$pid" -gt 0
         cmp --silent "/proc/$pid/exe" /usr/bin/turnserver
-        test "$(runuser -u turnserver -- /usr/bin/turnserver --version)" = 4.19.2-p2party2
+        test "$(runuser -u turnserver -- /usr/bin/turnserver --version)" = 4.19.2-p2party4
         timeout 8 openssl s_client -brief -connect 127.0.0.1:443 </dev/null 2>&1 | grep -E 'Protocol version: TLSv1\.[23]'
         timeout 12 turnutils_stunclient -p 3478 127.0.0.1 2>&1 | grep -F 'UDP reflexive addr'
       args:

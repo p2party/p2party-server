@@ -1,10 +1,16 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { isIP } from "node:net";
 import type { Pool, PoolClient } from "pg";
 import { AdmissionWork, type WorkSolution } from "../admission/work";
 import { inTransaction } from "../db/transaction";
 import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
+import { grantUsername, type RelayPermits } from "./permits";
 
 export const RELAY_LIMITS = Object.freeze({
   seconds: 900,
@@ -76,7 +82,8 @@ export type RelayPrincipal = { kind: "account" | "seat"; id: string };
 export class RelayRefusal extends Error {
   constructor(
     readonly status: number,
-    readonly code: "relay_busy" | "invalid_work" | "invalid_seat",
+    readonly code:
+      "relay_busy" | "invalid_work" | "invalid_seat" | "invalid_grant",
     readonly retryAfterSeconds?: number,
   ) {
     super(code);
@@ -85,12 +92,21 @@ export class RelayRefusal extends Error {
 export const relayUnavailable = () => new RelayRefusal(503, "relay_busy", 30);
 
 function principalBinding(principal: RelayPrincipal) {
-  return createHash("sha256")
-    .update("p2party/relay/" + principal.kind + "/v1\0")
+  return createHash("sha512")
+    .update("p2party/relay/" + principal.kind + "/v2\0")
     .update(principal.id)
     .digest();
 }
 
+function grantPassword(config: RelayConfig, username: string) {
+  return createHmac("sha512", config.secret).update(username).digest("base64");
+}
+function returnKey(config: RelayConfig, username: string) {
+  return createHmac("sha512", config.secret)
+    .update("p2party/relay/return/v1\0")
+    .update(username)
+    .digest();
+}
 function createTurnCredentials(
   config: RelayConfig,
   expiresAtUnixSeconds: number,
@@ -100,9 +116,7 @@ function createTurnCredentials(
   return {
     urls: config.urls,
     username,
-    credential: createHmac("sha1", config.secret)
-      .update(username)
-      .digest("base64"),
+    credential: grantPassword(config, username),
     expiresAtUnixSeconds,
   };
 }
@@ -116,6 +130,7 @@ export class RelayGrants {
     private readonly pool: Pool,
     private readonly config: RelayConfig,
     private readonly ready: () => boolean,
+    private readonly permits: Pick<RelayPermits, "issue" | "retire">,
     options: { capacity?: number; baseBits?: number } = {},
   ) {
     this.work = new AdmissionWork(config.secret, config.scope);
@@ -157,19 +172,33 @@ export class RelayGrants {
       rows: [state],
     } = await db.query(
       `
+      WITH previous_accounts AS (
+        SELECT count(*)::int AS issued, min(issued_at) AS oldest
+        FROM p2party_relay.grants
+        WHERE scope=$1 AND $2::bytea IS NOT NULL AND octet_length(account)=32
+          AND issued_at>statement_timestamp()-interval '1 hour'
+        GROUP BY account ORDER BY count(*) DESC, min(issued_at) DESC LIMIT 1
+      )
       SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS now_ms,
-        count(*) FILTER (WHERE ends_at>statement_timestamp())::int AS active,
-        min(ends_at) FILTER (WHERE ends_at>statement_timestamp()) AS next_capacity,
+        count(*) FILTER (WHERE returned_at IS NULL AND ends_at>statement_timestamp())::int AS active,
+        min(ends_at) FILTER (WHERE returned_at IS NULL AND ends_at>statement_timestamp()) AS next_capacity,
         count(*) FILTER (WHERE account=$2 AND issued_at>statement_timestamp()-interval '1 hour')::int AS hourly,
-        min(issued_at) FILTER (WHERE account=$2 AND issued_at>statement_timestamp()-interval '1 hour') AS oldest
+        min(issued_at) FILTER (WHERE account=$2 AND issued_at>statement_timestamp()-interval '1 hour') AS oldest,
+        coalesce((SELECT issued FROM previous_accounts),0) AS previous_count,
+        (SELECT oldest FROM previous_accounts) AS previous_oldest
       FROM p2party_relay.grants WHERE scope=$1`,
       [this.config.scope, principal.kind === "account" ? binding : null],
     );
     const now = Number(state.now_ms);
     const until = Math.max(
       state.active >= this.capacity ? state.next_capacity.getTime() : 0,
-      state.hourly >= RELAY_LIMITS.accountGrantsPerHour
-        ? state.oldest.getTime() + 3600000
+      // V1 stored only a one-way account ID. For that last rolling hour a
+      // returning caller could own any one old account, including the busiest.
+      state.hourly + state.previous_count >= RELAY_LIMITS.accountGrantsPerHour
+        ? Math.min(
+            state.oldest?.getTime() ?? Infinity,
+            state.previous_oldest?.getTime() ?? Infinity,
+          ) + 3600000
         : 0,
     );
     if (until)
@@ -226,24 +255,59 @@ export class RelayGrants {
       const { now } = await this.available(db, principal, binding);
       if (puzzle.expiresAt <= now) throw new RelayRefusal(401, "invalid_work");
       const expiresAt = Math.floor(now / 1000) + RELAY_LIMITS.seconds;
+      const grant = createTurnCredentials(this.config, expiresAt);
       await db.query(
         `DELETE FROM p2party_relay.grants WHERE scope=$1 AND
         ((account IS NULL AND ends_at<=statement_timestamp()) OR issued_at<=statement_timestamp()-interval '1 hour')`,
         [this.config.scope],
       );
       const inserted = await db.query(
-        `INSERT INTO p2party_relay.grants(scope,puzzle,account,issued_at,ends_at)
-        VALUES ($1,$2,$3,to_timestamp($4::double precision/1000),to_timestamp($5)) ON CONFLICT DO NOTHING`,
+        `INSERT INTO p2party_relay.grants(scope,puzzle,account,issued_at,ends_at,return_key)
+        VALUES ($1,$2,$3,to_timestamp($4::double precision/1000),to_timestamp($5),$6) ON CONFLICT DO NOTHING`,
         [
           this.config.scope,
           puzzle.id,
           principal.kind === "account" ? binding : null,
           now,
           expiresAt,
+          returnKey(this.config, grant.username),
         ],
       );
       if (!inserted.rowCount) throw new RelayRefusal(401, "invalid_work");
-      return createTurnCredentials(this.config, expiresAt);
+      await this.permits.issue(grant.username);
+      return grant;
+    });
+  }
+
+  async returnGrant(username: unknown, credential: unknown) {
+    if (
+      typeof username !== "string" ||
+      !grantUsername.test(username) ||
+      typeof credential !== "string" ||
+      credential.length !== 88 ||
+      !/^[A-Za-z0-9+/]{86}==$/.test(credential) ||
+      !timingSafeEqual(
+        Buffer.from(credential),
+        Buffer.from(grantPassword(this.config, username)),
+      )
+    )
+      throw new RelayRefusal(401, "invalid_grant");
+    const key = returnKey(this.config, username);
+    return this.transaction(async (db) => {
+      const row = await db.query(
+        `SELECT returned_at IS NOT NULL AS returned, ends_at<=clock_timestamp() AS expired
+         FROM p2party_relay.grants WHERE scope=$1 AND return_key=$2 FOR UPDATE`,
+        [this.config.scope, key],
+      );
+      if (!row.rowCount) throw new RelayRefusal(401, "invalid_grant");
+      if (!row.rows[0].returned && !row.rows[0].expired) {
+        await this.permits.retire(username);
+        await db.query(
+          "UPDATE p2party_relay.grants SET returned_at=clock_timestamp() WHERE scope=$1 AND return_key=$2",
+          [this.config.scope, key],
+        );
+      }
+      return { returned: true as const };
     });
   }
 }

@@ -15,6 +15,7 @@ type Frame = { fromPeerId: string; protocolVersion: number; requestId: string };
 export type RelayRequest = Frame &
   (
     | { type: "relay-challenge" }
+    | { type: "relay-return"; username: string; credential: string }
     | {
         type: "relay-grant";
         challenge: string;
@@ -52,6 +53,8 @@ export async function signalingRelayGrant(
 ) {
   try {
     if (!grants) throw relayUnavailable();
+    if (request.type === "relay-return")
+      return await grants.returnGrant(request.username, request.credential);
     const principal = { kind: "account" as const, id: key };
     if (request.type === "relay-challenge")
       return await grants.challenge(principal);

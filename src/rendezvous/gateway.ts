@@ -115,8 +115,6 @@ export function gateway(
         if (relay === undefined)
           return json({ error: "Unknown endpoint." }, 404);
         if (!relay) throw relayUnavailable();
-        const seat = getBearer(request);
-        if (!validBearer(seat)) throw new RelayRefusal(401, "invalid_seat");
         let payload;
         try {
           const body = await readRequestBody(request, 2300, 4000, () =>
@@ -130,8 +128,21 @@ export function gateway(
         }
         if (!payload || typeof payload !== "object" || Array.isArray(payload))
           throw new ServiceError(400, "Invalid relay request.");
-        const actor = { kind: "seat" as const, id: seat };
         const keys = Object.keys(payload).sort().join();
+        // The introduction seat can end before the pair moves to direct.
+        // The grant's opaque password authorizes only the return of that grant.
+        if (keys === "returnUsername")
+          return json(
+            await relay.returnGrant(
+              payload.returnUsername,
+              request.headers
+                .get("authorization")
+                ?.match(/^Bearer (\S+)$/)?.[1],
+            ),
+          );
+        const seat = getBearer(request);
+        if (!validBearer(seat)) throw new RelayRefusal(401, "invalid_seat");
+        const actor = { kind: "seat" as const, id: seat };
         if (!keys) return json(await relay.challenge(actor));
         if (keys === "challenge,nonce")
           return json(await relay.redeem(actor, payload));

@@ -36,6 +36,11 @@ const config = relayConfig({
 })!;
 const account = { kind: "account" as const, id: "test-account" };
 const local = test.skipIf(!throwawayServerUrl);
+// The tests that start the server exercise its real on-disk grant permits.
+const permits = {
+  issue: async (_name: string) => {},
+  retire: async (_name: string) => {},
+};
 
 function solve(puzzle: { challenge: string; difficulty: number }) {
   const work = workInput(puzzle.challenge);
@@ -43,7 +48,7 @@ function solve(puzzle: { challenge: string; difficulty: number }) {
     work.writeBigUInt64BE(BigInt(nonce), work.length - 8);
     if (
       meetsDifficulty(
-        createHash("sha256").update(work).digest(),
+        createHash("sha512").update(work).digest(),
         puzzle.difficulty,
       )
     )
@@ -53,6 +58,17 @@ function solve(puzzle: { challenge: string; difficulty: number }) {
       };
   }
 }
+
+test("admission v2 agrees with a native Web Crypto SHA-512 work vector", async () => {
+  const input = workInput("p2party admission SHA-512 vector 1");
+  input.writeBigUInt64BE(276n, input.length - 8);
+  const digest = Buffer.from(await crypto.subtle.digest("SHA-512", input));
+  expect(digest.toString("hex")).toBe(
+    "000b52e148248a1b9e44b1a0c8d63e9aa634a8aac330f15a597f032261e788605fea809e74555bacceee0396f207dca25f320152ce552935574b6b4891f9b62c",
+  );
+  expect(meetsDifficulty(digest, 12)).toBe(true);
+  expect(meetsDifficulty(digest, 13)).toBe(false);
+});
 
 test("the relay requires an operator secret and a usable endpoint", () => {
   expect(relayConfig({})).toBeUndefined();
@@ -170,10 +186,29 @@ for (const withBinary of [false, true]) {
           };
           expect(result.credential).toBeString();
           expect(result.username).not.toBe(anonymous.username);
+          await db.client.query(
+            "UPDATE p2party_rendezvous.seats SET ends_at=now()-interval '1 second'",
+          );
+          expect(
+            (
+              await post("relay-grant", anonymous.credential, {
+                returnUsername: anonymous.username,
+              })
+            ).status,
+          ).toBe(200);
+          member.send({
+            ...frame,
+            type: "relay-return",
+            username: result.username,
+            credential: result.credential,
+          });
+          expect((await member.next("relay-return")).result).toEqual({
+            returned: true,
+          });
           expect(
             (
               await db.client.query(
-                "SELECT count(*)::int AS n FROM p2party_relay.grants",
+                "SELECT count(*)::int AS n FROM p2party_relay.grants WHERE returned_at IS NOT NULL",
               )
             ).rows[0].n,
           ).toBe(2);
@@ -202,7 +237,9 @@ local(
   async () => {
     const db = await freshDatabase([]);
     const pool = new Pool({ connectionString: db.url });
-    const grants = new RelayGrants(pool, config, () => true, { baseBits: 4 });
+    const grants = new RelayGrants(pool, config, () => true, permits, {
+      baseBits: 4,
+    });
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const key = publicKey
       .export({ format: "der", type: "spki" })
@@ -305,9 +342,15 @@ local(
     const db = await freshDatabase([]);
     const bookings = new Bookings(db.url);
     let healthy = true;
-    const grants = new RelayGrants(bookings.pool, config, () => healthy, {
-      baseBits: 4,
-    });
+    const grants = new RelayGrants(
+      bookings.pool,
+      config,
+      () => healthy,
+      permits,
+      {
+        baseBits: 4,
+      },
+    );
     const origins = ["https://first.test", "https://second.test"];
     const handler = gateway(bookings, origins, origins, grants);
     try {
@@ -360,7 +403,10 @@ local(
     ];
     const [first, second] = pools.map(
       (pool) =>
-        new RelayGrants(pool, config, () => true, { baseBits: 4, capacity: 4 }),
+        new RelayGrants(pool, config, () => true, permits, {
+          baseBits: 4,
+          capacity: 4,
+        }),
     );
     try {
       await Promise.all([first.initialize(), second.initialize()]);
@@ -382,7 +428,7 @@ local(
         new RegExp("^" + grant.expiresAtUnixSeconds + ":[A-Za-z0-9_-]{22}$"),
       );
       expect(grant.credential).toBe(
-        createHmac("sha1", secret).update(grant.username).digest("base64"),
+        createHmac("sha512", secret).update(grant.username).digest("base64"),
       );
       expect(
         grant.expiresAtUnixSeconds - Math.floor(Date.now() / 1000),
@@ -399,9 +445,22 @@ local(
         code: "relay_busy",
         status: 429,
       });
-      await db.client.query(
-        "UPDATE p2party_relay.grants SET ends_at=now()-interval '1 second'",
+      await expect(
+        first.returnGrant(grant.username, "invalid"),
+      ).rejects.toMatchObject({ code: "invalid_grant" });
+      const returns = await Promise.all(
+        [first, second].map((worker) =>
+          worker.returnGrant(grant.username, grant.credential),
+        ),
       );
+      expect(returns).toEqual([{ returned: true }, { returned: true }]);
+      expect(
+        (
+          await db.client.query(
+            "SELECT count(*)::int AS n FROM p2party_relay.grants WHERE returned_at IS NOT NULL",
+          )
+        ).rows[0].n,
+      ).toBe(1);
       await expect(first.challenge(account)).rejects.toMatchObject({
         code: "relay_busy",
         status: 429,
@@ -413,13 +472,106 @@ local(
         "UPDATE p2party_relay.grants SET issued_at=now()-interval '61 minutes',ends_at=now()-interval '46 minutes'",
       );
       await first.redeem(account, solve(await second.challenge(account)));
-      const stopped = new RelayGrants(pools[0], config, () => false);
+      const stopped = new RelayGrants(pools[0], config, () => false, permits);
       await expect(stopped.challenge(account)).rejects.toMatchObject({
         code: "relay_busy",
         status: 503,
       });
     } finally {
       await Promise.all(pools.map((p) => p.end()));
+      await db.drop();
+    }
+  },
+);
+
+local(
+  "a failed native retirement keeps the slot reserved until the return is retried",
+  async () => {
+    const db = await freshDatabase([]);
+    const pool = new Pool({ connectionString: db.url });
+    let busy = true;
+    const grants = new RelayGrants(
+      pool,
+      config,
+      () => true,
+      {
+        ...permits,
+        async retire() {
+          if (busy) throw Error("allocations active");
+        },
+      },
+      { capacity: 1, baseBits: 4 },
+    );
+    const next = { ...account, id: "next-account" };
+    try {
+      await grants.initialize();
+      const grant = await grants.redeem(
+        account,
+        solve(await grants.challenge(account)),
+      );
+      await expect(
+        grants.returnGrant(grant.username, grant.credential),
+      ).rejects.toMatchObject({ status: 503 });
+      await expect(grants.challenge(next)).rejects.toMatchObject({
+        status: 429,
+      });
+      busy = false;
+      await grants.returnGrant(grant.username, grant.credential);
+      expect(
+        await grants.redeem(next, solve(await grants.challenge(next))),
+      ).toHaveProperty("credential");
+    } finally {
+      await pool.end();
+      await db.drop();
+    }
+  },
+);
+
+local(
+  "the v1 schema keeps outstanding quota while new grants use full SHA-512 IDs",
+  async () => {
+    const db = await freshDatabase([]);
+    const pool = new Pool({ connectionString: db.url });
+    const grants = new RelayGrants(pool, config, () => true, permits, {
+      baseBits: 4,
+    });
+    try {
+      await db.client.query(`CREATE SCHEMA p2party_relay;
+      CREATE TABLE p2party_relay.grants (
+        scope text NOT NULL, puzzle bytea NOT NULL CHECK(octet_length(puzzle)=32),
+        account bytea CHECK(octet_length(account)=32),
+        issued_at timestamptz NOT NULL, ends_at timestamptz NOT NULL,
+        PRIMARY KEY (scope,puzzle))`);
+      // Two different legacy accounts used one grant each. Either could own
+      // the new ID. Their usage must never be added together.
+      for (let i = 0; i < 2; i++)
+        await db.client.query(
+          "INSERT INTO p2party_relay.grants VALUES ($1,$2,$3,now()-interval '30 minutes',now()-interval '15 minutes')",
+          [config.scope, randomBytes(32), randomBytes(32)],
+        );
+      await grants.initialize();
+      await grants.initialize();
+      for (let i = 0; i < 3; i++)
+        await grants.redeem(account, solve(await grants.challenge(account)));
+      await expect(grants.challenge(account)).rejects.toMatchObject({
+        status: 429,
+      });
+      expect(
+        (
+          await db.client.query(
+            "SELECT count(*)::int AS n FROM p2party_relay.grants WHERE octet_length(puzzle)=64 AND octet_length(account)=64 AND octet_length(return_key)=64",
+          )
+        ).rows[0].n,
+      ).toBe(3);
+      await db.client.query(
+        "UPDATE p2party_relay.grants SET issued_at=now()-interval '61 minutes' WHERE octet_length(account)=32",
+      );
+      await grants.redeem(account, solve(await grants.challenge(account)));
+      await expect(grants.challenge(account)).rejects.toMatchObject({
+        status: 429,
+      });
+    } finally {
+      await pool.end();
       await db.drop();
     }
   },

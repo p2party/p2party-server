@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { RELAY_LIMITS, relayConfig } from "./grants";
+import { RelayPermits } from "./permits";
 import peerPolicy from "./peer-policy.conf" with { type: "text" };
 
-export const RELAY_BUILD = "4.19.2-p2party2";
+export const RELAY_BUILD = "4.19.2-p2party4";
 type RelayConfig = NonNullable<ReturnType<typeof relayConfig>>;
 const configValue = (s: string) => {
   if (!s || /[\r\n\0]/.test(s) || s.trim() !== s)
@@ -178,6 +179,10 @@ export async function superviseCoturn(
       "The relay requires the p2party coturn build with shared grant limits",
     );
   await mkdir(state, { mode: 0o700, recursive: true });
+  const permits = relay
+    ? new RelayPermits(join(state, "relay-grants"))
+    : undefined;
+  await permits?.initialize();
   const dir = await mkdtemp(join(state, "coturn-"));
   let child: ReturnType<typeof Bun.spawn> | undefined;
   let closed = false,
@@ -225,7 +230,12 @@ export async function superviseCoturn(
           "-c",
           path,
         ],
-        { stdout: "ignore", stderr: "ignore", stdin: "ignore" },
+        {
+          env: { ...process.env, P2PARTY_TURN_GRANTS_DIR: permits?.directory },
+          stdout: "ignore",
+          stderr: "ignore",
+          stdin: "ignore",
+        },
       );
       void child.exited.then(() => {
         ready = false;
@@ -236,13 +246,24 @@ export async function superviseCoturn(
     };
     start();
     timer = setInterval(() => void check(), 1000);
+    const prune =
+      permits &&
+      setInterval(() => {
+        void permits
+          .prune()
+          .catch(() =>
+            console.error("p2party: could not prune expired relay grants"),
+          );
+      }, 60_000);
     return {
+      permits,
       ready: () => ready,
       async close() {
         closed = true;
         ready = false;
         clearTimeout(retry);
         clearInterval(timer);
+        clearInterval(prune);
         const current = child;
         if (current) {
           current.kill("SIGTERM");

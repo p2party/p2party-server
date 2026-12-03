@@ -6,9 +6,11 @@ python3-aioice installed. Supply the patched turnserver binary and a grant lengt
 
 import asyncio
 import base64
+import fcntl
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import secrets
 import ssl
@@ -41,8 +43,14 @@ async def receive(inbox, expected):
 
 
 async def allocate(secret, expiry, *, grant_id=None, trust=None):
-    name = f"{expiry}:{grant_id or secrets.token_hex(16)}"
-    password = base64.b64encode(hmac.digest(secret.encode(), name.encode(), hashlib.sha1)).decode()
+    name = f"{expiry}:{grant_id or secrets.token_urlsafe(16)}"
+    marker = Path(os.environ["P2PARTY_TURN_GRANTS_DIR"], name)
+    try:
+        with marker.open("xb") as file:
+            file.write(b"\x01")
+    except FileExistsError:
+        pass
+    password = base64.b64encode(hmac.digest(secret.encode(), name.encode(), hashlib.sha512)).decode()
     loop = asyncio.get_running_loop()
     if trust:
         transport, client = await loop.create_connection(
@@ -73,7 +81,7 @@ async def refresh(client):
 async def exercise_bandwidth(secret, trust, single_grant_capacity):
     """Four allocations send normal datagrams inside the same UTC second."""
     peer, incoming = await asyncio.get_running_loop().create_datagram_endpoint(Inbox, local_addr=PEER)
-    expiry, grant_id = int(time.time()) + 30, secrets.token_hex(16)
+    expiry, grant_id = int(time.time()) + 30, secrets.token_urlsafe(16)
     allocations = []
     try:
         for tls in [None, trust, None, trust]:
@@ -128,6 +136,65 @@ async def exercise_bandwidth(secret, trust, single_grant_capacity):
                           32000 if single_grant_capacity else 4000000}), flush=True)
     finally:
         await asyncio.gather(*(client.delete() for _, client, _ in allocations))
+        peer.close()
+
+
+async def exercise_return(secret, trust):
+    peer, incoming = await asyncio.get_running_loop().create_datagram_endpoint(Inbox, local_addr=PEER)
+    expiry, grant_id = int(time.time()) + 120, secrets.token_urlsafe(16)
+    clients = []
+    try:
+        for tls in [None, trust, None, trust]:
+            transport, client, relay = await allocate(secret, expiry, grant_id=grant_id, trust=tls)
+            clients.append((transport, client, relay))
+            await client.send_data(b"before return", PEER)
+            assert await receive(incoming, b"before return") == relay
+            peer.sendto(b"before return", relay)
+            await receive(client.receiver, b"before return")
+        marker = Path(os.environ["P2PARTY_TURN_GRANTS_DIR"], f"{expiry}:{grant_id}")
+        with marker.open("r+b", buffering=0) as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("grant slot reported free with live allocations")
+            file.write(b"\x00")
+            os.fsync(file.fileno())
+            start = time.monotonic()
+            for _, client, relay in clients:
+                await client.send_data(b"returned", PEER)
+                peer.sendto(b"returned", relay)
+            while True:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() - start < 3, "returned grant still holds capacity"
+                    await asyncio.sleep(.025)
+            elapsed_ms = round((time.monotonic() - start) * 1000)
+        assert incoming.packets.empty() and all(client.receiver.packets.empty() for _, client, _ in clients)
+        for tls in [None, trust]:
+            try:
+                reopened = await allocate(secret, expiry, grant_id=grant_id, trust=tls)
+            except stun.TransactionFailed as refusal:
+                assert refusal.response.attributes["ERROR-CODE"][0] == 486
+            else:
+                await reopened[1].delete()
+                raise AssertionError("a returned credential opened a new allocation")
+        transport, fresh, relay = await allocate(secret, int(time.time()) + 60)
+        try:
+            await fresh.send_data(b"next room", PEER)
+            assert await receive(incoming, b"next room") == relay
+        finally:
+            await fresh.delete()
+            transport.close()
+        print(json.dumps({"returnedAllocations": len(clients), "retiredWithinMs": elapsed_ms,
+                          "returnedCredentialRefused": ["udp", "tls"], "nextRoomDelivered": True}), flush=True)
+    finally:
+        for transport, client, _ in clients:
+            client.refresh_task.cancel()
+            transport.close()
         peer.close()
 
 
@@ -195,6 +262,9 @@ def main():
     for host in (SERVER[0], PEER[0]):
         subprocess.run(["ip", "addr", "add", host + "/32", "dev", "lab"], check=True)
     with tempfile.TemporaryDirectory() as work:
+        permits = Path(work, "grants")
+        permits.mkdir(mode=0o700)
+        os.environ["P2PARTY_TURN_GRANTS_DIR"] = str(permits)
         secret = secrets.token_hex(32)
         cert, key = Path(work, "server.pem"), Path(work, "key.pem")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -231,6 +301,8 @@ no-stdout-log
                 # The first Allocate uses aioice's ordinary transaction retries.
                 asyncio.run(exercise_bandwidth(secret, trust, single_grant_capacity))
                 # Coturn acknowledges an explicit release before its teardown timer fires.
+                time.sleep(1.2)
+                asyncio.run(exercise_return(secret, trust))
                 time.sleep(1.2)
                 asyncio.run(exercise(secret, seconds))
                 assert server.poll() is None

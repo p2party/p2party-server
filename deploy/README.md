@@ -318,13 +318,14 @@ The production playbook installs coturn with `stun-only` and verifies STUN bindi
 
 ### Limited relay package
 
-The Noble build adds a fixed expiry and a shared bandwidth budget to coturn's
-REST credentials. The package reports `4.19.2-p2party2`. To repeat the
-measurement on a disposable Ubuntu host with `python3-aioice`, run
+The Ubuntu 24.04 build adds a fixed expiry, a shared bandwidth budget and an
+early return to coturn's REST credentials. The current package reports
+`4.19.2-p2party4`. To repeat the measurement on a disposable Ubuntu host
+with `python3-aioice`, run
 `sudo unshare --net python3 deploy/coturn/test-rest-deadline.py /usr/bin/turnserver 900 --single-grant-capacity`.
 The script creates its own sockets and certificate inside the empty namespace.
 
-On 3 December 2026 the arm64 package (SHA-256
+On 3 December 2026 the earlier `4.19.2-p2party2` arm64 package (SHA-256
 `e175744310a660996df84a64a07bc5982f0843e9be51fc3d18faf65fb9c43ce4`)
 passed this test in one Ubuntu 24.04 VM. Two UDP and two TLS allocations
 shared a credential. Counting the four-byte TURN channel header, they offered
@@ -338,6 +339,24 @@ The test exchanged 45 messages in both directions near expiry. All five
 post-expiry attempts delivered zero payload, and a fresh grant carried data.
 These measurements cover the native package on the VM. Browser fallback and
 connections between physical networks require separate measurements.
+
+The `4.19.2-p2party4` arm64 package has SHA-512
+`aaba5b8435e173494ce27c9594cb0dcecec11a03ff25690ba0133398bfd10e7fee45d2f783f1b9f03821c91e204fdb1a2335567f7b9eda7a533d52c950a38985`.
+On 3 December, a fresh namespace in one Ubuntu 24.04 VM delivered 32,000
+bytes/s each way in both measured seconds from the 48,000 bytes/s offered
+across two UDP and two TLS allocations. Returning the grant retired all
+four allocations in 282 ms. Its password was subsequently refused over both
+transports and the next room delivered data. A second grant ran for the
+full 900 seconds. A late refresh received its three remaining seconds.
+The peers exchanged data in both directions 44 times near expiry, delivered
+zero payloads after expiry, and delivered again with a fresh grant.
+
+The compiled Linux ARM64 server passed the 11 grant and supervisor tests
+with that same relay binary and a disposable PostgreSQL in an isolated
+namespace. A signed named-room request and a sponsored introduction each
+obtained and returned a grant. Browser fallback, confirmation of direct
+delivery by both peers, and a connection between physical networks still
+require end-to-end verification.
 
 The server can serve named-room requests, hosted booking requests and the
 relay from the same process. Set `P2PARTY_ROLES=signal,introduce,lookup,relay`,
@@ -355,6 +374,25 @@ Both clients solve a fresh puzzle before the server issues credentials. Four
 grants per rolling hour can be issued to a named account. With the secret
 unset, named rooms and sponsored introductions can still open and a relay
 request receives `relay_busy` with a retry time.
+
+The issuer signs v2 work with HMAC-SHA-512 and verifies the SHA-512 of the
+domain, the full challenge digest and an eight-byte big-endian nonce.
+The temporary TURN password uses HMAC-SHA-512 in both Bun and native coturn.
+Browsers receive an opaque password and perform their ordinary ICE and STUN
+integrity checks. SHA-256 puzzle timings from the earlier experiment apply
+only to that earlier format.
+
+After confirming direct delivery, a named client can send `relay-return`
+with the grant's username and password on its authenticated signaling socket.
+A hosted client can post `{"returnUsername":"…"}` to its issuing
+`/service/relay-grant` endpoint with the grant password as its bearer token,
+including after its introduction seat expires. The relay disables forwarding,
+closes every allocation sharing the grant and releases its bandwidth. The
+issuer makes the slot available once the native relay acknowledges release.
+Another worker can finish an interrupted return. Each early return still
+counts toward the account's rolling issue limit. For a self-hosted upgrade
+with outstanding v1 account records, the busiest old account bounds the
+remaining allowance until those records age out of their one-hour window.
 
 ## Upgrading to 0.2.0
 

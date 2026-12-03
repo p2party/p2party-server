@@ -6,10 +6,10 @@ import {
 } from "node:crypto";
 
 const hash = (data: string | Buffer) =>
-  createHash("sha256").update(data).digest();
-const workDomain = Buffer.from("p2party/admission/work/v1\0");
+  createHash("sha512").update(data).digest();
+const workDomain = Buffer.from("p2party/admission/work/v2\0");
 
-// The same input as the measured browser worker: domain, challenge hash, u64 nonce.
+// Version 2 uses the complete SHA-512 digest before the big-endian u64 nonce.
 export function workInput(challenge: string) {
   return Buffer.concat([workDomain, hash(challenge), Buffer.alloc(8)]);
 }
@@ -32,8 +32,8 @@ export class AdmissionWork {
   ) {}
 
   private mac(payload: string) {
-    return createHmac("sha256", this.key)
-      .update("p2party/admission/challenge/v1\0")
+    return createHmac("sha512", this.key)
+      .update("p2party/admission/challenge/v2\0")
       .update(payload)
       .digest();
   }
@@ -42,7 +42,7 @@ export class AdmissionWork {
     const expiresAt = now + 30_000;
     const payload = Buffer.from(
       JSON.stringify({
-        policy: { version: 1, service: this.service, profile, difficulty },
+        policy: { version: 2, service: this.service, profile, difficulty },
         binding,
         expiresAt,
         seed: randomBytes(16).toString("hex"),
@@ -67,7 +67,7 @@ export class AdmissionWork {
       !/^[0-9a-f]{16}$/.test(solution.nonce)
     )
       return;
-    const parts = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(
+    const parts = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{86})$/.exec(
       solution.challenge,
     );
     if (!parts) return;
@@ -78,7 +78,7 @@ export class AdmissionWork {
       Buffer.from(parts[1], "base64url").toString("utf8"),
     );
     if (
-      claim.policy.version !== 1 ||
+      claim.policy.version !== 2 ||
       claim.policy.service !== this.service ||
       claim.policy.profile !== profile ||
       claim.binding !== binding

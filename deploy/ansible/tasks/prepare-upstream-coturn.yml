@@ -33,7 +33,12 @@
     owner: root
     group: root
     mode: "0644"
-  loop: [rest-allocation-deadline.patch, rest-grant-bandwidth.patch]
+  loop:
+    [
+      rest-allocation-deadline.patch,
+      rest-grant-bandwidth.patch,
+      rest-grant-return.patch,
+    ]
 
 - name: Build and test the upstream package while the existing service runs
   command:

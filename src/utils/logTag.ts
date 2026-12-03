@@ -12,4 +12,4 @@ const LOG_TAG_SALT = getRandomValues(new Uint8Array(32));
  * other or to the database.
  */
 export const peerLogTag = (value: string): string =>
-  createHmac("sha256", LOG_TAG_SALT).update(value).digest("hex").slice(0, 8);
+  createHmac("sha512", LOG_TAG_SALT).update(value).digest("hex").slice(0, 8);
