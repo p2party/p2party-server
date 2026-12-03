@@ -3,7 +3,7 @@ import {
   occupancyDifficulty,
   type WorkSolution,
 } from "../admission/work";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { inTransaction } from "../db/transaction";
 import {
   validBearer,
@@ -43,6 +43,7 @@ export function seatsForUplink(bitsPerSecond: string | undefined) {
     );
   return 2 * Math.floor(budget / bitsPerPair);
 }
+export type SplitRole = "primary" | "secondary";
 type SponsoredProof = WorkSolution & { retry?: string };
 const seatBytes = 32 * 1024 * 1024;
 const seatRequests = 4096;
@@ -81,10 +82,11 @@ type Offer = {
   used: boolean;
   group_claim?: Buffer | null;
   group_done?: boolean;
+  split_role?: SplitRole | null;
 };
 type StoreAccess = {
   endsAt: number;
-  tickets: [string, string];
+  tickets: string[];
 };
 type Waiting = { waiting: true; startBy: number };
 type Grant = { host: string; guest: string };
@@ -97,11 +99,14 @@ export class Bookings {
   readonly pool: Pool;
   private readonly notices: SeatNotifications;
   private work!: AdmissionWork;
+  private seatKey!: Buffer;
   readonly capacity: number;
   readonly paidEnabled: boolean;
   private readonly baseBits: number;
   private readonly schemaOwner?: string;
   private legacyBookings = false;
+  private cleanupTimer?: Timer;
+  private cleanupPending?: Promise<void>;
   constructor(
     url: string,
     options: {
@@ -151,7 +156,7 @@ export class Bookings {
       )
         throw Error("Invalid operator payment request");
     }
-    this.work = await inTransaction(this.pool, async (db) => {
+    const secret = await inTransaction(this.pool, async (db) => {
       // Gateways can boot together against a fresh schema. PostgreSQL's
       // IF NOT EXISTS alone doesn't serialize concurrent catalog updates.
       await db.query("SELECT pg_advisory_xact_lock(179246120,0)");
@@ -179,11 +184,73 @@ export class Bookings {
           "INSERT INTO p2party_rendezvous.receivers(commitment,suite) VALUES($1,$2) ON CONFLICT DO NOTHING",
           [Buffer.from(r.commitment.slice(2), "hex"), r.suite],
         );
-      return new AdmissionWork(
-        secret.toString("hex"),
-        "sponsored-introduction",
+      return secret;
+    });
+    this.work = new AdmissionWork(
+      secret.toString("hex"),
+      "sponsored-introduction",
+    );
+    this.seatKey = createHmac("sha512", secret)
+      .update("p2party/rendezvous/split-seat-key/v1")
+      .digest();
+    this.cleanupTimer ??= setInterval(() => {
+      this.cleanupPending ??= this.pruneSplitBookings()
+        .catch(() => console.error("Rendezvous split booking cleanup failed"))
+        .finally(() => {
+          this.cleanupPending = undefined;
+        });
+    }, 60_000).unref();
+  }
+
+  async pruneSplitBookings() {
+    // Hosts examine the current and previous opening windows. Keep the claim
+    // through both windows and one full lease so a lost reply can be retried.
+    const retainSeconds = 2 * pilot.startWithinSeconds + pilot.seconds;
+    await inTransaction(this.pool, async (db) => {
+      const lock = await db.query(
+        "SELECT pg_try_advisory_xact_lock(179246120,1) AS acquired",
+      );
+      if (!lock.rows[0].acquired) return;
+      const expired = await db.query<{ id: Buffer }>(
+        `SELECT b.id FROM p2party_rendezvous.bookings b WHERE b.split_role IS NOT NULL
+         AND b.booked_at < now() - $1 * interval '1 second'
+         AND NOT EXISTS (SELECT FROM p2party_rendezvous.seats s WHERE s.booking=b.id
+                         AND COALESCE(s.ends_at,s.start_by)>now())
+         ORDER BY b.booked_at LIMIT 1024 FOR UPDATE`,
+        [retainSeconds],
+      );
+      if (!expired.rowCount) return;
+      const ids = expired.rows.map((row) => row.id);
+      await db.query(
+        "DELETE FROM p2party_rendezvous.seats WHERE booking=ANY($1::bytea[])",
+        [ids],
+      );
+      await db.query(
+        "DELETE FROM p2party_rendezvous.bookings WHERE id=ANY($1::bytea[])",
+        [ids],
       );
     });
+  }
+
+  private participants(
+    key: string,
+    version: BookingVersion,
+    split?: SplitRole | null,
+  ): Grant {
+    // Separate operators cannot derive one another’s credentials, even when a
+    // caller accidentally presents the same checkout bearer at both origins.
+    const local = split
+      ? createHmac("sha512", this.seatKey)
+          .update(split + "\0")
+          .update(Buffer.from(key, "base64url"))
+          .digest()
+          .subarray(0, 32)
+          .toString("base64url")
+      : key;
+    return {
+      host: derive(local, "host", version),
+      guest: derive(local, "guest", version),
+    };
   }
   private async requirePaymentLedger(db: PoolClient) {
     if (!this.paidEnabled)
@@ -264,20 +331,27 @@ export class Bookings {
         ),
       );
   }
-  private async admit(db: PoolClient, id: Buffer, key: string) {
+  private async admit(
+    db: PoolClient,
+    id: Buffer,
+    key: string,
+    split?: SplitRole,
+  ) {
     await db.query(
       "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=statement_timestamp()",
     );
     const version = bookingVersion(id);
-    const seats = roles.map((role) => derive(key, role, version));
+    const passes = this.participants(key, version, split);
+    const seats = roles.map((role) => passes[role]);
+    const stores = split ? [0] : [0, 1];
     const credits = seats.flatMap((seat) =>
-      [0, 1].map((store) => ({
+      stores.map((store) => ({
         seat: digest(seat, version),
         store,
         id: digest(ticket(seat, store, version), version),
       })),
     );
-    // A single round trip creates both seats and all four independent store credits.
+    // Insert both seats and the credits for the stores this operator will serve.
     await db.query(
       `WITH admitted AS (
       INSERT INTO p2party_rendezvous.seats(id,booking,start_by)
@@ -309,9 +383,14 @@ export class Bookings {
     maxCharge: number,
     claim?: string,
     solution?: SponsoredProof,
+    splitRole?: SplitRole,
   ): Promise<BookingResult> {
     if (
       !validBearer(key) ||
+      (splitRole !== undefined &&
+        (price !== 0 ||
+          !claim ||
+          !["primary", "secondary"].includes(splitRole))) ||
       (solution !== undefined && price !== 0) ||
       (claim !== undefined && (price !== 0 || !validBearer(claim))) ||
       ![0, pilot.price].includes(price) ||
@@ -334,7 +413,15 @@ export class Bookings {
       this.legacyBookings,
     );
     const binding = createHash("sha512")
-      .update(JSON.stringify([key, price, maxCharge, claim ?? null]))
+      .update(
+        JSON.stringify([
+          key,
+          price,
+          maxCharge,
+          claim ?? null,
+          ...(splitRole ? [splitRole] : []),
+        ]),
+      )
       .digest("hex");
     const sponsored = price === 0 ? { binding, solution } : undefined;
     // Anonymous challenge requests need a read of the shared occupancy, not a
@@ -350,7 +437,7 @@ export class Bookings {
       // Serialize the short booking decision across gateways. Data traffic never takes this lock.
       await db.query("SELECT pg_advisory_xact_lock(179246120,1)");
       const found = await db.query<Offer>(
-        "SELECT b.price, b.recipient, r.suite,b.used,b.group_claim,b.group_done, b.admitted_at IS NOT NULL AS admitted FROM p2party_rendezvous.bookings b LEFT JOIN p2party_rendezvous.receivers r ON r.commitment=b.recipient WHERE b.id=$1",
+        "SELECT b.price, b.recipient, r.suite,b.used,b.group_claim,b.group_done,b.split_role, b.admitted_at IS NOT NULL AS admitted FROM p2party_rendezvous.bookings b LEFT JOIN p2party_rendezvous.receivers r ON r.commitment=b.recipient WHERE b.id=$1",
         [id],
       );
       let offer = found.rows[0];
@@ -362,7 +449,10 @@ export class Bookings {
           : !!offer.group_claim)
       )
         throw new ServiceError(409, "This introduction is already claimed.");
-      if (offer && offer.price !== price)
+      if (
+        offer &&
+        (offer.price !== price || (offer.split_role ?? undefined) !== splitRole)
+      )
         throw new ServiceError(
           409,
           "This checkout already has different terms.",
@@ -393,12 +483,13 @@ export class Bookings {
           ({ commitment: recipient, suite } = free.rows[0]);
         }
         await db.query(
-          "INSERT INTO p2party_rendezvous.bookings(id,price,recipient,group_claim) VALUES($1,$2,$3,$4)",
+          "INSERT INTO p2party_rendezvous.bookings(id,price,recipient,group_claim,split_role) VALUES($1,$2,$3,$4,$5)",
           [
             id,
             price,
             recipient,
             claim ? digest(claim, bookingVersion(id)) : null,
+            splitRole ?? null,
           ],
         );
         offer = {
@@ -422,7 +513,7 @@ export class Bookings {
             );
           // A paid reservation that neither party activated can be collected later.
           await this.checkAdmission(db);
-          await this.admit(db, id, key);
+          await this.admit(db, id, key, splitRole);
         }
       } else {
         if (offer.recipient) {
@@ -447,14 +538,11 @@ export class Bookings {
             };
         }
         if (!sponsored) await this.checkAdmission(db);
-        await this.admit(db, id, key);
+        await this.admit(db, id, key, splitRole);
       }
       return {
         price,
-        participants: {
-          host: derive(key, "host", bookingVersion(id)),
-          guest: derive(key, "guest", bookingVersion(id)),
-        },
+        participants: this.participants(key, bookingVersion(id), splitRole),
       };
     });
   }
@@ -470,15 +558,12 @@ export class Bookings {
       this.legacyBookings,
     );
     const lookup = async () => {
-      const active = await this.pool.query(
-        "SELECT 1 FROM p2party_rendezvous.seats s JOIN p2party_rendezvous.bookings b ON b.id=s.booking WHERE s.booking=$1 AND b.price=0 AND COALESCE(s.ends_at,s.start_by)>now() LIMIT 1",
+      const active = await this.pool.query<{ split_role: SplitRole | null }>(
+        "SELECT b.split_role FROM p2party_rendezvous.seats s JOIN p2party_rendezvous.bookings b ON b.id=s.booking WHERE s.booking=$1 AND b.price=0 AND COALESCE(s.ends_at,s.start_by)>now() LIMIT 1",
         [id],
       );
       return active.rowCount
-        ? {
-            host: derive(key, "host", bookingVersion(id)),
-            guest: derive(key, "guest", bookingVersion(id)),
-          }
+        ? this.participants(key, bookingVersion(id), active.rows[0].split_role)
         : { waiting: true as const };
     };
     if (!signal) return lookup();
@@ -521,6 +606,8 @@ export class Bookings {
     );
   }
   async close() {
+    clearInterval(this.cleanupTimer);
+    await this.cleanupPending;
     await this.notices.close();
     await this.pool.end();
   }
@@ -594,7 +681,7 @@ export class Bookings {
       // Serialize admission for this booking across gateway processes. Read the
       // seats in a subsequent statement so a concurrent commit is visible.
       const booking = await db.query(
-        `SELECT b.id FROM p2party_rendezvous.bookings b
+        `SELECT b.id,b.split_role FROM p2party_rendezvous.bookings b
            JOIN p2party_rendezvous.seats s ON s.booking=b.id
           WHERE s.id=$1 FOR UPDATE OF b`,
         [id],
@@ -655,10 +742,9 @@ export class Bookings {
       }
       return {
         endsAt: ends.getTime(),
-        tickets: [
-          ticket(seat, 0, bookingVersion(bookingId)),
-          ticket(seat, 1, bookingVersion(bookingId)),
-        ],
+        tickets: (booking.rows[0].split_role ? [0] : [0, 1]).map((store) =>
+          ticket(seat, store, bookingVersion(bookingId)),
+        ),
       };
     });
   }

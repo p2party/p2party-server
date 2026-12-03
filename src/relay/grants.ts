@@ -172,7 +172,10 @@ export class RelayGrants {
       if (!validBearer(principal.id))
         throw new RelayRefusal(401, "invalid_seat");
       const live = await db.query(
-        "SELECT 1 FROM p2party_rendezvous.seats WHERE id=$1 AND ends_at>clock_timestamp() FOR SHARE",
+        `SELECT 1 FROM p2party_rendezvous.seats s
+         JOIN p2party_rendezvous.bookings b ON b.id=s.booking
+         WHERE s.id=$1 AND s.ends_at>clock_timestamp()
+           AND b.split_role IS DISTINCT FROM 'secondary' FOR SHARE OF s`,
         [await storedBearerId(db, "seats", principal.id, true)],
       );
       if (!live.rowCount) throw new RelayRefusal(401, "invalid_seat");

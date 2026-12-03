@@ -120,11 +120,12 @@ async function startStore(
             if (!ready() || pending) return;
             pending = true;
             void fn()
-              .catch(() =>
-                console.error(
-                  "p2party: hosted store background operation failed",
-                ),
-              )
+              .catch(() => {
+                if (ready())
+                  console.error(
+                    "p2party: hosted store background operation failed",
+                  );
+              })
               .finally(() => {
                 pending = false;
               });

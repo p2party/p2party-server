@@ -14,6 +14,8 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import { join } from "node:path";
+import { freePort } from "./freePort";
+export { freePort };
 
 import { loginProof } from "../../src/utils/loginProof";
 import { provisionalPeerId } from "../../src/utils/peerIdentity";
@@ -27,14 +29,6 @@ import type { Subprocess } from "bun";
  */
 export const measurement = (line: string): void => {
   if (process.env.P2PARTY_TEST_MEASUREMENTS === "1") console.info(line);
-};
-
-/** A free port from the operating system's ephemeral range (above 5000). */
-export const freePort = (): number => {
-  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
-  const port = probe.port!;
-  probe.stop(true);
-  return port;
 };
 
 export interface SignalingWorker {

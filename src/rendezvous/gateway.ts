@@ -87,6 +87,7 @@ export function gateway(
   upstreams: readonly string[],
   relay?: RelayGrants | null,
   paidRole?: LocalPaidRole,
+  operatorName?: string,
 ) {
   if (
     origins.length !== 2 ||
@@ -124,6 +125,12 @@ export function gateway(
         return json({
           ...pilot,
           stores: origins,
+          operator:
+            operatorName ??
+            (origins[0] === pilot.stores[0]
+              ? pilot.operator
+              : new URL(origins[0]).hostname),
+          splitStoreVersion: 1,
           paidEnabled:
             bookings.paidEnabled ||
             !!(paidRole && (await paidRole.available(request))),
@@ -190,8 +197,13 @@ export function gateway(
             "claim,maxCharge,price",
             "maxCharge,price,work",
             "claim,maxCharge,price,work",
+            "claim,maxCharge,price,splitRole",
+            "claim,maxCharge,price,splitRole,work",
           ].includes(fields) ||
           (input.claim !== undefined && typeof input.claim !== "string") ||
+          (input.splitRole !== undefined &&
+            (input.price !== 0 ||
+              !["primary", "secondary"].includes(input.splitRole))) ||
           (input.work !== undefined &&
             (!input.work ||
               !["challenge,nonce", "challenge,nonce,retry"].includes(
@@ -218,6 +230,7 @@ export function gateway(
             input.maxCharge,
             input.claim,
             input.work,
+            input.splitRole,
           ),
         );
       }
@@ -409,6 +422,10 @@ export async function openHostedGateway(
         !paid && config.paidPort
           ? localPaidRole(config.paidPort, config.origins[0])
           : undefined,
+        env.P2PARTY_OPERATOR_NAME ??
+          (env.P2PARTY_ORIGIN
+            ? new URL(env.P2PARTY_ORIGIN).hostname
+            : undefined),
       ),
       close: () => bookings.close(),
     };
