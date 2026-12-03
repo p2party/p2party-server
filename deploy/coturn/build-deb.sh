@@ -5,13 +5,14 @@
 set -euo pipefail
 target_dir=${1:?usage: build-deb.sh OUTPUT_DIRECTORY [amd64|arm64]}
 arch=${2:-$(dpkg --print-architecture)}
+patch_dir=$(cd "$(dirname "$0")" && pwd)
 case "$arch" in
   amd64) mirror=https://archive.ubuntu.com/ubuntu; security=https://security.ubuntu.com/ubuntu ;;
   arm64) mirror=https://ports.ubuntu.com/ubuntu-ports; security=$mirror ;;
   *) echo "Unsupported coturn build architecture" >&2; exit 1 ;;
 esac
 version=4.19.2
-revision=1p2party1~noble1
+revision=1p2party2~noble1
 commit=32d62f3be6180bd9e870e5d5bb4c047075b4627c
 upstream_sha=a1c895fc6fbf1a50c533437f8745de1ec145125233036a7e4391edbdc7d87022
 packaging_sha=cb8fcbf7d45bdc0a99cd7bb6f87b9f220739af2b7a048a3e7460e95b562d328b
@@ -39,11 +40,13 @@ tar -xJf "$work/packaging.txz" --no-same-owner -C "$src"
 # Noble's two patches for obsolete OpenSSL code apply only to 4.6.1.
 # The newer upstream code handles OpenSSL 3; retain Noble's default logging
 # patch. The service deploy supplies the project's managed configuration.
-printf '%s\n' Set-logging-to-syslog.patch > "$src/debian/patches/series"
+install -m 0644 "$patch_dir/rest-allocation-deadline.patch" "$src/debian/patches/"
+install -m 0644 "$patch_dir/rest-grant-bandwidth.patch" "$src/debian/patches/"
+printf '%s\n' Set-logging-to-syslog.patch rest-allocation-deadline.patch rest-grant-bandwidth.patch > "$src/debian/patches/series"
 {
   printf 'coturn (%s-%s) noble; urgency=medium\n\n' "$version" "$revision"
-  printf '  * Build upstream %s for the P2Party TURN service.\n\n' "$commit"
-  printf ' -- P2Party contributors <security@p2party.com>  Fri, 27 Nov 2026 00:00:00 +0000\n\n'
+  printf '  * Bound REST grants by an absolute expiry and shared bandwidth on upstream %s.\n\n' "$commit"
+  printf ' -- p2party <security@p2party.com>  Thu, 03 Dec 2026 00:00:00 +0000\n\n'
   cat "$src/debian/changelog"
 } > "$work/changelog"
 cp "$work/changelog" "$src/debian/changelog"

@@ -26,6 +26,15 @@
     group: root
     mode: "0755"
 
+- name: Install the REST grant patches beside the builder
+  copy:
+    src: "{{ playbook_dir }}/../../coturn/{{ item }}"
+    dest: "/usr/local/libexec/p2party/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [rest-allocation-deadline.patch, rest-grant-bandwidth.patch]
+
 - name: Build and test the upstream package while the existing service runs
   command:
     argv:

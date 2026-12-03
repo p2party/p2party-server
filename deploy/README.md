@@ -316,6 +316,29 @@ the state is unknown, keep workers stopped and perform forward recovery.
 
 The production playbook installs coturn with `stun-only` and verifies STUN binding. Its firewall admits connections on the discovery ports. A browser can learn its public endpoint here and use ICE to reach another browser. Restricted networks may require the participant to switch networks. [Upstream configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
 
+### Limited relay package
+
+The Noble build adds a fixed expiry and a shared bandwidth budget to coturn's
+REST credentials. The package reports `4.19.2-p2party2`. To repeat the
+measurement on a disposable Ubuntu host with `python3-aioice`, run
+`sudo unshare --net python3 deploy/coturn/test-rest-deadline.py /usr/bin/turnserver 900 --single-grant-capacity`.
+The script creates its own sockets and certificate inside the empty namespace.
+
+On 3 December 2026 the arm64 package (SHA-256
+`e175744310a660996df84a64a07bc5982f0843e9be51fc3d18faf65fb9c43ce4`)
+passed this test in one Ubuntu 24.04 VM. Two UDP and two TLS allocations
+shared a credential. Counting the four-byte TURN channel header, they offered
+48,000 bytes per second in each direction and delivered 32,000 each way in
+each of two measured seconds. All four fit in
+a relay with 32,000 bytes/s of total capacity. A second grant could allocate
+after the first group's allocations closed.
+
+A refresh three seconds before the 900-second deadline received three seconds.
+The test exchanged 45 messages in both directions near expiry. All five
+post-expiry attempts delivered zero payload, and a fresh grant carried data.
+These measurements cover the native package on the VM. Browser fallback and
+connections between physical networks require separate measurements.
+
 ## Upgrading to 0.2.0
 
 `deploy.yml` stops every 0.1.4 worker before it migrates, so no 0.1.4 worker

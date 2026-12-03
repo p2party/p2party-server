@@ -1,0 +1,200 @@
+Description: Bound every REST-authenticated allocation to the expiry in its username
+ Forward traffic and renew allocations only up to the original grant deadline.
+ Static long-term credentials and the upstream OAuth exchange keep their behavior.
+Author: p2party
+Forwarded: no
+
+--- a/src/apps/relay/userdb.c
++++ b/src/apps/relay/userdb.c
+@@ -555,7 +555,7 @@
+ 
+     /* Expired timestamps are rejected before any per-secret HMAC work (integrity is never
+        checked), so a replay flood cannot induce integrity computation. */
+-    if (turn_time_before(ts, ctime)) {
++    if (!ts || !turn_time_before(ctime, ts)) {
+       /* ts == 0 means the username carried no parseable timestamp, not an expired one. */
+       if (ts) {
+         *key_lookup = TURN_KEY_LOOKUP_EXPIRED;
+@@ -610,6 +610,10 @@
+                                                               ioa_network_buffer_get_size(nbh), key, pwdtmp,
+                                                               SHATYPE_DEFAULT) > 0) {
+ 
++                    /* Pass the authenticated REST deadline through the same callback as an OAuth deadline. */
++                    if (oauth_expiration_time) {
++                      *oauth_expiration_time = ts;
++                    }
+                     ret = 0;
+                   }
+                 } else {
+--- a/src/server/ns_turn_server.c
++++ b/src/server/ns_turn_server.c
+@@ -81,10 +81,10 @@
+   };
+ }
+ 
+-/* A token's limit is an absolute time, not a duration to grant again on Refresh. */
+-static turn_time_t oauth_remaining_lifetime(const ts_ur_super_session *ss) {
+-  if (!ss->oauth) {
+-    return 0;
++/* OAuth tokens and authenticated REST usernames carry an absolute deadline. */
++static turn_time_t credential_remaining_lifetime(const ts_ur_super_session *ss) {
++  if (!ss->oauth && !ss->oauth_expiration_time) {
++    return UINT32_MAX; /* A static long-term credential has no deadline. */
+   }
+   const uint64_t now = (uint64_t)time(NULL);
+   if (ss->oauth_expiration_time <= now) {
+@@ -1447,7 +1447,7 @@
+       }
+ 
+       lifetime =
+-          stun_adjust_allocate_lifetime(lifetime, *(server->max_allocate_lifetime), oauth_remaining_lifetime(ss));
++          stun_adjust_allocate_lifetime(lifetime, *(server->max_allocate_lifetime), credential_remaining_lifetime(ss));
+       uint64_t out_reservation_token = 0;
+ 
+       if (inc_quota(ss, username) < 0) {
+@@ -2053,7 +2053,7 @@
+                 lifetime = 0;
+               } else {
+                 lifetime = stun_adjust_allocate_lifetime(lifetime, *(server->max_allocate_lifetime),
+-                                                         oauth_remaining_lifetime(ss));
++                                                         credential_remaining_lifetime(ss));
+               }
+ 
+               if (af4c && refresh_relay_connection(server, orig_ss, lifetime, 0, 0, 0, err_code, AF_INET) < 0) {
+@@ -2146,7 +2146,7 @@
+         lifetime = 0;
+       } else {
+         lifetime =
+-            stun_adjust_allocate_lifetime(lifetime, *(server->max_allocate_lifetime), oauth_remaining_lifetime(ss));
++            stun_adjust_allocate_lifetime(lifetime, *(server->max_allocate_lifetime), credential_remaining_lifetime(ss));
+       }
+ 
+       if (!af4 && !af6) {
+@@ -3924,7 +3924,7 @@
+       }
+     }
+   }
+-  if (ss->oauth && !oauth_remaining_lifetime(ss)) {
++  if (!credential_remaining_lifetime(ss)) {
+     *err_code = 401;
+     return create_challenge_response(ss, tid, resp_constructed, err_code, reason, nbh, method);
+   }
+@@ -4942,6 +4942,39 @@
+   FUNCEND;
+ }
+ 
++/* The REST username expires on a wall-clock second. Arm the allocation timer
++ * at that instant even if a Refresh arrives a fraction of a second before it. */
++static bool arm_allocation_timer(turn_turnserver *server, ts_ur_super_session *ss, relay_endpoint_session *relay,
++                                 int family, uint32_t lifetime, int *err_code) {
++  int seconds = (int)lifetime;
++  int milliseconds = 0;
++  if (!ss->oauth && ss->oauth_expiration_time) {
++    struct timeval now;
++    if (evutil_gettimeofday(&now, NULL) != 0) {
++      *err_code = 500;
++      return false;
++    }
++    const int64_t remaining_ms =
++        ((int64_t)ss->oauth_expiration_time - now.tv_sec) * 1000 - (now.tv_usec + 999) / 1000;
++    if (remaining_ms <= 0) {
++      *err_code = 401;
++      return false;
++    }
++    if (remaining_ms < (int64_t)lifetime * 1000) {
++      seconds = (int)(remaining_ms / 1000);
++      milliseconds = (int)(remaining_ms % 1000);
++    }
++  }
++  ioa_timer_handle ev = set_ioa_timer(server->e, seconds, milliseconds, client_ss_allocation_timeout_handler, relay, 0,
++                                      "client_ss_allocation_timeout_handler");
++  if (!ev) {
++    *err_code = 508;
++    return false;
++  }
++  set_allocation_lifetime_ev(get_allocation_ss(ss), server->ctime + seconds + (milliseconds != 0), ev, family);
++  return true;
++}
++
+ static int create_relay_connection(turn_turnserver *server, ts_ur_super_session *ss, uint32_t lifetime,
+                                    int address_family, uint8_t transport, int even_port, uint64_t in_reservation_token,
+                                    uint64_t *out_reservation_token, int *err_code, const uint8_t **reason,
+@@ -4949,7 +4982,6 @@
+ 
+   if (server && ss && ss->client_socket && !ioa_socket_tobeclosed(ss->client_socket)) {
+ 
+-    allocation *a = get_allocation_ss(ss);
+     relay_endpoint_session *newelem = NULL;
+     ioa_socket_handle rtcp_s = NULL;
+     const bool multiplex_peer_udp = server->multiplex_peer_mode && transport == STUN_ATTRIBUTE_TRANSPORT_UDP_VALUE;
+@@ -5069,9 +5101,13 @@
+       lifetime = (uint32_t) * (server->max_allocate_lifetime);
+     }
+ 
+-    ioa_timer_handle ev = set_ioa_timer(server->e, lifetime, 0, client_ss_allocation_timeout_handler, newelem, 0,
+-                                        "client_ss_allocation_timeout_handler");
+-    set_allocation_lifetime_ev(a, server->ctime + lifetime, ev, get_ioa_socket_address_family(newelem->s));
++    if (!arm_allocation_timer(server, ss, newelem, get_ioa_socket_address_family(newelem->s), lifetime, err_code)) {
++      if (!multiplex_peer_udp) {
++        IOA_CLOSE_SOCKET(newelem->s);
++      }
++      IOA_CLOSE_SOCKET(rtcp_s);
++      return -1;
++    }
+ 
+     if (!multiplex_peer_udp) {
+       set_ioa_socket_session(newelem->s, ss);
+@@ -5088,7 +5124,6 @@
+   UNUSED_ARG(even_port);
+   UNUSED_ARG(in_reservation_token);
+   UNUSED_ARG(out_reservation_token);
+-  UNUSED_ARG(err_code);
+ 
+   allocation *a = get_allocation_ss(ss);
+ 
+@@ -5098,13 +5133,7 @@
+       lifetime = 1;
+     }
+ 
+-    ioa_timer_handle ev =
+-        set_ioa_timer(server->e, lifetime, 0, client_ss_allocation_timeout_handler, get_relay_session(a, family), 0,
+-                      "refresh_client_ss_allocation_timeout_handler");
+-
+-    set_allocation_lifetime_ev(a, server->ctime + lifetime, ev, family);
+-
+-    return 0;
++    return arm_allocation_timer(server, ss, get_relay_session(a, family), family, lifetime, err_code) ? 0 : -1;
+ 
+   } else {
+     return -1;
+@@ -5137,6 +5166,10 @@
+     }
+   }
+ 
++  /* A queued data event may run before the allocation timer. */
++  if (!ss->oauth && ss->oauth_expiration_time && !credential_remaining_lifetime(ss)) {
++    return -1;
++  }
+   const int ret = (int)ioa_network_buffer_get_size(in_buffer->nbh);
+   if (ret < 0) {
+     FUNCEND;
+@@ -5516,7 +5549,7 @@
+     return;
+   }
+ 
+-  if (ss->to_be_closed) {
++  if (ss->to_be_closed || (!ss->oauth && ss->oauth_expiration_time && !credential_remaining_lifetime(ss))) {
+     return;
+   }
+ 
+--- a/src/apps/relay/ns_ioalib_engine_impl.c
++++ b/src/apps/relay/ns_ioalib_engine_impl.c
+@@ -920,7 +920,7 @@
+                                int persist, const char *txt) {
+   ioa_timer_handle ret = NULL;
+ 
+-  if (e && cb && secs > 0) {
++  if (e && cb && (secs > 0 || (secs == 0 && ms > 0))) {
+ 
+     timer_event *te = (timer_event *)turn_malloc(sizeof(timer_event));
+ 

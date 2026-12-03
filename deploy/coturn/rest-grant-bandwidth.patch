@@ -1,0 +1,254 @@
+Description: Share the REST grant data rate between simultaneous allocations
+ Charge relayed data once in each direction across relay transports and threads.
+ Reserve upstream capacity once per grant, until all its allocations close.
+ The counters cover one UTC second and survive release of individual allocations.
+Author: p2party
+Forwarded: no
+
+--- a/src/apps/relay/userdb.h
++++ b/src/apps/relay/userdb.h
+@@ -62,6 +62,9 @@
+ 
+   vint total_current_allocs;
+   ur_string_map *alloc_counters;
++  ur_string_map *rest_grant_reservations;
++  ur_string_map *rest_grant_traffic;
++  time_t rest_grant_second;
+ };
+ 
+ struct _realm_params_t {
+@@ -167,6 +170,9 @@
+ const char *userdb_type_to_string(TURN_USERDB_TYPE t);
+ realm_params_t *get_realm(char *name);
+ void set_default_realm_name(char *realm);
++band_limit_t reserve_session_bps(ts_ur_super_session *ss, band_limit_t requested);
++void release_session_bps(ts_ur_super_session *ss);
++bool charge_rest_grant_traffic(ts_ur_super_session *ss, size_t bytes, bool from_client);
+ int change_total_quota(char *realm, int value);
+ int change_user_quota(char *realm, int value);
+ 
+--- a/src/apps/relay/userdb.c
++++ b/src/apps/relay/userdb.c
+@@ -120,7 +120,7 @@
+   static realm_params_t _default_realm_params = {1,
+                                                  {"\0", /* name */
+                                                   {0, 0, 0}},
+-                                                 {0, NULL}};
++                                                 {0, NULL, NULL, NULL, 0}};
+ 
+   /* init everything: */
+   TURN_MUTEX_INIT_RECURSIVE(&o_to_realm_mutex);
+@@ -130,6 +130,8 @@
+   realms = ur_string_map_create(NULL);
+   lock_realms();
+   default_realm_params_ptr->status.alloc_counters = ur_string_map_create(NULL);
++  default_realm_params_ptr->status.rest_grant_reservations = ur_string_map_create(free);
++  default_realm_params_ptr->status.rest_grant_traffic = ur_string_map_create(free);
+   unlock_realms();
+ }
+ 
+@@ -165,6 +167,9 @@
+       value = (ur_string_map_value_type)ret;
+       ur_string_map_put(realms, key, value);
+       ret->status.alloc_counters = ur_string_map_create(NULL);
++      ret->status.rest_grant_reservations = ur_string_map_create(free);
++      ret->status.rest_grant_traffic = ur_string_map_create(free);
++      ret->status.rest_grant_second = 0;
+       add_to_secrets_list(&realms_list, name);
+       unlock_realms();
+       return ret;
+@@ -729,6 +734,114 @@
+   return ret;
+ }
+ 
++/* The native capacity counter reserves in bytes/s. Reserve once for the grant
++ * and keep it until its last allocation ends, even across relay threads. */
++struct rest_grant_reservation {
++  ur_string_map *map;
++  band_limit_t rate;
++  unsigned allocations;
++  char username[];
++};
++
++band_limit_t reserve_session_bps(ts_ur_super_session *ss, band_limit_t requested) {
++  turn_turnserver *server = (turn_turnserver *)ss->server;
++  if (ss->oauth || !ss->oauth_expiration_time) {
++    return server->allocate_bps_func(requested, 1);
++  }
++  ur_string_map *map = get_realm(ss->realm_options.name)->status.rest_grant_reservations;
++  if (!map || !ss->quota_used || !ss->username[0]) {
++    return 0;
++  }
++  band_limit_t rate = 0;
++  ur_string_map_lock(map);
++  ur_string_map_value_type stored = NULL;
++  ur_string_map_get(map, (char *)ss->username, &stored);
++  struct rest_grant_reservation *grant = stored;
++  if (!grant) {
++    const size_t len = strlen((char *)ss->username) + 1;
++    grant = calloc(1, sizeof(*grant) + len);
++    if (grant) {
++      grant->map = map;
++      memcpy(grant->username, ss->username, len);
++      const band_limit_t limit = ss->realm_options.perf_options.max_bps;
++      grant->rate = server->allocate_bps_func(limit ? limit : requested, 1);
++      if (!grant->rate || !ur_string_map_put(map, grant->username, grant)) {
++        if (grant->rate) {
++          server->allocate_bps_func(grant->rate, 0);
++        }
++        free(grant);
++        grant = NULL;
++      }
++    }
++  }
++  if (grant) {
++    ++grant->allocations;
++    ss->rest_grant = grant;
++    rate = requested < grant->rate ? requested : grant->rate;
++  }
++  ur_string_map_unlock(map);
++  return rate;
++}
++
++void release_session_bps(ts_ur_super_session *ss) {
++  turn_turnserver *server = (turn_turnserver *)ss->server;
++  struct rest_grant_reservation *grant = ss->rest_grant;
++  if (!grant) {
++    server->allocate_bps_func(ss->bps, 0);
++    return;
++  }
++  ur_string_map *map = grant->map;
++  ur_string_map_lock(map);
++  ss->rest_grant = NULL;
++  if (--grant->allocations == 0) {
++    server->allocate_bps_func(grant->rate, 0);
++    ur_string_map_del(map, grant->username);
++  }
++  ur_string_map_unlock(map);
++}
++
++/* Each realm owns one current UTC second of counters. Closing an allocation
++ * cannot refill a grant, and UDP and TLS workers charge the same username. */
++bool charge_rest_grant_traffic(ts_ur_super_session *ss, size_t bytes, bool from_client) {
++  if (ss->oauth || !ss->oauth_expiration_time || !ss->bps) {
++    return true;
++  }
++  realm_status_t *status = &get_realm(ss->realm_options.name)->status;
++  ur_string_map *map = status->rest_grant_traffic;
++  if (!map || !ss->rest_grant || !ss->quota_used || !ss->username[0]) {
++    return false;
++  }
++  bool accepted = false;
++  ur_string_map_lock(map);
++  const time_t now = time(NULL);
++  if (now > status->rest_grant_second) {
++    ur_string_map_clean(map);
++    status->rest_grant_second = now;
++  }
++  if (now == status->rest_grant_second && (uint64_t)now < ss->oauth_expiration_time) {
++    ur_string_map_value_type stored = NULL;
++    ur_string_map_get(map, (char *)ss->username, &stored);
++    band_limit_t *counts = (band_limit_t *)stored;
++    if (!counts) {
++      counts = calloc(2, sizeof(*counts));
++      if (counts && !ur_string_map_put(map, (char *)ss->username, counts)) {
++        free(counts);
++        counts = NULL;
++      }
++    }
++    if (counts) {
++      band_limit_t *used = &counts[from_client ? 0 : 1];
++      const band_limit_t rate = ss->rest_grant->rate;
++      if (*used <= rate && bytes <= rate - *used) {
++        *used += bytes;
++        accepted = true;
++      }
++    }
++  }
++  ur_string_map_unlock(map);
++  return accepted;
++}
++
+ void release_allocation_quota(uint8_t *user, int oauth, uint8_t *realm) {
+   if (user) {
+     uint8_t *username = oauth ? (uint8_t *)turn_strdup("") : (uint8_t *)get_real_username((char *)user);
+--- a/src/server/ns_turn_server.c
++++ b/src/server/ns_turn_server.c
+@@ -35,6 +35,7 @@
+ #include "ns_turn_server.h"
+ 
+ #include "../apps/relay/ns_ioalib_impl.h"
++#include "../apps/relay/userdb.h"
+ #include "ns_turn_allocation.h"
+ #include "ns_turn_ioalib.h"
+ #include "ns_turn_maps.h"
+@@ -285,7 +286,7 @@
+ 
+     if (ss->bps) {
+       if (((turn_turnserver *)ss->server)->allocate_bps_func) {
+-        ((turn_turnserver *)ss->server)->allocate_bps_func(ss->bps, 0);
++        release_session_bps(ss);
+       }
+       ss->bps = 0;
+     }
+@@ -1462,7 +1463,7 @@
+             bps = max_bps;
+           }
+           if (bps && (ss->bps == 0)) {
+-            ss->bps = server->allocate_bps_func(bps, 1);
++            ss->bps = reserve_session_bps(ss, bps);
+             if (!(ss->bps)) {
+               *err_code = 486;
+               *reason = (const uint8_t *)"Allocation Bandwidth Quota Reached";
+@@ -3360,6 +3361,9 @@
+         set_df_on_ioa_socket(relay_s, set_df);
+ 
+         ioa_network_buffer_handle nbh = in_buffer->nbh;
++        if (!charge_rest_grant_traffic(ss, ioa_network_buffer_get_size(nbh), true)) {
++          return 0;
++        }
+         if (value && len > 0) {
+           const uint16_t offset = (uint16_t)(value - ioa_network_buffer_data(nbh));
+           ioa_network_buffer_add_offset_size(nbh, offset, 0, len);
+@@ -4644,6 +4648,9 @@
+       ioa_network_buffer_handle nbh = in_buffer->nbh;
+       const size_t in_size = ioa_network_buffer_get_size(nbh);
+ 
++      if (!charge_rest_grant_traffic(ss, in_size, true)) {
++        return 0;
++      }
+       /* Channel packets are always sent with DF=0: */
+       set_df_on_ioa_socket(relay_s, 0);
+ 
+@@ -5640,6 +5647,10 @@
+     TURN_LOG_FUNC(TURN_LOG_LEVEL_INFO, "Send data: 0x%x\n", (int)(nswap16(t[0])));
+   }
+ 
++  if (!charge_rest_grant_traffic(ss, ioa_network_buffer_get_size(nbh), false)) {
++    ioa_network_buffer_delete(server->e, nbh);
++    return;
++  }
+   write_client_connection(server, ss, nbh, in_buffer->recv_ttl - 1, in_buffer->recv_tos);
+ }
+ 
+--- a/src/server/ns_turn_session.h
++++ b/src/server/ns_turn_session.h
+@@ -165,6 +165,7 @@
+   turn_time_t mobile_transition_deadline; /* allocation session: promote/abort by this time */
+   /* Bandwidth */
+   band_limit_t bps;
++  struct rest_grant_reservation *rest_grant;
+   /* Allocation-gauge labels taken from the client socket when the allocation
+    * is created. Teardown reuses them: that socket can already be gone. */
+   SOCKET_TYPE prom_alloc_socket_type;
+--- a/src/apps/relay/mainrelay.c
++++ b/src/apps/relay/mainrelay.c
+@@ -2916,7 +2916,7 @@
+           printf("\n%s\n", Usage);
+           exit(0);
+         } else if (!strcmp(argv[i], "--version")) {
+-          printf("%s\n", TURN_SERVER_VERSION);
++          printf("%s-p2party2\n", TURN_SERVER_VERSION);
+           exit(0);
+         }
+       }
