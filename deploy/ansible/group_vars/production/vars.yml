@@ -13,6 +13,8 @@ signaling_ports: [3001]
 
 # Both blind discovery gateways share PostgreSQL admission and metering.
 rendezvous_gateway_ports: [5921, 5922]
+# The operator’s 3 December public HTTPS measurement supports three pairs.
+rendezvous_uplink_bps: 35218000
 
 app:
   user: p2party
