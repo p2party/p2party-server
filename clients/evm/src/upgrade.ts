@@ -5,9 +5,9 @@ import {
   payoutOutputId,
   PAYOUT_BYTE_BUDGET,
 } from "./payout.js";
-import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   bytes,
+  concatBytes,
   hex,
   heightTime,
   lengths,
@@ -142,7 +142,7 @@ export function parseUpgrade(wire: Uint8Array, chainId: Hex) {
     nonceHash,
     signature: wire.subarray(bodyEnd),
     message,
-    context: utf8ToBytes(claim ? claimTag : moveTag),
+    context: new TextEncoder().encode(claim ? claimTag : moveTag),
     genesisHash: claim ? hex(wire.subarray(35, 67)) : undefined,
     activationHeight: claim ? view.getBigUint64(67) : undefined,
   };

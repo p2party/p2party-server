@@ -1,6 +1,5 @@
 import { hasTransferHexLength, signatureSuites, type Suite } from "./suites.js";
 import { nativeHash, nativeKeccak, nativeOwner } from "../native/wallet.mjs";
-import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils.js";
 
 export type Hex = `0x${string}`;
 export type { Suite } from "./suites.js";
@@ -29,7 +28,36 @@ export type LocalSigner = {
   ) => Uint8Array | Promise<Uint8Array>;
 };
 
-export const hex = (data: Uint8Array): Hex => `0x${bytesToHex(data)}`;
+function requireBytes(data: Uint8Array) {
+  // A browser wallet can supply a typed array created in another realm.
+  if (
+    !ArrayBuffer.isView(data) ||
+    Object.prototype.toString.call(data) !== "[object Uint8Array]"
+  )
+    throw new TypeError("expected Uint8Array, got type=" + typeof data);
+}
+export function concatBytes(...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  let total = 0;
+  for (const array of arrays) {
+    requireBytes(array);
+    total += array.length;
+  }
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const array of arrays) {
+    result.set(array, offset);
+    offset += array.length;
+  }
+  return result;
+}
+export function hex(data: Uint8Array): Hex {
+  requireBytes(data);
+  if (typeof Uint8Array.prototype.toHex === "function")
+    return `0x${Uint8Array.prototype.toHex.call(data)}`;
+  let result = "0x";
+  for (const byte of data) result += byte.toString(16).padStart(2, "0");
+  return result as Hex;
+}
 export function bytes(value: unknown, length: number): Uint8Array {
   if (
     typeof value !== "string" ||
@@ -37,7 +65,13 @@ export function bytes(value: unknown, length: number): Uint8Array {
     !/^0x[0-9a-fA-F]+$/.test(value)
   )
     throw new Error(`Expected ${length} hex bytes`);
-  return hexToBytes(value.slice(2));
+  const digits = value.slice(2);
+  if (typeof Uint8Array.fromHex === "function")
+    return Uint8Array.fromHex(digits);
+  const result = new Uint8Array(length);
+  for (let i = 0; i < length; i++)
+    result[i] = Number.parseInt(digits.slice(i * 2, i * 2 + 2), 16);
+  return result;
 }
 export function quantity(value: unknown): bigint {
   if (

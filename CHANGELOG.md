@@ -1,5 +1,9 @@
 # Changelog
 
+## Ledger client 0.7.1-testnet.1
+
+The EVM client uses native typed arrays for wire bytes and TextEncoder for signing contexts. It has no runtime npm dependencies. Node 26 and current browsers use the built-in hex methods. Older browsers retain strict hex parsing. The package keeps the same ledger wire format and EVM hashes.
+
 ## [0.9.0] — 2026-12-02
 
 Named rooms can authenticate Ed25519, ML-DSA-65 or SLH-DSA-SHA2-192s over the same socket challenge. Operators can retire any suite at login. A schema migration preserves routing and membership for tagged signing identities across worker restarts. [Wire format and operator settings](README.md#signing-identities)
