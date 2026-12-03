@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.0] — 2026-12-03
+
+The introduction role now runs the signed stores inside the server and persists them in PostgreSQL. The migration preserves each store's key, signed checkpoints and opaque window bytes. Operators publish their roles in an Ed25519-signed HTTPS directory entry. A private invitation can choose two named operators, each responsible for one store. [Operator settings](README.md#operator-directory)
+
+New sponsored reservations use an occupancy-priced SHA-512 challenge and a measured seat limit. The current website can solve the challenge and recover after a capacity wait. Introduction workers can run without Hazel. An operator that enables a ledger can still offer paid checkout. Hosted TURN has its own activation setting. [Migration and release measurements](deploy/rendezvous/README.md)
+
 ## [0.9.0] — 2026-12-02
 
 Named rooms can authenticate Ed25519, ML-DSA-65 or SLH-DSA-SHA2-192s over the same socket challenge. Operators can retire any suite at login. A schema migration preserves routing and membership for tagged signing identities across worker restarts. [Wire format and operator settings](README.md#signing-identities)
