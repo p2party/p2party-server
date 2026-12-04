@@ -368,6 +368,6 @@ describe("per-socket generation", () => {
   test("the socket generation uses the release signaling protocol", async () => {
     const { SIGNALING_PROTOCOL_VERSION } =
       await import("../../src/utils/signalingProtocol");
-    expect(SIGNALING_PROTOCOL_VERSION).toBe(6);
+    expect(SIGNALING_PROTOCOL_VERSION).toBe(7);
   });
 });
