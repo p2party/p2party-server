@@ -334,7 +334,8 @@ export class Bookings {
     db: PoolClient,
     id: Buffer,
     key: string,
-    split?: SplitRole,
+    split: SplitRole | undefined,
+    ready: string[],
   ) {
     await db.query(
       "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=statement_timestamp()",
@@ -371,9 +372,34 @@ export class Bookings {
       ],
     );
     await db.query(
-      "UPDATE p2party_rendezvous.bookings SET admitted_at=now() WHERE id=$1 RETURNING pg_notify($2, encode(id,'hex'))",
-      [id, seatReadyChannel],
+      "UPDATE p2party_rendezvous.bookings SET admitted_at=now() WHERE id=$1",
+      [id],
     );
+    ready.push(id.toString("hex"));
+  }
+  /**
+   * Wake the requests waiting on these bookings or seats, once the
+   * transaction that changed them has committed (seatNotifications.ts).
+   *
+   * In its own transaction, committed asynchronously: PostgreSQL serializes
+   * the commits of notifying transactions together with their WAL flush, so a
+   * notification sent from the booking's own transaction held every gateway's
+   * and every signaling worker's notifying commit behind that flush (about
+   * 230 notifying commits a second with real flushes, against 26,000 to
+   * 30,000 committed asynchronously; 2026-12-04 scalability report). Nothing
+   * durable is written here: the seats and bookings committed synchronously
+   * before. A crash can lose this notification, which costs a waiting request
+   * its wake-up: it reads the same committed state at its next poll. A failed
+   * notification is dropped for the same reason.
+   */
+  private async notifyReady(ready: readonly string[]) {
+    if (ready.length === 0) return;
+    await this.pool
+      .query(
+        "SELECT set_config('synchronous_commit','off',true), pg_notify($1, ready) FROM unnest($2::text[]) AS ready",
+        [seatReadyChannel, ready],
+      )
+      .catch(() => undefined);
   }
   async reserve(
     key: string,
@@ -426,7 +452,8 @@ export class Bookings {
       );
       if (!existing.rowCount) await this.checkAdmission(this.pool, sponsored);
     }
-    return inTransaction(this.pool, async (db) => {
+    const ready: string[] = [];
+    const result = await inTransaction(this.pool, async (db) => {
       // Serialize the short booking decision across gateways. Data traffic never takes this lock.
       await db.query("SELECT pg_advisory_xact_lock(179246120,1)");
       const found = await db.query<Offer>(
@@ -505,7 +532,7 @@ export class Bookings {
             );
           // A paid reservation that neither party activated can be collected later.
           await this.checkAdmission(db);
-          await this.admit(db, id, key, splitRole);
+          await this.admit(db, id, key, splitRole, ready);
         }
       } else {
         if (offer.recipient) {
@@ -530,13 +557,15 @@ export class Bookings {
             };
         }
         if (!sponsored) await this.checkAdmission(db);
-        await this.admit(db, id, key, splitRole);
+        await this.admit(db, id, key, splitRole, ready);
       }
       return {
         price,
         participants: this.participants(key, splitRole),
       };
     });
+    await this.notifyReady(ready);
+    return result;
   }
   /** A host can wait for an invited browser without consuming two store seats
    * while the link is being shared. Only the checkout capability can look up
@@ -648,76 +677,78 @@ export class Bookings {
         410,
         "This invitation's time has ended. Ask for a new invitation.",
       );
-    return inTransaction(this.pool, async (db) => {
-      // Serialize admission for this booking across gateway processes. Read the
-      // seats in a subsequent statement so a concurrent commit is visible.
-      const booking = await db.query(
-        `SELECT b.id,b.split_role FROM p2party_rendezvous.bookings b
+    const ready: string[] = [];
+    const result = await inTransaction<StoreAccess | Waiting>(
+      this.pool,
+      async (db) => {
+        // Serialize admission for this booking across gateway processes. Read the
+        // seats in a subsequent statement so a concurrent commit is visible.
+        const booking = await db.query(
+          `SELECT b.id,b.split_role FROM p2party_rendezvous.bookings b
            JOIN p2party_rendezvous.seats s ON s.booking=b.id
           WHERE s.id=$1 FOR UPDATE OF b`,
-        [id],
-      );
-      if (!booking.rowCount) throw expired();
-      const bookingId = booking.rows[0].id;
-      const seats = await db.query<{
-        id: Buffer;
-        own: boolean;
-        live: boolean;
-        ready: boolean;
-        start_by: Date;
-        ends_at: Date | null;
-      }>(
-        `SELECT id, id=$2 AS own, COALESCE(ends_at,start_by)>statement_timestamp() AS live,
+          [id],
+        );
+        if (!booking.rowCount) throw expired();
+        const bookingId = booking.rows[0].id;
+        const seats = await db.query<{
+          id: Buffer;
+          own: boolean;
+          live: boolean;
+          ready: boolean;
+          start_by: Date;
+          ends_at: Date | null;
+        }>(
+          `SELECT id, id=$2 AS own, COALESCE(ends_at,start_by)>statement_timestamp() AS live,
                 ready_at>statement_timestamp()-interval '10 seconds' AS ready, start_by, ends_at
            FROM p2party_rendezvous.seats WHERE booking=$1 FOR UPDATE`,
-        [bookingId, id],
-      );
-      const own = seats.rows.find((s) => s.own);
-      const other = seats.rows.find((s) => !s.own);
-      if (!own?.live) throw expired();
-      let ends = own.ends_at;
-      if (!ends) {
-        if (together) {
-          if (!other?.live) throw expired();
-          if (!other.ends_at && !other.ready) {
-            await db.query(
-              "UPDATE p2party_rendezvous.seats SET ready_at=statement_timestamp() WHERE id=$1",
-              [id],
-            );
-            return { waiting: true, startBy: own.start_by.getTime() };
+          [bookingId, id],
+        );
+        const own = seats.rows.find((s) => s.own);
+        const other = seats.rows.find((s) => !s.own);
+        if (!own?.live) throw expired();
+        let ends = own.ends_at;
+        if (!ends) {
+          if (together) {
+            if (!other?.live) throw expired();
+            if (!other.ends_at && !other.ready) {
+              await db.query(
+                "UPDATE p2party_rendezvous.seats SET ready_at=statement_timestamp() WHERE id=$1",
+                [id],
+              );
+              return { waiting: true, startBy: own.start_by.getTime() };
+            }
           }
-        }
-        // Older clients activate one seat. A newer client joining an active
-        // seat can use only its remaining time. Retries never extend a grant.
-        const active = await db.query<{ ends_at: Date }>(
-          `UPDATE p2party_rendezvous.seats
+          // Older clients activate one seat. A newer client joining an active
+          // seat can use only its remaining time. Retries never extend a grant.
+          const active = await db.query<{ ends_at: Date }>(
+            `UPDATE p2party_rendezvous.seats
               SET ends_at=COALESCE(ends_at,$4::timestamptz,statement_timestamp()+$3*interval '1 second')
             WHERE booking=$1 AND ($2::bytea IS NULL OR id=$2) RETURNING ends_at`,
-          [
-            bookingId,
-            together ? null : id,
-            pilot.seconds,
-            together ? other?.ends_at : null,
-          ],
-        );
-        ends = active.rows[0].ends_at;
-        if (other)
-          await db.query("SELECT pg_notify($1,$2)", [
-            seatReadyChannel,
-            other.id.toString("hex"),
-          ]);
-        await db.query(
-          "UPDATE p2party_rendezvous.bookings SET used=true WHERE id=$1 AND NOT used",
-          [bookingId],
-        );
-      }
-      return {
-        endsAt: ends.getTime(),
-        tickets: (booking.rows[0].split_role ? [0] : [0, 1]).map((store) =>
-          ticket(seat, store),
-        ),
-      };
-    });
+            [
+              bookingId,
+              together ? null : id,
+              pilot.seconds,
+              together ? other?.ends_at : null,
+            ],
+          );
+          ends = active.rows[0].ends_at;
+          if (other) ready.push(other.id.toString("hex"));
+          await db.query(
+            "UPDATE p2party_rendezvous.bookings SET used=true WHERE id=$1 AND NOT used",
+            [bookingId],
+          );
+        }
+        return {
+          endsAt: ends.getTime(),
+          tickets: (booking.rows[0].split_role ? [0] : [0, 1]).map((store) =>
+            ticket(seat, store),
+          ),
+        };
+      },
+    );
+    await this.notifyReady(ready);
+    return result;
   }
   /** Atomically debit a bounded block before a gateway serves it. On restart
    * unused reserved bytes are discarded. Replica caches cannot overspend. */
