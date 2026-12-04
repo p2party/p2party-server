@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.12.0] — 2026-12-05
+
+One signaling service can run several processes on its port, and one process serves far more logins, joins and relayed frames. The wire protocol is unchanged: signaling protocol 7 and SDK 0.23.0 clients are served as before. [Several workers](README.md#several-workers)
+
+- `SIGNALING_WORKERS=N` runs N processes of the same program on one port with `SO_REUSEPORT`. They hand each other frames over Unix sockets in `SIGNALING_SIBLING_DIR` instead of PostgreSQL rows and NOTIFY. PostgreSQL's row and advisory locks fence one identity's sessions and one room's membership across them, as across any workers.
+- Logins verify on one libsodium WebAssembly instance per process instead of a new one each, and at most `MAX_LOGINS_IN_FLIGHT` (four per pooled connection) run at once; up to `MAX_QUEUED_LOGINS` (4,096) wait up to 3 s, and the rest close with 1013 so the SDK backs off. The worker lease renews on its own connection, so a saturated pool no longer fences a busy worker.
+- New identities and memberships are counted without a hot row and without a serializable scan of the identity table; the ceiling and the per-minute fleet limits hold exactly as before.
+- A relayed frame between two members held by one process, or by two linked processes of one host, needs no database query. Roster snapshots no longer depend on planner statistics. Sockets that close together release their claims in batches.
+- Routing rows and introduction seat wake-ups commit with `synchronous_commit` off; identities, memberships, claims, bookings and ledger records commit synchronously.
+
+### Migration
+
+`20261205000000_signaling_scale` adds `IdentityCount` (64 rows, filled from the current `Peer` count, kept by statement triggers on `Peer`) and a `shard` column in the primary key of `CreationWindow`. It runs in one transaction and can run again after an interruption. `deploy.yml` applies it with every worker stopped, as for every migration.
+
+### Deployment
+
+- `group_vars/production/vars.yml`: `signaling_workers: 3` (the signaling host is a CCX23 with 4 dedicated vCPUs and 16 GB; PostgreSQL has its own host), `signaling_max_connections: 2000` per worker (6,000 for the host, from 1,700), `signaling_nofile: 65536`.
+- `signaling.env.j2` sets `SIGNALING_WORKERS` and `MAX_CONNECTIONS`. `p2party-signaling.service.j2` adds `RuntimeDirectory=p2party-signaling-<port>` (mode 0700), `SIGNALING_SIBLING_DIR` pointing at it, `LimitNOFILE` and `KillMode=control-group`.
+- PostgreSQL connections: each worker holds its pool (`connection_limit`, 10), one routing and one lease connection, and four more with the ledger: 36 to 48 for three workers, within `max_connections` 100 with the gateways' 12.
+- New settings: `SIGNALING_WORKERS` (1–64, default 1), `SIGNALING_SIBLING_DIR` (set by the unit; a private temporary directory when unset with more than one worker), `MAX_LOGINS_IN_FLIGHT` (default four per pooled connection) and `MAX_QUEUED_LOGINS` (default 4,096). `introduce` and `relay` are refused with more than one worker.
+- Run `deploy.yml` as usual. Every worker of the service reports the first one's `serverId` in `/health`, so the existing health gates hold. A worker that starts while others are live waits 2 s before it accepts sockets.
+
 ## [0.11.1] — 2026-12-04
 
 When concurrent guests fill the introduction seats, the next sponsored guest can check again within five seconds. Finishing an opening frees its seats immediately. A waiting guest can reuse its admission proof.

@@ -198,8 +198,8 @@ This build speaks signaling protocol 7.
 Unproved sockets do no database work and cannot create durable peer records:
 the peer id a socket is bound to is derived from its public key alone, so the
 answer before the signature verdict is the same whether or not the key has an
-identity row. A successful signature is followed by a serializable database
-transaction before routing activation.
+identity row. A successful signature is followed by a database transaction
+before routing activation.
 
 Every stored row has that derived id. Servers before 0.1.4 stored random ids;
 migration `20261127000000_rekey_peers_to_derived_ids` re-keys every such row
@@ -251,6 +251,8 @@ and are counted in that process alone; with several workers, each has its own
 | `MAX_TRACKED_ADDRESSES`                            |    100000 | Worker | Entries in each address-key, aggregate and identity accounting table                                                              |
 | `MAX_TRACKED_COARSE_PREFIXES`                      |    150000 | Worker | Entries in the coarse-prefix accounting table, both pools' keys together                                                          |
 | `AUTHENTICATION_TIMEOUT_MS`                        |     15000 | Socket | Deadline for proof and routing activation                                                                                         |
+| `MAX_LOGINS_IN_FLIGHT`                             |  4 × pool | Worker | Logins verifying and committing at once (four per pooled connection: 40 at `connection_limit=10`); see "Login admission"          |
+| `MAX_QUEUED_LOGINS`                                |      4096 | Worker | Logins waiting for a turn, each at most 3 s; past it a login closes with 1013 at once                                             |
 | `MAX_SOCKET_BACKLOG_BYTES`                         |   1048576 | Socket | Server-originated bytes one socket may have queued and unread; at least 524288                                                    |
 | `MAX_QUEUED_INBOUND_BYTES`                         | 134217728 | Worker | Queued inbound bytes of all sockets together; past it the sockets over their fair share stop being read (see the per-socket FIFO) |
 | `ROSTER_SNAPSHOT_INTERVAL_MS`                      |      2000 | Worker | One membership snapshot per identity per interval, after a burst                                                                  |
@@ -330,15 +332,61 @@ liveness"), room membership and its limits, the identity ceiling and the two
 fleet creation backstops. The Worker limits above are not shared, and no
 source address, prefix or hash of one is ever written to the database.
 
-**Deployment requirement:** the proxy in front of the workers must route by a
-hash of the client's source address, so that one source always reaches the
-same worker (Caddy: `lb_policy client_ip_hash`). Then each source meets its
-per-source, per-aggregate and per-coarse-prefix limits in one worker, as
-documented. Without that routing, a source that reaches N workers gets each
-of those limits N times over (32 × N sockets and 60 × N upgrades a minute per
-address, and so on); only the Fleet limits still hold. Sockets of one
-identity may still reach different workers (a second tab from another
-address), which the routing claim fences: the newest session wins.
+**One service, several processes.** `SIGNALING_WORKERS=N` (1–64, default 1)
+makes one service run N processes of the same program on its one port. The
+process systemd starts serves first, then starts N − 1 copies of itself; all
+bind the port with `SO_REUSEPORT`, so on Linux the kernel spreads new
+connections over them and each runs its own event loop on its own core. It
+restarts a copy that exits (after 1 s, doubling with each exit within a
+minute, up to 30 s) and stops them all on SIGTERM; a copy whose first process
+is gone stops itself. Every worker of one service reports the first one's id
+as `serverId` in `/health`, so a health read through the proxy names the
+service a direct read on its port names. The roles that must run once per host,
+`introduce` and `relay`, are refused with N > 1: run them in their own
+service. Size N from the host's cores, leaving one for PostgreSQL when it
+shares the host and one for the proxy's TLS. The hosted deployment runs three
+on a 4-vCPU host whose PostgreSQL is elsewhere.
+
+**Siblings.** Processes that share `SIGNALING_SIBLING_DIR` (the service's
+runtime directory, which the systemd unit sets; a private temporary directory
+when it is unset and N > 1) listen there on `<serverId>.sock` and connect to
+each other. A frame for a peer whose claim names a sibling goes over that
+link instead of a `PendingSignal` row and a NOTIFY, and each sibling announces
+which identities' sockets it holds, so a relayed frame between two members
+held by two siblings is answered from memory, as within one process: the
+process holding the sender checks the sender's membership, the one holding
+the target checks the target's. Evictions take the same links. A sibling
+whose link is down, and every worker on another host, are reached through
+PostgreSQL, as before. The directory is the trust boundary: mode 0700, owned
+by the service's user.
+
+**Fencing.** One identity's sessions and one room's membership are fenced by
+PostgreSQL, whichever processes hold them: a login commits its claim only
+where the claim it read is still there (`peerIdentity.ts`), a join or leave
+locks the identity's row and checks that this socket still holds its claim,
+then takes the room's advisory lock (`membershipTransaction.ts`), and a socket
+whose claim another process took is evicted, over a sibling link at once or
+through PostgreSQL. The per-process queues of room mutations only keep one
+process's waiters from holding pool connections on those locks. A process
+answers a relayed frame for a target it holds from memory only while every
+live worker in the fleet is itself or a linked sibling (re-read every second);
+with a worker on another host live, it reads the target's claim, so a frame
+for a session that replaced the target there never reaches the replaced
+socket.
+
+**Sources and workers.** Behind one proxy address the kernel spreads a source's
+connections over the workers of a service at random, so each Worker limit
+applies per worker: a source that reaches N workers gets each of them N times
+over (32 × N sockets and 60 × N upgrades a minute per address, and so on),
+while each worker's own share of its table, its attempt rate and its memory
+are protected as before. Only the Fleet limits hold across them; the fleet
+creation backstops cap what the extra per-source allowance can create. Where
+that matters more than using the cores, run one process per port
+(`signaling_ports`) behind a proxy that routes by a hash of the client's
+address (Caddy: `lb_policy client_ip_hash`); then each source meets its
+limits in one worker, as documented. Sockets of one identity may still reach
+different workers (a second tab from another address), which the routing
+claim fences: the newest session wins.
 
 ### Creation budgets
 
@@ -348,11 +396,15 @@ worth: the address key's, its aggregate's and its coarse prefix's. There is no
 shared window whose start a set of sources can race for: twenty sources at
 full speed each take their own 6 identities and 30 memberships a minute and
 leave every other source's buckets full. As a backstop, PostgreSQL also counts
-each kind across the fleet, one row per kind and UTC minute
-(`CreationWindow`), charged by an upsert in the same transaction that creates
-the identity or the membership, so a creation that rolls back is not charged;
-the routing sweep deletes finished minutes. The database stores only the
-kind, the minute and the count. The backstops sit well
+each kind across the fleet per UTC minute (`CreationWindow`), charged by an
+upsert in the same transaction that creates the identity or the membership,
+so a creation that rolls back is not charged; the routing sweep deletes
+finished minutes. A minute is split into min(16, limit) shards whose caps add
+up to the limit: a connection charges its own shard and moves to another with
+room only when that one is full, so no more than the limit is ever charged,
+and a creation is refused only once every shard is full, while creations no
+longer queue on one row. The database stores only the kind, the minute, the
+shard and the count. The backstops sit well
 above the sources' own limits: 1,200 identities and 6,000 memberships a minute are reached only
 by 100 aggregates spread over 20 coarse prefixes at their full rates (1,200 /
 12 and / 60, 6,000 / 60 and / 300). PostgreSQL absorbs 100 membership inserts
@@ -370,6 +422,20 @@ memory and start full when the process starts.
 
 A first login refused by a creation budget, or by the identity ceiling below,
 closes with 1013 and reason `Identity admission capacity reached`.
+
+### Login admission
+
+A login costs a signature verification and a transaction on the request
+pool. At most `MAX_LOGINS_IN_FLIGHT` run at once in a worker, in arrival
+order; up to `MAX_QUEUED_LOGINS` more wait, each for at most 3 seconds. A
+login past both, or one whose wait runs out, is closed with 1013 and reason
+`Signaling server busy; retry`, as is one whose transaction could not get a
+pooled connection in time. The SDK backs off on its reconnect ladder (1, 2,
+4, 8, 15 and 30 s, each up to a quarter longer at random), which it resets
+only once a login succeeds, so a reconnect storm spreads itself out instead
+of queueing thousands of transactions behind the pool. Ed25519 proofs are
+verified by libsodium on one WebAssembly instance kept for the process, not a
+new one per login.
 
 ### Socket table
 
@@ -490,8 +556,15 @@ The server counts durable identities when admitting someone new. At the ceiling
 it can reclaim an expired identity only if its connection has closed, it
 belongs to no room, and it has no unexpired routing frame. Creation, the last
 authentication and the last disconnect must each precede the configured
-retention cutoff (90 days by default). The lookup and replacement happen
-inside the same serializable transaction. When healthy users occupy every
+retention cutoff (90 days by default). The count is kept by triggers on the
+identity table in 64 rows (`IdentityCount`), so reading it does not scan the
+table. It is read under an advisory lock, shared while the count is further
+below the ceiling than PostgreSQL's `max_connections` (creations then run
+side by side, and at most that many can be in flight), exclusive nearer the
+ceiling (one creation at a time, after every one in flight has ended): the
+ceiling holds exactly either way. The lookup and replacement happen inside the
+creation transaction, and the delete checks again that each identity it
+removes is still offline, in no room and expired. When healthy users occupy every
 slot, the newcomer receives a retryable 1013 close. An existing identity can
 still reconnect. With a lowered ceiling each transaction reclaims at most
 1,000 expired rows.
@@ -713,24 +786,27 @@ different one fails closed rather than negotiating. `version` comes from
 `package.json` at compile time, so the binary reports what it actually is
 rather than what a config file claims.
 
-`serverId` is fresh per process. The reference production runs one worker on
-port `3001`, so repeated calls report that one process id until it restarts.
-The deploy probes each process directly and then checks the same exact
-version, protocol, and process id through public Caddy before succeeding.
+`serverId` is fresh per service start. The reference production runs one
+service on port `3001` with three workers (`SIGNALING_WORKERS`), each
+answering with the first worker's id, so repeated calls report that one id
+until the service restarts. The deploy probes the port directly and then
+checks the same exact version, protocol, and id through public Caddy before
+succeeding.
 
-Several workers are supported: configure more than one `signaling_ports`
-entry, and the deploy probes every configured process directly and rejects
-duplicate process ids before checking the public route. See "Several
+Services on several ports are supported too: configure more than one
+`signaling_ports` entry, and the deploy probes every configured port directly
+and rejects duplicate ids before checking the public route. See "Several
 workers" for what is shared and the routing the proxy must do, and "Worker
 liveness" for how a worker that stops is recovered from.
 
 Each signaling worker reads `connection_limit` from `DATABASE_URL` (1–256,
-default 10). Budget that many PostgreSQL connections for its Prisma pool, one
-for routing notifications, and four more when the ledger is enabled. The
-startup schema check uses one short-lived connection and closes it before
-the serving pools start. At the default, two ledger-enabled workers can
-therefore use 30 serving connections in total. Reserve additional connections
-for migrations, administration and other services.
+default 10). Budget that many PostgreSQL connections for its request pool, one
+for routing notifications, one for its lease, and four more when the ledger is
+enabled, per worker. The startup schema check uses one short-lived connection
+and closes it before the serving pools start. At the default, three
+ledger-enabled workers can therefore use 48 serving connections in total.
+Reserve additional connections for migrations, administration and other
+services.
 
 The response carries no peer counts, room counts, or identities. It says which
 build is running and nothing about who is using it.
@@ -1178,7 +1254,7 @@ socket whose claim it replaced then closes the later socket while that one is
 still committing.
 
 The identity row and the routing claim are written by one statement in one
-serializable transaction, and the claim names its owner: the process
+transaction, and the claim names its owner: the process
 (`Peer.serverId`) and the socket (`Peer.socketGeneration`). A socket releases
 or restores only a claim that carries its own owner token, compared in the
 same statement, so a late release from a replaced socket cannot clear a
@@ -1207,10 +1283,13 @@ expired) with retryable code 1012, so the client claims again. See
 
 ### Worker liveness
 
-Every worker holds a lease: a `Worker` row it renews through the Prisma pool
-every `WORKER_HEARTBEAT_MS` (10 seconds), stamped with PostgreSQL's clock.
-The login transaction that writes a claim takes a share lock on that row and
-fails unless the lease is live.
+Every worker holds a lease: a `Worker` row it renews every
+`WORKER_HEARTBEAT_MS` (10 seconds), stamped with PostgreSQL's clock, on a
+connection of its own, so a renewal never waits behind the request pool: a
+login storm or a slow database that saturates the pool no longer fences a
+busy worker. The login transaction that writes a claim takes a key-share lock
+on that row and fails unless the lease is live; the lock keeps a sweeper from
+retiring the worker before the claim commits, but never holds up a renewal.
 A worker whose row was last renewed more than `WORKER_LEASE_MS` (30 seconds)
 ago by PostgreSQL's clock is expired. No worker's own clock decides another
 worker's liveness, and `pg_stat_activity` is not consulted.
@@ -1407,8 +1486,9 @@ and ends the start the same way. The Prisma pool that serves requests keeps no
 connect or statement timeout, as before. A 0.1.4 binary has no such check; never
 start one on a database past `20261127000000_rekey_peers_to_derived_ids`.
 
-Production sets `signaling_ports: [3001]`, one worker. Where several workers
-share a database, stop every worker of an older release before the first
+Production sets `signaling_ports: [3001]`, one service, with
+`signaling_workers: 3` processes on that port (see "Several workers"). Where
+several workers share a database, stop every worker of an older release before the first
 worker of this release starts, as the schema check requires anyway: the
 `20261128200000_worker_leases` migration gives every server id an older
 release left on a claim an expired lease, so the first sweep retires those
