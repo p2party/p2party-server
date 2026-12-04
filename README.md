@@ -1,6 +1,6 @@
 # p2party-server
 
-Hazel’s validator host can earn a test P2PARTY by supplying a timed two-person blind introduction. Both origins serve wallet RPC. Validator 1 orders transfers. Validator 2 replays them with the native verifier in its own PostgreSQL database and checks a forwarded payment before returning its receipt. Browsers can also reserve a sponsored introduction. The host can wait for a guest before their shared minute starts. The introduction role keeps each store’s signing key on its host and its signed chain in PostgreSQL. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
+A browser can reserve a sponsored two-person blind introduction. Operators can run the introduction role with PostgreSQL independently of Hazel. Operators who also enable Hazel payments can earn a test P2PARTY for an introduction. The hosted operator serves wallet RPC at both ledger origins. The ordering validator records transfers, and a replica replays them with the native verifier in its own PostgreSQL database before confirming a forwarded payment. The host can wait for a guest before their shared minute starts. The introduction role keeps each store’s signing key on its host and its signed chain in PostgreSQL. The operator, machine and voting weight are shared. [Operator deployment and limits](deploy/rendezvous/README.md) · [Blind chat](https://p2party.com/blind-chat/)
 
 A private group can use the same blind introduction for each new member or returning device. The client sends its signed group invitation and reply over the temporary encrypted connection. No named signaling registration is required. The hosted gateway can associate the two participants in each booking and see their connection times. [Room configurations and privacy](https://p2party.com/protocol/#private-groups)
 
@@ -18,14 +18,15 @@ Community voting is a separate ledger application under design. A cooperative co
 
 Hazel, originally Testnet 1, uses its existing genesis and switches payment rules automatically at height 4. The first ordinary payment from an older unit proves ownership and pays the recipient. Wallets may stay offline throughout. [Wire format, replay and prior art](src/ledger/v2/TESTNET1.md) · [Wallet](https://p2party.com/wallet/)
 
-The protocol-v7 signaling server for p2party WebRTC room meshes. It
-authenticates each WebSocket with a fresh signing challenge, coordinates room
+As of December 4, 2026, the hosted operator runs p2party-server v0.11.1.
+Its signaling role uses protocol 7 for WebRTC rooms. It authenticates each WebSocket with a fresh signing challenge, coordinates room
 membership, and forwards bounded WebRTC descriptions and ICE candidates only
 between authenticated peers in the same room.
 
-Application messages and files do not pass through this server. Their
-end-to-end encryption and per-message DataChannels live in
-[`p2party-js`](https://github.com/p2party/p2party-js).
+Browsers send end-to-end encrypted messages and files over WebRTC. If a direct
+connection fails, the hosted TURN role can relay messages and small files while
+the browsers retry the direct path. Rooms with scheduled cover wait for a direct
+connection. The browser implementation is in [p2party-js](https://github.com/p2party/p2party-js).
 
 Hazel can retire a spending signature in two steps. Stop new outputs to that suite, then allow time for holders to move units before spending closes. `demos_getSuitePolicy` publishes both heights. [Runtime policy and operator configuration](src/ledger/README.md#signature-suite-retirement)
 
@@ -39,11 +40,11 @@ Signaling workers keep their socket connections locally and record ownership in 
 
 ## Production and public testnet
 
-The ordering validator indexes the latest execution certificate for wallet receipt requests. With 4,096 synthetic checkpoint records, the warm lookup fell from 14.083 ms to 0.017 ms per call. The public Hazel signaling service serves its single-operator ledger on version 0.7.1. [Ordering benchmark and scope](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
+The ordering validator indexes the latest execution certificate for wallet receipt requests. With 4,096 synthetic checkpoint records, the warm lookup fell from 14.083 ms to 0.017 ms per call. On November 30, 2026, the public Hazel operator served its ledger with p2party-server 0.7.1. [Ordering benchmark and scope](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
 
 You can also run a four-validator P2PARTY network locally from this repository. Submit a signed native payment while the validators are running, follow it through ordering, and verify its receipt using your pinned committee. The local network creates its own genesis and uses disposable units. [Run the validators and verify a payment](tools/ordering/peer-network.md)
 
-On November 27, 2026, two browsers on the public site exchanged a message and verified every byte of a 32 KiB file over a direct connection, then repeated the check with TURN forced. Signaling uses protocol 5. The fleet ran Ubuntu 24.04.5 with kernel 6.8.0-151, Caddy 2.11.9, coturn 4.19.2 and PostgreSQL 19.0. [P2Party app](https://p2party.com) · [Signaling health](https://signaling.p2party.com/health) · [Deployment guide](deploy/README.md)
+On November 27, 2026, two browsers on the public site exchanged a message and verified every byte of a 32 KiB file over a direct connection, then repeated the check with TURN forced. Those browsers used signaling protocol 5. The fleet ran Ubuntu 24.04.5 with kernel 6.8.0-151, Caddy 2.11.9, coturn 4.19.2 and PostgreSQL 19.0. [P2Party app](https://p2party.com) · [Signaling health](https://signaling.p2party.com/health) · [Deployment guide](deploy/README.md)
 
 Release 0.2.1 introduced the live validator in the signaling process. Release 0.2.2 added expiry for offline signaling memberships. Release 0.2.3 exposes the canonical genesis fingerprint through `demos_getGenesisHash` for wallets and verifying replicas. P2Party Testnet 1 started with 128 valueless units and one operator ordering signed transfers. A grant at height 1 funded the same unit that ethers transferred with ML-DSA-65 at height 2 and viem transferred with SLH-DSA-SHA2-192s at height 3. Check the network identity and current height at `GET /rpc/health`. Wallets can query balances with ethers or viem, generate a fresh receive commitment and submit native post-quantum transfers. [Testnet health](https://signaling.p2party.com/rpc/health) · [Public testnet guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Request a test unit](https://github.com/p2party/p2party-js/issues/new) · [Browser wallet](https://p2party.com/wallet/) · [JavaScript wallet package](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.3.0-testnet.1.tgz) · [RPC methods](src/ledger/README.md)
 
@@ -55,7 +56,7 @@ A local proof-of-stake experiment now uses signed whole-unit bonds to weight dat
 
 For the trust assumptions, deployment evidence and work needed for independent validators, see the [roadmap](ROADMAP.md). The validator uses the [libdemos transfer codec](https://github.com/p2party/libdemos/tree/fc8db3f038a8f7200dd5b0b188cc5eeee9473459/ledger).
 
-Server 0.7.1 implements signaling protocol 5. It uses `@ondemos/core` 0.2.11 for the Ed25519 challenge that proves a peer holds its signaling key. `bun install --frozen-lockfile` fetches the binding from GitHub Releases and checks its SHA-512. Its validator accepts direct payments from existing units at Hazel height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
+The November 30 release used `@ondemos/core` 0.2.11 for the protocol-5 Ed25519 challenge that proved a peer held its signaling key. Its locked install fetched that binding from GitHub Releases and checked its SHA-512. Its validator accepted direct payments from existing units at Hazel height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
 
 ## Requirements
 
