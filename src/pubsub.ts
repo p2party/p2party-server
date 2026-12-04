@@ -150,7 +150,7 @@ const queueForServer = async (
       INSERT INTO "PendingSignal" (id, "createdAt", "targetServerId", "targetPeerId", kind, payload)
       SELECT gen_random_uuid(), now() AT TIME ZONE 'UTC', ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload}
       WHERE EXISTS (SELECT 1 FROM "Worker" WHERE "serverId"=${serverId}
-        AND "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond' FOR SHARE)
+        AND "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond' FOR KEY SHARE)
       RETURNING 1
     ), woken AS (
       SELECT pg_notify(${channelOf(serverId)}, '') FROM queued

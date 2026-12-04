@@ -1,4 +1,7 @@
+import pg from "pg";
+
 import type { ProcessPrismaClient } from "../prismaClient";
+import type { PostgresSslOptions } from "./ssl";
 import { SERVER_ID } from "../serverId";
 import { describeError } from "../utils/logError";
 import { SIGNALING_PROTOCOL_VERSION } from "../utils/signalingProtocol";
@@ -47,11 +50,19 @@ const SWEEP_PEERS = 8;
 type Query = Pick<ProcessPrismaClient, "$queryRaw">;
 type Database = Pick<ProcessPrismaClient, "$transaction" | "$queryRaw">;
 
+/**
+ * Require this worker's lease to be live, and keep it from being retired
+ * until the calling transaction ends. FOR KEY SHARE conflicts with the
+ * sweeper's FOR UPDATE and with the row's deletion, so no worker retires this
+ * one meanwhile, but not with the renewal's update of "lastSeenAt": a lease
+ * renewal never waits for a login or a queued frame to commit, however many
+ * are in flight (FOR SHARE made it wait for all of them).
+ */
 export async function requireLiveWorker(tx: Query, id: string) {
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT "serverId" AS id FROM "Worker" WHERE "serverId"=${id}
      AND "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond'
-     FOR SHARE`;
+     FOR KEY SHARE`;
   if (!rows.length) throw Error("Signaling worker lease expired");
 }
 
@@ -147,10 +158,119 @@ export async function retireWorker(db: Database, own?: string) {
   });
 }
 
+/** The statements a renewal runs; a dedicated connection in production. */
+export interface LeaseConnection {
+  /** Extend this worker's live lease; whether its row was still live. */
+  renew(serverId: string): Promise<boolean>;
+  /** Insert this worker's row as a fresh lease; whether it was inserted. */
+  acquire(serverId: string): Promise<boolean>;
+  close(): Promise<void>;
+}
+
+/** The pool itself as the lease connection: what tests that inject a fake use. */
+export const poolLeaseConnection = (db: Query): LeaseConnection => ({
+  renew: async (serverId) =>
+    (
+      await db.$queryRaw<
+        { id: string }[]
+      >`UPDATE "Worker" SET "lastSeenAt"=now()
+        WHERE "serverId"=${serverId} AND "lastSeenAt" > now()-${WORKER_LEASE_MS}*interval '1 millisecond'
+        RETURNING "serverId" AS id`
+    ).length > 0,
+  acquire: async (serverId) =>
+    (
+      await db.$queryRaw<
+        { id: string }[]
+      >`INSERT INTO "Worker"("serverId") VALUES(${serverId}) RETURNING "serverId" AS id`
+    ).length > 0,
+  close: async () => undefined,
+});
+
+/**
+ * The lease renewal's own PostgreSQL connection, as the LISTEN connection has
+ * its own (pubsub.ts). On the request pool a renewal waited behind every
+ * query queued there: a login storm or a slow database queued a thousand
+ * operations, the renewal waited past WORKER_SELF_FENCE_MS, and the worker
+ * fenced itself and closed every socket with 1012, which turned overload into
+ * a full disconnect and a reconnect storm. Here it waits only for the
+ * database. The connection is opened on first use and opened again after it
+ * fails; each statement is bounded by `timeoutMs`, so a hung one fails in
+ * time for the next heartbeat instead of holding it.
+ */
+export const dedicatedLeaseConnection = (
+  connection: { connectionString: string; ssl: PostgresSslOptions },
+  timeoutMs: number = WORKER_HEARTBEAT_MS,
+): LeaseConnection => {
+  let client: Promise<pg.Client> | undefined;
+  const open = (): Promise<pg.Client> => {
+    const opening = (client ??= (async () => {
+      const next = new pg.Client({
+        connectionString: connection.connectionString,
+        ssl: connection.ssl,
+        keepAlive: true,
+        connectionTimeoutMillis: timeoutMs,
+        query_timeout: timeoutMs,
+        statement_timeout: timeoutMs,
+        application_name: "p2party-worker-lease",
+      });
+      const lost = () => {
+        if (client === opening) client = undefined;
+        void next.end().catch(() => undefined);
+      };
+      next.on("error", lost);
+      next.on("end", lost);
+      try {
+        await next.connect();
+      } catch (error) {
+        lost();
+        throw error;
+      }
+      return next;
+    })());
+    return opening;
+  };
+  const run = async (sql: string, values: unknown[]): Promise<boolean> => {
+    const opening = open();
+    const db = await opening;
+    try {
+      return ((await db.query(sql, values)).rowCount ?? 0) > 0;
+    } catch (error) {
+      // A failed statement on a healthy connection leaves it usable, but a
+      // timeout may leave it mid-statement: start over on a fresh one.
+      if (client === opening) client = undefined;
+      void db.end().catch(() => undefined);
+      throw error;
+    }
+  };
+  return {
+    renew: (serverId) =>
+      run(
+        `UPDATE "Worker" SET "lastSeenAt"=now() WHERE "serverId"=$1
+           AND "lastSeenAt" > now()-$2::integer*interval '1 millisecond' RETURNING "serverId"`,
+        [serverId, WORKER_LEASE_MS],
+      ),
+    acquire: (serverId) =>
+      run(`INSERT INTO "Worker"("serverId") VALUES($1) RETURNING "serverId"`, [
+        serverId,
+      ]),
+    close: async () => {
+      const current = client;
+      client = undefined;
+      if (current) await (await current.catch(() => undefined))?.end();
+    },
+  };
+};
+
 /** A monotonic local timer stops a disconnected process earlier than its SQL
  * lease expires. Only PostgreSQL decides whether a remote owner has expired.
- * A renewal is credited at request start, never on a delayed response. */
-export async function startWorkerLease(db: Database, onFence: () => void) {
+ * A renewal is credited at request start, never on a delayed response. The
+ * renewal itself runs on `lease`, never queued behind the request pool;
+ * sweeps and retirements, which nothing waits on, use the pool. */
+export async function startWorkerLease(
+  db: Database,
+  onFence: () => void,
+  lease: LeaseConnection = poolLeaseConnection(db),
+) {
   let deadline = -Infinity,
     serving = false,
     stopped = false,
@@ -197,24 +317,16 @@ export async function startWorkerLease(db: Database, onFence: () => void) {
         }
       }
       const start = performance.now();
-      const result = active
-        ? await db.$queryRaw<
-            { id: string }[]
-          >`UPDATE "Worker" SET "lastSeenAt"=now()
-              WHERE "serverId"=${SERVER_ID} AND "lastSeenAt" > now()-${WORKER_LEASE_MS}*interval '1 millisecond'
-              RETURNING "serverId" AS id`
-        : await db.$queryRaw<
-            { id: string }[]
-          >`INSERT INTO "Worker"("serverId") VALUES(${SERVER_ID}) RETURNING "serverId" AS id`;
+      const renewed = active
+        ? await lease.renew(SERVER_ID)
+        : await lease.acquire(SERVER_ID);
       if (
-        !result.length ||
+        !renewed ||
         stopped ||
         performance.now() >= start + WORKER_SELF_FENCE_MS ||
         (active && !allowsTraffic())
       ) {
-        fenceNow(
-          result.length ? "renewed too late" : "expired in the database",
-        );
+        fenceNow(renewed ? "renewed too late" : "expired in the database");
         return;
       }
       deadline = start + WORKER_SELF_FENCE_MS;
@@ -251,7 +363,9 @@ export async function startWorkerLease(db: Database, onFence: () => void) {
       stopped = true;
       clearInterval(tick);
       clearInterval(watchdog);
-      return inFlight;
+      return Promise.resolve(inFlight).finally(() =>
+        lease.close().catch(() => undefined),
+      );
     },
   };
 }

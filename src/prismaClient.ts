@@ -1,6 +1,8 @@
 import { PrismaPg } from "@prisma/adapter-pg";
+import pg from "pg";
 
 import { postgresConnection } from "./db/ssl";
+import { requestPoolConnections } from "./db/poolSize";
 import databaseDeadlines from "./db/deadlines.json";
 
 import { PrismaClient } from "./generated/prisma/client/client";
@@ -36,19 +38,19 @@ if (!connectionString)
 // on the first query — the failure the LISTEN client hit, one layer along.
 const pgConnection = postgresConnection(connectionString);
 
-const limits = new URL(pgConnection.connectionString).searchParams.getAll(
-  "connection_limit",
+/** Connections in the request pool, from DATABASE_URL's connection_limit. */
+export const POOL_CONNECTIONS = requestPoolConnections(
+  pgConnection.connectionString,
 );
-if (
-  limits.length > 1 ||
-  (limits.length &&
-    (!/^[1-9][0-9]*$/.test(limits[0]!) || Number(limits[0]) > 256))
-)
-  throw new Error(
-    "DATABASE_URL connection_limit must be a single integer from 1 to 256",
-  );
-const adapter = new PrismaPg({
-  max: Number(limits[0] ?? 10),
+
+/**
+ * The request pool. Prisma runs its queries on it, and the hottest
+ * statements (the relay's membership read, src/utils/findRoomPeers.ts) run on
+ * it as plain SQL, without Prisma's query interpreter, so both share the same
+ * POOL_CONNECTIONS connections.
+ */
+export const pgPool = new pg.Pool({
+  max: POOL_CONNECTIONS,
   connectionString: pgConnection.connectionString,
   ssl: pgConnection.ssl,
   connectionTimeoutMillis: databaseDeadlines.poolAcquireMs,
@@ -57,6 +59,7 @@ const adapter = new PrismaPg({
   keepAlive: true,
   keepAliveInitialDelayMillis: databaseDeadlines.poolReadMs,
 });
+const adapter = new PrismaPg(pgPool);
 
 export { PrismaClient };
 

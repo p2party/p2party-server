@@ -29,7 +29,9 @@ import {
   activateVerifiedSocket,
   isCurrentVerifiedSocket,
   MALFORMED_PROTOCOL_CLOSE_CODE,
+  OVERLOADED_CLOSE_CODE,
 } from "./socketAuth";
+import { LOGIN_BUSY_REASON, loginGate } from "./loginGate";
 import { isExactPongMessage } from "./handlePong";
 import { evictReplacedClaim, wakePendingSignalDrain } from "../pubsub";
 import { describeError } from "./logError";
@@ -213,6 +215,55 @@ export const isBoundedPeersRequest = (
   );
 };
 
+/**
+ * Verify a socket's challenge response and, when it holds, commit its
+ * identity and claim and make it current. Runs inside a login gate turn.
+ */
+const authenticateChallenge = async (
+  ws: P2PartyWSClient,
+  msg: WebSocketMessageChallengeResponse,
+  events: P2PartyWSEvents,
+  signalingHost: string | undefined,
+  identityPolicy: SignalingIdentityPolicy | undefined,
+): Promise<void> => {
+  const authenticated = await handleChallenge(
+    msg.publicKey,
+    ws,
+    msg.challenge,
+    msg.signature,
+    { signalingHost, identityPolicy },
+  );
+  if (authenticated) {
+    if (ws.data.admission && !ws.data.admission.authenticate(msg.publicKey)) {
+      ws.data.isVerified = false;
+      ws.close(1013, "Identity admission limit reached");
+      return;
+    }
+    // Persist the identity and record which instance and socket now own it,
+    // in one transaction, so the other workers can route signals here
+    // instead of dropping them. Awaited: a peer that is routable before it is
+    // claimed is a lost signal. Only once that commits does this socket
+    // replace an older one for the same identity; until then that one keeps
+    // working.
+    const committed = await activateProvedSocket(ws);
+    if (!committed) return;
+    // activateVerifiedSocket re-checks exact registry ownership after the
+    // commit's await. No await belongs between that fence and these
+    // activation side effects.
+    sendBounded(ws, JSON.stringify(authenticated));
+    if (ws.data.authenticationTimeout)
+      clearTimeout(ws.data.authenticationTimeout);
+    ws.data.pingInterval = handleInterval(ws);
+    ws.data.admission?.current();
+    ws.data.becameCurrent = true;
+    events.open(ws);
+    // An older socket of this identity whose claim this commit took: on this
+    // instance registration closed it; on another one, that instance is told
+    // to.
+    await evictReplacedClaim(ws.data.peerId, committed.replaced);
+  }
+};
+
 const handleMessage = async (
   ws: P2PartyWSClient,
   message: P2PartyWSMsg,
@@ -327,44 +378,23 @@ const handleMessage = async (
           isHexadecimal(msg.challenge) &&
           msg.challenge.length === 64
         ) {
-          const authenticated = await handleChallenge(
-            msg.publicKey,
-            ws,
-            msg.challenge,
-            msg.signature,
-            { signalingHost, identityPolicy },
-          );
-          if (authenticated) {
-            if (
-              ws.data.admission &&
-              !ws.data.admission.authenticate(msg.publicKey)
-            ) {
-              ws.data.isVerified = false;
-              ws.close(1013, "Identity admission limit reached");
-              break;
-            }
-            // Persist the identity and record which instance and socket now
-            // own it, in one transaction, so the other workers can route
-            // signals here instead of dropping them. Awaited: a peer that is
-            // routable before it is claimed is a lost signal. Only once that
-            // commits does this socket replace an older one for the same
-            // identity; until then that one keeps working.
-            const committed = await activateProvedSocket(ws);
-            if (!committed) break;
-            // activateVerifiedSocket re-checks exact registry ownership after
-            // the commit's await. No await belongs between that fence and
-            // these activation side effects.
-            sendBounded(ws, JSON.stringify(authenticated));
-            if (ws.data.authenticationTimeout)
-              clearTimeout(ws.data.authenticationTimeout);
-            ws.data.pingInterval = handleInterval(ws);
-            ws.data.admission?.current();
-            ws.data.becameCurrent = true;
-            events.open(ws);
-            // An older socket of this identity whose claim this commit took:
-            // on this instance registration closed it; on another one, that
-            // instance is told to.
-            await evictReplacedClaim(ws.data.peerId, committed.replaced);
+          // Logins verify and commit a bounded number at a time; one past
+          // the gate's queue is told to back off (loginGate.ts).
+          if (!(await loginGate.acquire())) {
+            ws.close(OVERLOADED_CLOSE_CODE, LOGIN_BUSY_REASON);
+            break;
+          }
+          try {
+            if (ws.readyState !== 1) break;
+            await authenticateChallenge(
+              ws,
+              msg,
+              events,
+              signalingHost,
+              identityPolicy,
+            );
+          } finally {
+            loginGate.release();
           }
         } else {
           throw new MalformedProtocolMessage(

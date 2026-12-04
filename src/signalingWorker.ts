@@ -7,7 +7,8 @@ import type { LedgerRole } from "./ledger/role";
 import { requireSignalingHost } from "./utils/loginProof";
 import { P2PartyWS } from "./wsServer";
 import { prisma } from "./prismaClient";
-import { startWorkerLease } from "./db/workerLease";
+import { dedicatedLeaseConnection, startWorkerLease } from "./db/workerLease";
+import { postgresConnection } from "./db/ssl";
 import { startupDatabaseCheck } from "./db/schemaCheck";
 import { peerLogTag } from "./utils/logTag";
 import { reportUnauthenticatedClose } from "./utils/logCounters";
@@ -71,7 +72,15 @@ export async function startSignaling(
   // peer whose signals they silently drop. initPubSub throws rather than starting
   // degraded, because the degraded mode is invisible at runtime.
   let wsServer: P2PartyWS | undefined;
-  const workerLease = await startWorkerLease(prisma, () => wsServer?.fence());
+  // Renewed on its own connection, never behind the request pool: a saturated
+  // pool must not fence a worker that is merely busy (workerLease.ts).
+  const workerLease = await startWorkerLease(
+    prisma,
+    () => wsServer?.fence(),
+    dedicatedLeaseConnection(
+      postgresConnection(process.env.DATABASE_URL ?? ""),
+    ),
+  );
   await initPubSub();
   const roomRetention = startRoomRetention();
 
