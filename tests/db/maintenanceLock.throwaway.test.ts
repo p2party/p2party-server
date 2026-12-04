@@ -53,8 +53,8 @@ describeWithThrowawayPostgres("periodic deletes under an advisory lock", () => {
       [server],
     );
     await database.client.query(
-      `INSERT INTO "CreationWindow" (kind, minute, count)
-       VALUES ('identity', date_trunc('minute', now()) - interval '1 hour', 1)`,
+      `INSERT INTO "CreationWindow" (kind, minute, shard, count)
+       VALUES ('identity', date_trunc('minute', now()) - interval '1 hour', 0, 1)`,
     );
     const left = async () => [
       Number(

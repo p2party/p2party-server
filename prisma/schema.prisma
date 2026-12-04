@@ -107,10 +107,21 @@ model Worker {
 }
 
 /// Aggregate creation counters. No request or network identifiers are stored.
+/// One minute's count is split over shards whose caps add up to the limit
+/// (src/db/creationWindow.ts).
 model CreationWindow {
   kind   String   @db.VarChar(16)
   minute DateTime @db.Timestamptz()
+  shard  Int      @db.SmallInt
   count  Int
 
-  @@id([kind, minute])
+  @@id([kind, minute, shard])
+}
+
+/// The number of identity rows, kept by statement triggers on "Peer"
+/// (migration 20261205000000_signaling_scale) and spread over 64 rows, one
+/// per connection slot; only the sum is meaningful (src/db/identityCount.ts).
+model IdentityCount {
+  shard Int    @id @db.SmallInt
+  count BigInt
 }

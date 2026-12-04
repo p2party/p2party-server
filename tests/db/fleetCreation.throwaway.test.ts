@@ -41,7 +41,7 @@ describeWithThrowawayPostgres("shared creation budgets", () => {
       expect((await joinRoom(sessions[1]!, locations[3]!)).type).toBe("error");
       expect((await joinRoom(sessions[1]!, locations[1]!)).type).toBe("roomId");
       const counters = await db.client.query(
-        'SELECT kind,count FROM "CreationWindow" ORDER BY kind',
+        'SELECT kind, sum(count)::int AS count FROM "CreationWindow" GROUP BY kind ORDER BY kind',
       );
       expect(counters.rows).toEqual([
         { kind: "identity", count: 3 },

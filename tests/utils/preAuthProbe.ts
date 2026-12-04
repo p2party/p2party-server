@@ -47,6 +47,7 @@ const model = (name: string) =>
         async (args?: {
           where?: { publicKey?: string };
           update?: Partial<Row>;
+          data?: Partial<Row>;
         }) => {
           calls.push(`${name}.${String(operation)}`);
           const row = stored.get(args?.where?.publicKey ?? "");
@@ -54,8 +55,10 @@ const model = (name: string) =>
           if (name === "peer" && operation === "findUnique")
             return row ? { ...row } : null;
           // The login's identity commit: write its claim onto the row.
-          if (name === "peer" && operation === "upsert" && row)
-            Object.assign(row, args?.update);
+          if (name === "peer" && operation === "updateMany" && row) {
+            Object.assign(row, args?.data);
+            return { count: 1 };
+          }
           return null;
         },
     },
@@ -87,6 +90,14 @@ const recordingPrisma = new Proxy(
 mock.module(`${src}prismaClient.ts`, () => ({
   prisma: recordingPrisma,
   PrismaClient: class {},
+  POOL_CONNECTIONS: 10,
+  // The plain-SQL pool records its queries as the model calls are recorded.
+  pgPool: {
+    query: async (query: { name?: string }) => {
+      calls.push(`pgPool.${query.name ?? "query"}`);
+      return { rows: [] };
+    },
+  },
 }));
 
 const { provisionalPeerId } = await import(`${src}utils/peerIdentity.ts`);

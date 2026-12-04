@@ -2,6 +2,10 @@ import { isSigningIdentity } from "./signalingIdentity";
 import { createHash } from "node:crypto";
 import { prisma as sharedPrisma } from "../prismaClient";
 import { chargeCreation } from "../db/creationWindow";
+import {
+  countIdentitiesForCreation,
+  IdentityCountNearCeiling,
+} from "../db/identityCount";
 import { requireLiveWorker } from "../db/workerLease";
 import { PENDING_SIGNAL_MAX_AGE_MS } from "../pubsub";
 import { createIntervalReport } from "./logCounters";
@@ -71,6 +75,17 @@ export interface IdentityCommit {
   replaced: RoutingClaim | null;
 }
 
+/**
+ * The claim an identity commit read changed before its write: another
+ * session of the identity committed in between. Retried like a
+ * serialization failure; the next attempt reads the new claim and replaces it.
+ */
+export class ClaimChanged extends Error {
+  constructor() {
+    super("Routing claim changed during the identity commit");
+  }
+}
+
 /** The driver adapter's description of a PostgreSQL failure. */
 interface AdapterCause {
   kind?: unknown;
@@ -96,9 +111,26 @@ export const isWriteConflict = (error: unknown): boolean => {
     cause?.originalCode === "40001" ||
     cause?.originalCode === "40P01";
   return (
+    error instanceof ClaimChanged ||
     ["40001", "40P01", "P2034", "P2002"].includes(String(failure?.code)) ||
     conflicted(failure?.cause) ||
     conflicted(failure?.meta?.driverAdapterError?.cause)
+  );
+};
+
+/**
+ * Whether a failed identity commit never got a database connection in time:
+ * the pool's acquire timeout, or Prisma's transaction start timeout (P2028).
+ * That is load, not a fault of the socket, so it closes with 1013 and the
+ * client backs off, instead of a bare close it retries at once.
+ */
+export const isPoolTimeout = (error: unknown): boolean => {
+  const failure = error as { code?: unknown; message?: unknown } | null;
+  return (
+    String(failure?.code) === "P2028" ||
+    /timeout exceeded when trying to connect|Unable to start a transaction in the given time/i.test(
+      String(failure?.message ?? ""),
+    )
   );
 };
 
@@ -152,7 +184,14 @@ export const replaceInactiveIdentities = async (
       ORDER BY p."lastPing", p.id
       LIMIT ${count}
     ), removed AS (
-      DELETE FROM "Peer" p USING victims v WHERE p.id = v.id RETURNING 1
+      -- Checked again on the row the delete locks: an identity that logged in
+      -- or joined a room since the read above is not removed.
+      DELETE FROM "Peer" p USING victims v WHERE p.id = v.id
+        AND p."serverId" IS NULL
+        AND p."updatedAt" < (now() AT TIME ZONE 'UTC') - ${RETENTION_MS}::double precision * interval '1 millisecond'
+        AND p."lastPing" < floor(extract(epoch FROM now()) * 1000)::bigint - ${RETENTION_MS}::bigint
+        AND NOT EXISTS (SELECT 1 FROM "_PeerRooms" m WHERE m."A" = p.id)
+      RETURNING 1
     )
     SELECT count(*) AS removed FROM removed`;
   return Number(rows[0]?.removed ?? 0);
@@ -160,7 +199,16 @@ export const replaceInactiveIdentities = async (
 
 /**
  * Persist the identity and write this socket's routing claim, in one
- * serializable transaction, only after signature verification.
+ * read-committed transaction, only after signature verification.
+ *
+ * The claim it replaces is read, then overwritten only where the row still
+ * carries that claim; a session of the identity that committed in between
+ * fails that write (ClaimChanged) and the commit is tried again, so the claim
+ * reported as replaced is the one actually overwritten. Two first logins of
+ * one key race on the insert: one fails on the unique key and is tried again
+ * as a returning identity. The identity ceiling is enforced by
+ * countIdentitiesForCreation (src/db/identityCount.ts), without a scan of the
+ * table and without serialization failures.
  *
  * Nothing about a stored row's id is read or written for an existing
  * identity: the migration 20261127000000_rekey_peers_to_derived_ids gave every
@@ -183,6 +231,11 @@ export const createPersistVerifiedIdentity =
     checkWorker?: typeof requireLiveWorker,
     chargeFleet?: typeof chargeCreation,
     makeRoom = replaceInactiveIdentities,
+    countIdentities: (
+      tx: Parameters<typeof replaceInactiveIdentities>[0] &
+        Pick<ProcessPrismaClient, "peer">,
+      max: number,
+    ) => Promise<number> = (tx) => tx.peer.count(),
   ) =>
   async (ws: P2PartyWSClient): Promise<IdentityCommit | false> => {
     if (!ws.data.isVerified || ws.readyState !== 1) return false;
@@ -214,9 +267,8 @@ export const createPersistVerifiedIdentity =
                 throw new IdentityAdmissionRefused(IDENTITY_ADMISSION_REFUSED);
               charged = true;
             }
-            // Enforce the hard cap in the serializable creation transaction.
-            // TODO(perf-server): measure replacing the serializable identity count.
-            let identities = await transaction.peer.count();
+            // Enforce the hard cap in the creation transaction.
+            let identities = await countIdentities(transaction, maxIdentities);
             // At capacity, reclaim only expired identities with no memberships
             // or live queued signals. Returning identities bypass this branch.
             if (identities >= maxIdentities) {
@@ -235,17 +287,28 @@ export const createPersistVerifiedIdentity =
           }
           if (!ws.data.isVerified || ws.readyState !== 1)
             throw new Error("Authentication socket closed");
-          await transaction.peer.upsert({
-            where: { publicKey },
-            update: { lastPing: at, serverId, socketGeneration },
-            create: {
+          if (existing) {
+            const { count } = await transaction.peer.updateMany({
+              where: {
+                publicKey,
+                serverId: existing.serverId,
+                socketGeneration: existing.socketGeneration,
+              },
+              data: { lastPing: at, serverId, socketGeneration },
+            });
+            if (count === 0) throw new ClaimChanged();
+          } else {
+            // A new row is created with the id derived from its key; an
+            // existing row's id is never written (see above).
+            const row = {
               id: peerId,
               publicKey,
               lastPing: at,
               serverId,
               socketGeneration,
-            },
-          });
+            };
+            await transaction.peer.create({ data: row });
+          }
           return {
             created: !existing,
             replaced: existing?.serverId
@@ -256,7 +319,7 @@ export const createPersistVerifiedIdentity =
               : null,
           };
         },
-        { isolationLevel: "Serializable" },
+        { isolationLevel: "ReadCommitted" },
       );
 
     try {
@@ -273,6 +336,11 @@ export const createPersistVerifiedIdentity =
           commit = await attempt();
           break;
         } catch (error) {
+          // The count found the ceiling within reach under the shared lock:
+          // again at once, under the exclusive one.
+          if (error instanceof IdentityCountNearCeiling) continue;
+          if (isPoolTimeout(error))
+            throw new OverloadRefusal("Signaling server busy; retry");
           if (!isWriteConflict(error)) throw error;
           const remaining = deadline - performance.now();
           if (remaining <= 0) throw error;
@@ -304,6 +372,7 @@ export const persistVerifiedIdentity = createPersistVerifiedIdentity(
   requireLiveWorker,
   chargeCreation,
   replaceInactiveIdentities,
+  countIdentitiesForCreation,
 );
 
 /**

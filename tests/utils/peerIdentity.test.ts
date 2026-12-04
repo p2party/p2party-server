@@ -116,37 +116,52 @@ const peerTable = (rows: PeerRow[]) => {
       rows.splice(0, rows.length, ...kept);
       return { count };
     },
-    upsert: async ({
+    // The commit overwrites a claim only where the row still carries the one
+    // it read (updateMany), and inserts a new identity with create.
+    updateMany: async ({
       where,
-      update,
-      create,
+      data,
     }: {
-      where: { publicKey: string };
-      update: Record<string, unknown>;
-      create: {
+      where: {
+        publicKey?: string;
+        id?: string;
+        serverId?: string | null;
+        socketGeneration?: string | null;
+      };
+      data: Record<string, unknown>;
+    }) => {
+      // An existing row keeps its id: nothing per connection rewrites it.
+      expect(Object.keys(data).sort()).toEqual([
+        "lastPing",
+        "serverId",
+        "socketGeneration",
+      ]);
+      const existing = rows.find(
+        (row) =>
+          row.publicKey === where.publicKey &&
+          row.serverId === where.serverId &&
+          (row.socketGeneration ?? null) === where.socketGeneration,
+      );
+      if (!existing) return { count: 0 };
+      existing.serverId = data.serverId as string;
+      existing.socketGeneration = data.socketGeneration as string;
+      existing.updatedAt = new Date(NOW);
+      return { count: 1 };
+    },
+    create: async ({
+      data,
+    }: {
+      data: {
         id: string;
         publicKey: string;
         serverId: string;
         socketGeneration: string;
       };
     }) => {
-      // An existing row keeps its id: nothing per connection rewrites it.
-      expect(Object.keys(update).sort()).toEqual([
-        "lastPing",
-        "serverId",
-        "socketGeneration",
-      ]);
-      const existing = rows.find(
-        ({ publicKey }) => publicKey === where.publicKey,
-      );
-      if (existing) {
-        existing.serverId = update.serverId as string;
-        existing.socketGeneration = update.socketGeneration as string;
-        existing.updatedAt = new Date(NOW);
-        return existing;
-      }
+      if (rows.some(({ publicKey }) => publicKey === data.publicKey))
+        throw Object.assign(new Error("unique constraint"), { code: "P2002" });
       const row = {
-        ...create,
+        ...data,
         createdAt: new Date(NOW),
         updatedAt: new Date(NOW),
         rooms: 0,
@@ -256,7 +271,7 @@ describe("proof-gated durable identity", () => {
     expect(await persist(closed)).toBe(false);
   });
 
-  test("new identity capacity is checked in the same serializable transaction as insertion", async () => {
+  test("new identity capacity is checked in the same read-committed transaction as insertion", async () => {
     let count = 0,
       writes = 0,
       isolation = "";
@@ -274,7 +289,7 @@ describe("proof-gated durable identity", () => {
             // Near the cap the path first looks for prunable identities.
             findMany: async () => [],
             deleteMany: async () => ({ count: 0 }),
-            upsert: async () => {
+            create: async () => {
               writes++;
             },
           },
@@ -286,7 +301,7 @@ describe("proof-gated durable identity", () => {
       created: true,
       replaced: null,
     });
-    expect(isolation).toBe("Serializable");
+    expect(isolation).toBe("ReadCommitted");
     expect(writes).toBe(1);
     count = 2;
     await expect(persist(socket(true))).rejects.toThrow("capacity");
@@ -411,8 +426,8 @@ describe("proof-gated durable identity", () => {
             run({
               peer: {
                 ...tx.peer,
-                upsert: async (args: unknown) => {
-                  await tx.peer.upsert!(args);
+                create: async (args: unknown) => {
+                  await tx.peer.create!(args);
                   throw Object.assign(new Error("claim write failed"), {
                     code: "P1017",
                   });
@@ -468,9 +483,9 @@ describe("proof-gated durable identity", () => {
               peer: {
                 ...tx.peer,
                 findUnique: async () => null,
-                upsert: async () => {
-                  throw Object.assign(new Error("write conflict"), {
-                    code: "P2034",
+                create: async () => {
+                  throw Object.assign(new Error("unique constraint"), {
+                    code: "P2002",
                   });
                 },
               },

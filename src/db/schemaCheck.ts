@@ -26,6 +26,7 @@ export const BUILD_MIGRATIONS: readonly string[] = [
   "20261204000000_sha512_peer_route_ids",
   "20261204000100_retire_signaling_v5_rooms",
   "20261204000200_retire_signaling_v6_rooms",
+  "20261205000000_signaling_scale",
 ];
 
 /**
