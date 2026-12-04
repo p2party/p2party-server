@@ -117,7 +117,7 @@ const relayRun = async (paused: boolean): Promise<RelayRun> => {
           toPeerId: to.id.peerId,
           roomId,
           description: { type: "offer", sdp: largeSdp },
-          protocolVersion: 6,
+          protocolVersion: 7,
         });
       }
       if (++ticks % 4 !== 0) return;
@@ -127,7 +127,7 @@ const relayRun = async (paused: boolean): Promise<RelayRun> => {
         toPeerId: reader!.id.peerId,
         roomId,
         description: { type: "offer", sdp: "v=0" },
-        protocolVersion: 6,
+        protocolVersion: 7,
       });
       readerSent++;
     }, 25);
@@ -226,7 +226,7 @@ describeWithThrowawayPostgres("slow readers", () => {
         fromPeerId,
         roomId,
         rosterRequestId: crypto.randomUUID(),
-        protocolVersion: 6,
+        protocolVersion: 7,
       });
       const pongs = setInterval(() => {
         for (const attacker of attackers)
@@ -313,7 +313,7 @@ describeWithThrowawayPostgres("slow readers", () => {
             toPeerId: receiver!.id.peerId,
             roomId,
             description: { type: "offer", sdp: largeSdp },
-            protocolVersion: 6,
+            protocolVersion: 7,
           });
       }, 100);
       const flooded = Date.now();

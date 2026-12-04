@@ -125,7 +125,7 @@ describe("per-socket generation", () => {
       peers: { id: string; publicKey: string; socketGeneration?: string }[];
       protocolVersion: number;
     };
-    expect(frame.protocolVersion).toBe(6);
+    expect(frame.protocolVersion).toBe(7);
     expect(frame.peers[0]!.socketGeneration).toBe(
       "11111111-1111-4111-8111-111111111111",
     );
@@ -168,7 +168,7 @@ describe("per-socket generation", () => {
         fromPeerId: PEER_A_ID,
         toPeerId: PEER_B_ID,
         labels: ["main"],
-        protocolVersion: 6,
+        protocolVersion: 7,
       } as never,
     );
 
@@ -234,7 +234,7 @@ describe("per-socket generation", () => {
         fromPeerId: PEER_A_ID,
         toPeerId: PEER_B_ID,
         labels: ["main"],
-        protocolVersion: 6,
+        protocolVersion: 7,
       } as never,
     );
 
@@ -347,7 +347,7 @@ describe("per-socket generation", () => {
         fromPeerId: PEER_A_ID,
         toPeerId: PEER_B_ID,
         labels: ["main"],
-        protocolVersion: 6,
+        protocolVersion: 7,
       } as never,
     );
 

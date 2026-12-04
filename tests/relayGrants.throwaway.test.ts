@@ -178,7 +178,7 @@ for (const withBinary of [false, true]) {
         expect((await post("activate", seat)).status).toBe(200);
         const frame = {
           fromPeerId: member.id.peerId,
-          protocolVersion: 6,
+          protocolVersion: 7,
           requestId: randomUUID(),
         };
         if (withBinary) {
@@ -279,7 +279,7 @@ local(
       generation = randomUUID();
     const frame = {
       fromPeerId: randomUUID(),
-      protocolVersion: 6,
+      protocolVersion: 7,
       requestId: randomUUID(),
     };
     try {

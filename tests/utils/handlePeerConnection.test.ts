@@ -70,7 +70,7 @@ describe("peer connection target fencing", () => {
       fromPeerId: SOURCE_ID,
       toPeerId: TARGET_ID,
       labels: ["main"],
-      protocolVersion: 6,
+      protocolVersion: 7,
     };
     const handle = createHandlePeerConnection(prisma, {
       clients,

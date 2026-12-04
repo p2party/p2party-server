@@ -60,7 +60,7 @@ const description = (from: Session, to: Session, roomId: string) => ({
   toPeerId: to.id.peerId,
   roomId,
   description: { type: "offer", sdp: "v=0\r\n" + "a".repeat(FRAME_CHARS) },
-  protocolVersion: 6,
+  protocolVersion: 7,
 });
 
 describeWithThrowawayPostgres("the inbound queue in a database stall", () => {

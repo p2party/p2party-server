@@ -131,7 +131,7 @@ const live = await new Promise<WebSocket>((resolve, reject) => {
             loginProof(`127.0.0.1:${port}`, frame.challenge!),
             loginKeys.privateKey,
           ).toString("hex"),
-          protocolVersion: 6,
+          protocolVersion: 7,
         }),
       );
     if (frame.type === "challenge") resolve(ws);
@@ -173,7 +173,7 @@ const observe = (key: string) =>
             publicKey: key,
             challenge: frame.challenge,
             signature: "ef".repeat(64),
-            protocolVersion: 6,
+            protocolVersion: 7,
           }),
         );
     };

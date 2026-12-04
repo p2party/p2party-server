@@ -58,7 +58,7 @@ test("the opening challenge discloses no identity and binds only a nonce", () =>
     {
       type: "authChallenge",
       challenge: expect.stringMatching(/^[0-9a-f]{64}$/),
-      protocolVersion: 6,
+      protocolVersion: 7,
     },
   ]);
   expect(ws.closeArgs).toEqual([]);

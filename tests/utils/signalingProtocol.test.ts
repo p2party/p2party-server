@@ -17,9 +17,10 @@ const isBoundedDescription = (value: unknown) =>
 const isBoundedCandidate = (value: unknown) =>
   relayedCandidate(value) !== undefined;
 
-describe("protocol-v6 signaling boundary", () => {
-  test("accepts only exact version 6", () => {
-    expect(isSupportedProtocol(6)).toBe(true);
+describe("protocol-v7 signaling boundary", () => {
+  test("accepts only exact version 7", () => {
+    expect(isSupportedProtocol(7)).toBe(true);
+    expect(isSupportedProtocol(6)).toBe(false);
     expect(isSupportedProtocol(5)).toBe(false);
     expect(isSupportedProtocol(4)).toBe(false);
     expect(isSupportedProtocol(2)).toBe(false);

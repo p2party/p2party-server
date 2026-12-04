@@ -2,7 +2,7 @@
 
 ## [0.11.0] — 2026-12-04
 
-Signaling protocol 6 requires SDK 0.20.0. Existing Ed25519 accounts retain their keys. New post-quantum account identifiers commit to the suite and full signing key with SHA-512. Compact post-quantum identifiers are retired. The migration clears old signaling rooms and queued frames. Members create a new invitation.
+Signaling protocol 7 requires SDK 0.21.0 for named rooms. Existing Ed25519 accounts retain their keys. New post-quantum account identifiers commit to the suite and full signing key with SHA-512. Compact post-quantum identifiers are retired. The migration clears old signaling rooms and queued frames. Members create a new invitation.
 
 Introduction store protocol 2 starts a new checkpoint chain under each existing store's signing key. The server archives the original public checkpoint bytes and signs a SHA-512 commitment to the last one. Private window records follow the existing retention schedule. Checkout and seat lookup, native worker verification and release artifact pins use SHA-512. The paid role checks for outstanding older checkouts before starting. [Cutover and public evidence](deploy/rendezvous/README.md#store-protocol-2)
 

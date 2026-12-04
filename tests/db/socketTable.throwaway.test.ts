@@ -152,7 +152,7 @@ describeWithThrowawayPostgres("socket table", () => {
         toPeerId: bob.id.peerId,
         roomId,
         description: { type: "offer", sdp: "v=0" },
-        protocolVersion: 6,
+        protocolVersion: 7,
       });
       expect((await bob.next("description")).fromPeerId).toBe(alice.id.peerId);
     } finally {

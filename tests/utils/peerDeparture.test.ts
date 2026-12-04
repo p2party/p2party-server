@@ -82,7 +82,7 @@ const peerLeft = (
   peerId: LEAVER,
   reason,
   socketGeneration,
-  protocolVersion: 6,
+  protocolVersion: 7,
 });
 
 /** Room-mates as the membership query returns them, with routing claims. */
@@ -155,7 +155,7 @@ describe("departure signalling: leave", () => {
     expect(frames(leaver)).toEqual([
       {
         type: "roomLeft",
-        protocolVersion: 6,
+        protocolVersion: 7,
         roomLocator: ROOM_LOCATOR,
         roomLeaveId: ROOM_LEAVE_ID,
       },
@@ -756,7 +756,7 @@ describe("departure signalling: ordering", () => {
           publicKey: requester.data.publicKey,
           socketGeneration: SUCCESSOR_GENERATION,
         },
-        protocolVersion: 6,
+        protocolVersion: 7,
       },
     ]);
   });

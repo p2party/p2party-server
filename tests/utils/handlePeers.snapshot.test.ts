@@ -85,7 +85,7 @@ describe("explicit membership snapshots", () => {
         rosterRequestId: requestId,
         roomId,
         peers: [{ ...members[1], socketGeneration: requestId }, members[2]],
-        protocolVersion: 6,
+        protocolVersion: 7,
       },
     ]);
     expect(f.frames[1][0]?.type).toBe("peerConnection");

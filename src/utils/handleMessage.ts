@@ -56,7 +56,7 @@ import type {
 } from "../utils/interfaces";
 
 /**
- * Marks exactly the nine "Malformed protocol-v6 <thing>" throws below, so the
+ * Marks exactly the nine "Malformed protocol-v7 <thing>" throws below, so the
  * catch at the bottom of handleMessage can close with
  * MALFORMED_PROTOCOL_CLOSE_CODE for those alone. Everything else the same
  * catch can see -- the identity check, the oversized-frame guard,
@@ -224,7 +224,7 @@ const handleMessage = async (
   try {
     const serialized = message.toString();
     if (serialized.length > MAX_SIGNALING_MESSAGE_CHARS)
-      throw new Error("Signaling message exceeds the protocol-v6 limit");
+      throw new Error("Signaling message exceeds the protocol-v7 limit");
 
     const msg:
       | WebSocketMessagePong
@@ -250,7 +250,7 @@ const handleMessage = async (
         "Unsupported signaling protocol version",
       );
     if ("roomUrl" in msg)
-      throw new MalformedProtocolMessage("Malformed protocol-v6 room locator");
+      throw new MalformedProtocolMessage("Malformed protocol-v7 room locator");
     if (
       msg.type !== "challenge" &&
       (!("fromPeerId" in msg) ||
@@ -303,7 +303,7 @@ const handleMessage = async (
       }
       case "pong": {
         if (!isExactPongMessage(msg))
-          throw new MalformedProtocolMessage("Malformed protocol-v6 pong");
+          throw new MalformedProtocolMessage("Malformed protocol-v7 pong");
         ws.data.isAlive = true;
         clearTimeout(ws.data.pongTimeout); // Clear the pong timeout
         ws.data.pongTimeout = undefined;
@@ -368,7 +368,7 @@ const handleMessage = async (
           }
         } else {
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 challenge response",
+            "Malformed protocol-v7 challenge response",
           );
         }
         break;
@@ -384,7 +384,7 @@ const handleMessage = async (
           );
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 room leave",
+            "Malformed protocol-v7 room leave",
           );
         break;
       }
@@ -399,7 +399,7 @@ const handleMessage = async (
           );
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 room request",
+            "Malformed protocol-v7 room request",
           );
         break;
       }
@@ -420,7 +420,7 @@ const handleMessage = async (
           );
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 peer-connection response",
+            "Malformed protocol-v7 peer-connection response",
           );
         break;
       }
@@ -436,7 +436,7 @@ const handleMessage = async (
           );
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 peers request",
+            "Malformed protocol-v7 peers request",
           );
         break;
       }
@@ -454,7 +454,7 @@ const handleMessage = async (
           await handleCandidate(ws, { ...msg, candidate });
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 ICE candidate",
+            "Malformed protocol-v7 ICE candidate",
           );
 
         break;
@@ -473,7 +473,7 @@ const handleMessage = async (
           await handleDescription(ws, { ...msg, description });
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 description",
+            "Malformed protocol-v7 description",
           );
 
         break;
@@ -490,7 +490,7 @@ const handleMessage = async (
           await handlePeerConnection(ws, msg);
         } else
           throw new MalformedProtocolMessage(
-            "Malformed protocol-v6 connection request",
+            "Malformed protocol-v7 connection request",
           );
 
         break;

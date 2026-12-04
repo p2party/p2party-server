@@ -53,7 +53,7 @@ const flooder = (ip: string, frames: number) =>
           publicKey: crypto.randomBytes(32).toString("hex"),
           challenge: frame.challenge,
           signature: crypto.randomBytes(64).toString("hex"),
-          protocolVersion: 6,
+          protocolVersion: 7,
         }),
       );
       for (let i = 0; i < frames; i++)

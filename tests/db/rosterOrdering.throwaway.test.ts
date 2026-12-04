@@ -30,7 +30,7 @@ describeWithThrowawayPostgres("routed order and remote room generation", () => {
         fromPeerId: a.id.peerId,
         roomId,
         rosterRequestId: crypto.randomUUID(),
-        protocolVersion: 6,
+        protocolVersion: 7,
       });
       const roster = await a.next("peers");
       expect(roster.peers).toEqual([

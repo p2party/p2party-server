@@ -127,7 +127,7 @@ Server trust assumptions matter for metadata protection. Express analyzes two se
 
 ## Store protocol 2
 
-Server 0.11.0 and SDK 0.20.0 use `/.well-known/p2party-store/prototype-v2` and `/p2party/prototype-v2/`. Old room invitations require replacement. The v6 signaling migration removes old room memberships and pending socket frames while preserving accounts. Drain all old signaling workers, take and verify the database backup under the operator's retention policy, apply the migrations once, then start the matching workers. The integrated introduction workers also drain together when their binary changes.
+The server and SDK use `/.well-known/p2party-store/prototype-v2` and `/p2party/prototype-v2/`. Old room invitations require replacement. The v7 signaling migration removes old room memberships and pending socket frames while preserving accounts. Drain all old signaling workers, take and verify the database backup under the operator's retention policy, apply the migrations once, then start the matching workers. The integrated introduction workers also drain together when their binary changes.
 
 At the store cutover PostgreSQL copies each retained v1 signed public checkpoint as its original 245 bytes. Each existing store key signs a 233-byte statement containing the full SHA-512 of the final packet, the new descriptor and delivery profile commitments, and the new chain's first window. Clients with a trusted historical public key and checkpoint can verify that the same operator signed the transition. A new store with no previous issued checkpoint has no predecessor.
 

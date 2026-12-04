@@ -18,9 +18,9 @@ import {
 } from "./signalingWorker";
 
 test.skipIf(!throwawayServerUrl)(
-  "the v6 cutover preserves the account and denies roster lookup by its retired room UUID",
+  "the v7 cutover preserves the account and denies roster lookup by its retired room UUID",
   async () => {
-    const name = "20261204000100_retire_signaling_v5_rooms";
+    const name = "20261204000200_retire_signaling_v6_rooms";
     const db = await freshDatabase(
       migrationNames.slice(0, migrationNames.indexOf(name)),
     );
@@ -62,7 +62,7 @@ test.skipIf(!throwawayServerUrl)(
         fromPeerId: account.peerId,
         roomId: room,
         rosterRequestId: randomUUID(),
-        protocolVersion: 6,
+        protocolVersion: 7,
       });
       expect((await returning.next(["error", "peers"])).type).toBe("error");
       expect(returning.received.some((r) => r.type === "peers")).toBe(false);
@@ -83,7 +83,7 @@ test.skipIf(!throwawayServerUrl)(
               [current.roomId],
             )
           ).rows,
-        ).toEqual([{ protocolVersion: 6 }]);
+        ).toEqual([{ protocolVersion: 7 }]);
       } finally {
         renewed.close();
       }
