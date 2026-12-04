@@ -12,7 +12,12 @@ import { postgresConnection } from "./db/ssl";
 import { startupDatabaseCheck } from "./db/schemaCheck";
 import { peerLogTag } from "./utils/logTag";
 import { reportUnauthenticatedClose } from "./utils/logCounters";
-import { awaitFleetNotice, initPubSub, shutdownPubSub } from "./pubsub";
+import {
+  awaitFleetNotice,
+  FLEET_NOTICE_MS,
+  initPubSub,
+  shutdownPubSub,
+} from "./pubsub";
 import { startRoomRetention } from "./utils/roomRetention";
 
 import type {
@@ -80,6 +85,7 @@ export async function startSignaling(
     dedicatedLeaseConnection(
       postgresConnection(process.env.DATABASE_URL ?? ""),
     ),
+    FLEET_NOTICE_MS,
   );
   await initPubSub();
   // Not before every other worker has read this one's lease (pubsub.ts,

@@ -270,6 +270,12 @@ export async function startWorkerLease(
   db: Database,
   onFence: () => void,
   lease: LeaseConnection = poolLeaseConnection(db),
+  /**
+   * How long a worker that fenced itself waits, once its new lease row
+   * commits, before it serves again: as a fresh worker it must give the
+   * others time to read its row (pubsub.ts, FLEET_NOTICE_MS).
+   */
+  noticeMs = 0,
 ) {
   let deadline = -Infinity,
     serving = false,
@@ -330,10 +336,16 @@ export async function startWorkerLease(
         return;
       }
       deadline = start + WORKER_SELF_FENCE_MS;
-      if (!active && started)
+      if (!active && started) {
+        // Within the self-fence bound, whatever the timings (they are scaled
+        // down in tests); the production bound is ten times the notice.
+        const notice = Math.min(noticeMs, WORKER_SELF_FENCE_MS / 4);
+        if (notice > 0) await Bun.sleep(notice);
+        if (stopped) return;
         console.info(
           "p2party: worker lease renewed; serving again as a fresh worker",
         );
+      }
       serving = true;
       started = true;
     } finally {

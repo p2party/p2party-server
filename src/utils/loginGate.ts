@@ -89,11 +89,16 @@ export class LoginGate {
 /**
  * MAX_LOGINS_IN_FLIGHT defaults to four logins per pooled connection: a
  * login holds a connection only for its transaction, so four keep the pool
- * busy while bounding what waits for it. MAX_QUEUED_LOGINS defaults to 1,024,
- * each waiting at most 3 s (well inside AUTHENTICATION_TIMEOUT_MS).
+ * busy while bounding what waits for it. MAX_QUEUED_LOGINS defaults to 4,096,
+ * each waiting at most 3 s (well inside AUTHENTICATION_TIMEOUT_MS): a worker
+ * commits 2,000 to 3,000 logins a second, so a full queue drains within the
+ * wait, and turning away a login that would have been served within it only
+ * makes the client come back. The socket table's share for sockets that have
+ * not become current (MAX_UNAUTHENTICATED_SHARE_PERCENT) bounds the queue
+ * further: 200 a worker at MAX_CONNECTIONS 2,000.
  */
 export const loginGate = new LoginGate(
   integer("MAX_LOGINS_IN_FLIGHT", 4 * requestPoolConnections(), 100_000),
-  integer("MAX_QUEUED_LOGINS", 1024, 1_000_000),
+  integer("MAX_QUEUED_LOGINS", 4096, 1_000_000),
   3_000,
 );
