@@ -299,7 +299,7 @@
       register: firewall_rule
       changed_when: "'Rule added' in firewall_rule.stdout or 'Rules updated' in firewall_rule.stdout or 'Rule inserted' in firewall_rule.stdout"
     - name: Install the combined unit
-      ansible.builtin.template: {src: p2party-server-relay.service.j2, dest: /etc/systemd/system/p2party-server-relay.service, mode: '0644'}
+      ansible.builtin.template: {src: "{{ playbook_dir }}/../templates/p2party-server-relay.service.j2", dest: /etc/systemd/system/p2party-server-relay.service, mode: '0644'}
       register: relay_service
     - name: Rotate the same listener's certificate on renewal
       ansible.builtin.copy:
