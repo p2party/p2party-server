@@ -720,12 +720,14 @@ describe("production deployment contract", () => {
     expect(readAnsible("templates/signaling.env.j2")).not.toContain(
       "P2PARTY_LOOKUP_URLS",
     );
-    const [, play] = Bun.YAML.parse(owner);
-    const facts = play.pre_tasks.find(
-      (t: Record<string, unknown>) => t["ansible.builtin.setup"],
-    );
+    const plays = Bun.YAML.parse(owner) as {
+      pre_tasks?: { "ansible.builtin.setup"?: unknown; tags?: string[] }[];
+    }[];
+    const facts = plays
+      .flatMap((p) => p.pre_tasks ?? [])
+      .find((t) => "ansible.builtin.setup" in t);
     for (const tag of ["prepare", "protect-egress", "activate"])
-      expect(facts.tags).toContain(tag);
+      expect(facts?.tags).toContain(tag);
   });
 
   test("coturn keeps no log file of usernames and client addresses", () => {
