@@ -154,9 +154,13 @@
       args: {executable: /bin/bash}
       register: relay_child
       changed_when: "'changed' in relay_child.stdout_lines"
+    - name: Require more than an hour of validity on the live TURN certificate
+      ansible.builtin.command:
+        argv: [openssl, x509, -checkend, '3600', -noout, -in, /etc/coturn/fullchain.pem]
+      changed_when: false
     - name: Verify the live certificate covers the advertised TURN name before the listener changes
       ansible.builtin.command:
-        argv: [openssl, x509, -checkend, '3600', -checkhost, "{{ domains.turn }}", -noout, -in, /etc/coturn/fullchain.pem]
+        argv: [openssl, x509, -checkhost, "{{ domains.turn }}", -noout, -in, /etc/coturn/fullchain.pem]
       register: cert_check
       failed_when: cert_check.rc != 0 or 'does match certificate' not in cert_check.stdout
       changed_when: false
