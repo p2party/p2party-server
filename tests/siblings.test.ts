@@ -1,4 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -70,6 +76,30 @@ describe("links between the signaling processes of one host", () => {
     expect(b.received[0]![1][4]).toBe(payload);
   });
 
+  test("a sibling's socket file that refuses connections while it starts is kept", async () => {
+    const dir = directory();
+    // Bound but not yet listening: what a starting sibling's file is for a
+    // moment, and what a watch on the directory reports first.
+    const starting = "00000000-0000-4000-8000-00000000000e";
+    const child = Bun.spawn([
+      process.execPath,
+      "--no-env-file",
+      "-e",
+      `Bun.listen({ unix: ${JSON.stringify(join(dir, `${starting}.sock`))}, socket: { data() {} } }); setInterval(() => {}, 1000);`,
+    ]);
+    await eventually(
+      () => readdirSync(dir).includes(`${starting}.sock`),
+      5_000,
+      "listener",
+    );
+    child.kill("SIGKILL");
+    await child.exited;
+    const a = node(dir, A);
+    a.mesh.start();
+    await Bun.sleep(500);
+    expect(readdirSync(dir)).toContain(`${starting}.sock`);
+  });
+
   test("a sibling that stops is reported lost, and found again when it returns", async () => {
     const dir = directory();
     const a = node(dir, A);
@@ -106,6 +136,10 @@ describe("links between the signaling processes of one host", () => {
     );
     child.kill("SIGKILL");
     await child.exited;
+    // As if it died a while ago: a file that refuses connections is removed
+    // only once it is older than a sibling's bind-to-listen moment could be.
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(join(dir, `${stale}.sock`), past, past);
     writeFileSync(join(dir, "not-a-sibling.txt"), "");
     const a = node(dir, A);
     a.mesh.start();

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, unlinkSync, watch } from "node:fs";
+import { existsSync, readdirSync, statSync, unlinkSync, watch } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import { join } from "node:path";
 
@@ -43,6 +43,8 @@ export const SIBLING_LINK_MAX_QUEUED_BYTES = 32 * 1024 * 1024;
 /** The longest line a link accepts: a relayed description is under 1 MiB. */
 const MAX_LINE_CHARS = 4 * 1024 * 1024;
 const RESCAN_MS = 2_000;
+/** How long a socket file may refuse connections before it is removed. */
+const STALE_SOCKET_MS = 10_000;
 const RETRY_MIN_MS = 50;
 const RETRY_MAX_MS = 2_000;
 
@@ -259,10 +261,15 @@ export class SiblingMesh {
         },
         connectError: (_socket, error) => {
           const code = (error as { code?: string }).code;
-          // No listener behind the file: its process is gone.
+          // No listener behind the file. A sibling's file exists from its
+          // bind until its listen, a moment in which a connection is refused
+          // too, and the directory watch fires within it; only a file that has
+          // refused connections for STALE_SOCKET_MS belongs to a process that
+          // is gone.
           if (code === "ECONNREFUSED")
             try {
-              unlinkSync(path);
+              if (Date.now() - statSync(path).mtimeMs > STALE_SOCKET_MS)
+                unlinkSync(path);
             } catch {
               // Removed already.
             }
