@@ -1625,6 +1625,7 @@ describe("toolchain pins", () => {
     expect(playbooks.sort()).toEqual([
       "playbooks/deploy.yml",
       "playbooks/fleet-apt-maintenance.yml",
+      "playbooks/hosted-relay.yml",
       "playbooks/initial-setup.yml",
       "playbooks/install-postgres.yml",
       "playbooks/postgres-tls.yml",

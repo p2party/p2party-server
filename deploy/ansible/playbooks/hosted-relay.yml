@@ -1,0 +1,327 @@
+---
+- name: Check the deployment controller
+  import_playbook: local-preflight.yml
+
+- name: Run the operator's lookup and metered relay in the released p2party server
+  hosts: turn_production
+  become: true
+  any_errors_fatal: true
+  tags: [activate]
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all/vars.yml"
+    - "{{ playbook_dir }}/../group_vars/production/vars.yml"
+    - "{{ playbook_dir }}/../group_vars/all/vault.yml"
+  vars:
+    # The published operator settings can be supplied by an independent installation.
+    intro_origin: "{{ rendezvous_operator_origins[0] }}"
+    relay_source: "{{ hosted_relay_binary | default(repo_path ~ '/' ~ binary_name) }}"
+    relay_db_host: "{{ groups['databases_production'] | first }}"
+    relay_web_host: "{{ groups['signaling_production'] | first }}"
+    release_root: /opt/p2party-relay
+    credential_root: /etc/p2party-relay
+    relay_unit: p2party-server-relay.service
+  pre_tasks:
+    - ansible.builtin.meta: end_host
+      when: not (hosted_relay_enabled | default(false) | bool)
+      tags: [always]
+    - name: Confirm the dedicated host and bounded relay range
+      ansible.builtin.assert:
+        that:
+          - groups['turn_production'] | length == 1
+          - groups['databases_production'] | length == 1
+          - groups['signaling_production'] | length == 1
+          - network.coturn != network.signaling
+          - rendezvous_operator_origins is defined and rendezvous_operator_origins is sequence and rendezvous_operator_origins | length == 2
+          - rendezvous_operator_origins | unique | length == 2
+          - rendezvous_operator_origins | select('match', '^https://[^/]+$') | list | length == 2
+          - ('https://' ~ domains.signaling) not in rendezvous_operator_origins
+          - operator_relay_http_port | int > 5000 and operator_relay_http_port | int <= 65535
+          - operator_relay_udp_min | int >= 1024 and operator_relay_udp_max | int <= 65535
+          - operator_relay_udp_max | int >= operator_relay_udp_min | int
+          - database.ssl_mode == 'verify-full'
+  tasks:
+    - name: Prepare the pinned patched coturn package while the existing service serves
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/prepare-upstream-coturn.yml"
+      tags: [prepare, activate]
+    - name: Read the host architecture
+      ansible.builtin.command: dpkg --print-architecture
+      register: relay_arch
+      changed_when: false
+    - ansible.builtin.set_fact:
+        coturn_deb: "coturn_4.19.2-1p2party4~noble1_{{ relay_arch.stdout }}.deb"
+    - name: Verify the tested package archive
+      ansible.builtin.command: "sha512sum --check --strict {{ coturn_deb }}.sha512"
+      args: {chdir: /var/cache/p2party-coturn}
+      changed_when: false
+    - name: Require a locally assigned globally routable address for the allocated peer sockets
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress, json, subprocess, sys
+            candidate = ipaddress.ip_address(sys.argv[1])
+            addrs = json.loads(subprocess.check_output(['ip','-j','address','show']))
+            assert candidate.is_global and any(a['local'] == str(candidate) for link in addrs for a in link['addr_info'])
+          - "{{ hosted_relay_public_ip | default(ansible_facts.default_ipv4.address) }}"
+      changed_when: false
+    - name: Hash the controller's tested native server
+      ansible.builtin.stat: {path: "{{ relay_source }}", checksum_algorithm: sha512}
+      delegate_to: localhost
+      become: false
+      vars: {ansible_become: false}
+      register: relay_build
+    - name: Verify the build against the server currently installed at the signaling origin
+      ansible.builtin.stat:
+        path: "{{ app.home }}/server/p2party-server"
+        checksum_algorithm: sha512
+      delegate_to: "{{ relay_web_host }}"
+      register: serving_build
+    - ansible.builtin.assert:
+        that: ["relay_build.stat.isreg | default(false)", "serving_build.stat.checksum | default('') == relay_build.stat.checksum"]
+        fail_msg: Install the matching server release on the signaling host first.
+    - ansible.builtin.set_fact:
+        role_release: "{{ release_root }}/{{ relay_build.stat.checksum }}"
+    - name: Prepare the private credentials and public release directories
+      ansible.builtin.file: {path: "{{ item.path }}", state: directory, owner: root, group: root, mode: "{{ item.mode }}"}
+      loop:
+        - {path: "{{ credential_root }}", mode: '0700'}
+        - {path: "{{ role_release }}", mode: '0755'}
+        - {path: /etc/p2party, mode: '0755'}
+    - name: Stage the normal server executable
+      ansible.builtin.copy: {src: "{{ relay_source }}", dest: "{{ role_release }}/p2party-server", owner: root, group: root, mode: '0755'}
+      register: current_server_file
+    - name: Stage the patched child without replacing the running standalone package
+      ansible.builtin.shell: |
+        set -euo pipefail
+        temp=$(mktemp -d {{ role_release | quote }}/.coturn.XXXXXX)
+        trap 'rm -rf -- "$temp"' EXIT
+        dpkg-deb --extract {{ ('/var/cache/p2party-coturn/' ~ coturn_deb) | quote }} "$temp"
+        test "$("$temp/usr/bin/turnserver" --version)" = '4.19.2-p2party4'
+        if [ ! -e {{ role_release | quote }}/turnserver ] || ! cmp -s "$temp/usr/bin/turnserver" {{ role_release | quote }}/turnserver; then
+          install -m 0755 "$temp/usr/bin/turnserver" {{ role_release | quote }}/turnserver.next
+          mv {{ role_release | quote }}/turnserver.next {{ role_release | quote }}/turnserver
+          echo changed
+        fi
+      args: {executable: /bin/bash}
+      register: relay_child
+      changed_when: "'changed' in relay_child.stdout_lines"
+    - name: Verify the live certificate covers the advertised TURN name before the listener changes
+      ansible.builtin.command:
+        argv: [openssl, x509, -checkend, '3600', -checkhost, "{{ domains.turn }}", -noout, -in, /etc/coturn/fullchain.pem]
+      register: cert_check
+      failed_when: cert_check.rc != 0 or 'does match certificate' not in cert_check.stdout
+      changed_when: false
+    - name: Read the existing public PostgreSQL CA from the verified application host
+      ansible.builtin.slurp: {src: "{{ database.ssl_root_cert }}"}
+      delegate_to: "{{ relay_web_host }}"
+      register: db_ca
+    - name: Install only the public database trust anchor
+      ansible.builtin.copy: {content: "{{ db_ca.content | b64decode }}", dest: "{{ database.ssl_root_cert }}", mode: '0644'}
+    - name: Create the operator's two credentials once
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        secret=$(mktemp {{ credential_root | quote }}/.secret.XXXXXXXX)
+        trap 'rm -f -- "$secret"' EXIT
+        openssl rand -hex 48 > "$secret"
+        ln "$secret" {{ credential_root | quote }}/{{ item }}
+      loop: [database-password, turn-secret]
+      args: {creates: "{{ credential_root }}/{{ item }}"}
+      no_log: true
+    - ansible.builtin.slurp: {src: "{{ credential_root }}/database-password"}
+      register: db_pw
+      no_log: true
+    - ansible.builtin.slurp: {src: "{{ credential_root }}/turn-secret"}
+      register: turn_secret
+      no_log: true
+    - name: Give the relay its grant schema and only a boolean seat check
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -Xq, -v, ON_ERROR_STOP=1, -p, "{{ database.port }}", -d, "{{ database.name }}"]
+        stdin: |
+          BEGIN;
+          SELECT 'CREATE ROLE p2party_turn LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='p2party_turn')
+          \gexec
+          ALTER ROLE p2party_turn LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{{ db_pw.content | b64decode | trim }}';
+          CREATE SCHEMA IF NOT EXISTS p2party_relay AUTHORIZATION p2party_turn;
+          DO $$ BEGIN IF (SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname='p2party_relay')<>'p2party_turn' THEN RAISE EXCEPTION 'Existing relay schema belongs to another role'; END IF; END $$;
+          GRANT USAGE ON SCHEMA p2party_rendezvous TO p2party_turn;
+          GRANT EXECUTE ON FUNCTION p2party_rendezvous.active_primary_relay_seat(bytea) TO p2party_turn;
+          DO $$ BEGIN IF has_table_privilege('p2party_turn','p2party_rendezvous.seats','SELECT') OR has_table_privilege('p2party_turn','p2party_rendezvous.bookings','SELECT') THEN RAISE EXCEPTION 'Unexpected introduction table access'; END IF; END $$;
+          COMMIT;
+      delegate_to: "{{ relay_db_host }}"
+      no_log: true
+    - name: Read only the active signing worker's public account verification policy
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, pathlib, re, subprocess, sys
+            unit = 'p2party-signaling-' + sys.argv[1] + '.service'
+            pid = int(subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', '--value', unit]))
+            assert pid > 1, 'Signaling must be running'
+            public = {}
+            for entry in pathlib.Path(f'/proc/{pid}/environ').read_bytes().split(bytes([0])):
+                key, _, value = entry.partition(b'=')
+                if key in (b'SIGNALING_IDENTITY_SUITES', b'LEDGER_V2_WORKER', b'LEDGER_V2_SHA512'):
+                    public[key.decode()] = value.decode()
+            known = ['Ed25519', 'ML-DSA-65', 'SLH-DSA-SHA2-192s']
+            path, pin = public.get('LEDGER_V2_WORKER'), public.get('LEDGER_V2_SHA512')
+            suites = [s.strip() for s in public['SIGNALING_IDENTITY_SUITES'].split(',')] if 'SIGNALING_IDENTITY_SUITES' in public else known if path else ['Ed25519']
+            assert suites and len(set(suites)) == len(suites) and set(suites) <= set(known)
+            if set(suites) - {'Ed25519'}:
+                assert path and pathlib.Path(path).is_absolute() and pin and re.fullmatch('[a-f0-9]{128}', pin)
+                print(json.dumps({'suites': suites, 'path': path, 'pin': pin}))
+            else:
+                print(json.dumps({'suites': suites}))
+          - "{{ signaling_ports | first }}"
+      delegate_to: "{{ relay_web_host }}"
+      register: live_identity
+      changed_when: false
+    - ansible.builtin.set_fact:
+        issuer_policy: "{{ live_identity.stdout | from_json }}"
+        issuer_suites: "{{ (live_identity.stdout | from_json).suites }}"
+    - name: Install only the pinned native signature verifier when account policy requires it
+      when: issuer_suites | difference(['Ed25519']) | length > 0
+      block:
+        - ansible.builtin.stat: {path: "{{ issuer_policy.path }}", checksum_algorithm: sha512}
+          delegate_to: "{{ relay_web_host }}"
+          register: source_verifier
+        - ansible.builtin.assert:
+            that: ["source_verifier.stat.checksum | default('') == issuer_policy.pin"]
+        - ansible.builtin.fetch:
+            src: "{{ issuer_policy.path }}"
+            dest: "{{ repo_path }}/deploy/ansible/builds/identity-relay-{{ issuer_policy.pin }}"
+            flat: true
+          delegate_to: "{{ relay_web_host }}"
+        - ansible.builtin.copy:
+            src: "{{ repo_path }}/deploy/ansible/builds/identity-relay-{{ issuer_policy.pin }}"
+            dest: "{{ role_release }}/identity-verifier"
+            mode: '0755'
+    - name: Configure the dedicated listener and the two same-operator HTTPS issuers
+      ansible.builtin.copy:
+        dest: "{{ credential_root }}/next.env"
+        owner: root
+        group: root
+        mode: '0600'
+        content: |
+          P2PARTY_ROLES=lookup,relay
+          P2PARTY_ORIGIN=https://{{ domains.signaling }}
+          P2PARTY_RELAY_LOCAL_SEAT_ORIGIN={{ intro_origin }}
+          P2PARTY_STATE_DIR=/var/lib/p2party-relay
+          PORT={{ operator_relay_http_port }}
+          SIGNALING_BIND_HOST={{ network.coturn }}
+          DATABASE_URL=postgresql://p2party_turn:{{ db_pw.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name | urlencode }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
+          COTURN_SECRET={{ turn_secret.content | b64decode | trim }}
+          COTURN_REALM={{ domains.turn }}
+          COTURN_URLS={{ operator_relay_urls }}
+          P2PARTY_COTURN_BINARY={{ role_release }}/turnserver
+          P2PARTY_TURN_PORT={{ ports.coturn_stun }}
+          P2PARTY_TURN_TLS_PORT={{ ports.coturn }}
+          P2PARTY_TURN_MIN_PORT={{ operator_relay_udp_min }}
+          P2PARTY_TURN_MAX_PORT={{ operator_relay_udp_max }}
+          P2PARTY_TURN_CERT=/etc/coturn/fullchain.pem
+          P2PARTY_TURN_KEY=/etc/coturn/privkey.pem
+          P2PARTY_TURN_RELAY_IP={{ hosted_relay_public_ip | default(ansible_facts.default_ipv4.address) }}
+          SIGNALING_IDENTITY_SUITES={{ issuer_suites | join(',') }}
+          {% if issuer_suites | difference(['Ed25519']) | length > 0 %}
+          LEDGER_V2_WORKER={{ role_release }}/identity-verifier
+          LEDGER_V2_SHA512={{ issuer_policy.pin }}
+          {% endif %}
+      no_log: true
+    - name: Verify the configuration on the target without binding a port
+      ansible.builtin.command:
+        argv: [systemd-run, --quiet, --wait, --pipe, --collect, --uid=turnserver, '--property=EnvironmentFile=/etc/p2party-relay/next.env', '--property=PrivateNetwork=yes', '--', "{{ role_release }}/p2party-server", --check-config]
+      changed_when: false
+    - name: Open UDP media slots and allow the HTTP issuer only from the operator's edge
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [ufw, allow, "{{ ports.coturn_stun }}/udp"]
+        - [ufw, allow, "{{ ports.coturn }}/tcp"]
+        - [ufw, allow, "{{ operator_relay_udp_min }}:{{ operator_relay_udp_max }}/udp"]
+        - [ufw, insert, '1', deny, to, "{{ network.coturn }}", port, "{{ operator_relay_http_port }}", proto, tcp]
+        - [ufw, insert, '1', allow, from, "{{ network.signaling }}", to, "{{ network.coturn }}", port, "{{ operator_relay_http_port }}", proto, tcp]
+      register: firewall_rule
+      changed_when: "'Rule added' in firewall_rule.stdout or 'Rules updated' in firewall_rule.stdout or 'Rule inserted' in firewall_rule.stdout"
+    - name: Install the combined unit
+      ansible.builtin.template: {src: p2party-server-relay.service.j2, dest: /etc/systemd/system/p2party-server-relay.service, mode: '0644'}
+      register: relay_service
+    - name: Rotate the same listener's certificate on renewal
+      ansible.builtin.copy:
+        dest: /etc/letsencrypt/renewal-hooks/deploy/coturn.sh
+        mode: '0755'
+        content: |
+          #!/bin/sh
+          set -eu
+          expected=/etc/letsencrypt/live/{{ domains.turn }}
+          test "${RENEWED_LINEAGE:-$expected}" = "$expected" || exit 0
+          install -o turnserver -g turnserver -m 600 /etc/letsencrypt/live/{{ domains.turn }}/fullchain.pem /etc/coturn/fullchain.pem
+          install -o turnserver -g turnserver -m 600 /etc/letsencrypt/live/{{ domains.turn }}/privkey.pem /etc/coturn/privkey.pem
+          if systemctl is-active --quiet p2party-server-relay.service; then
+            systemctl restart p2party-server-relay.service
+          elif systemctl is-active --quiet coturn.service; then
+            systemctl restart coturn.service
+          fi
+    - name: Keep the current active owner available for rollback
+      ansible.builtin.shell: |
+        set -eu
+        if systemctl is-active --quiet {{ relay_unit | quote }}; then
+          previous=$(readlink -e {{ release_root | quote }}/current)
+          test "$(dirname "$previous")" = {{ release_root | quote }}
+          test -x "$previous/p2party-server"
+          install -m 0600 {{ credential_root | quote }}/server.env {{ credential_root | quote }}/rollback.env
+          printf '%s' "$previous"
+        fi
+      changed_when: false
+      register: previous_owner
+    - name: Select and start the supervised owner
+      block:
+        - ansible.builtin.copy:
+            src: "{{ credential_root }}/next.env"
+            dest: "{{ credential_root }}/server.env"
+            mode: '0600'
+            owner: root
+            remote_src: true
+          no_log: true
+          register: relay_environment
+        - ansible.builtin.systemd_service: {name: coturn.service, state: stopped, enabled: false}
+        - ansible.builtin.file: {src: "{{ role_release }}", dest: "{{ release_root }}/current", state: link}
+          register: release_link
+        - ansible.builtin.systemd_service:
+            name: "{{ relay_unit }}"
+            state: "{{ 'restarted' if release_link.changed or relay_environment.changed or relay_service.changed or current_server_file.changed or relay_child.changed else 'started' }}"
+            enabled: true
+            daemon_reload: true
+        - name: Verify both the real UDP listener and the certificate served by TLS
+          ansible.builtin.shell: |
+            set -euo pipefail
+            unit_pid=$(systemctl show -p MainPID --value {{ relay_unit }})
+            child=$(pgrep -P "$unit_pid" -x turnserver)
+            cmp --silent "/proc/$child/exe" {{ role_release | quote }}/turnserver
+            ss -H -lunp 'sport = :{{ ports.coturn_stun }}' | grep -F "pid=$child," >/dev/null
+            openssl s_client -connect 127.0.0.1:{{ ports.coturn }} -servername {{ domains.turn | quote }} -verify_hostname {{ domains.turn | quote }} -verify_return_error -brief </dev/null
+          args: {executable: /bin/bash}
+          register: relay_ready
+          retries: 10
+          delay: 1
+          until: relay_ready.rc == 0
+          changed_when: false
+      rescue:
+        - ansible.builtin.systemd_service: {name: "{{ relay_unit }}", state: stopped, enabled: false}
+        - name: Restore the previously running combined owner
+          when: previous_owner.stdout | length > 0
+          block:
+            - ansible.builtin.copy: {src: "{{ credential_root }}/rollback.env", dest: "{{ credential_root }}/server.env", remote_src: true, mode: '0600'}
+              no_log: true
+            - ansible.builtin.file: {src: "{{ previous_owner.stdout }}", dest: "{{ release_root }}/current", state: link}
+            - ansible.builtin.systemd_service: {name: "{{ relay_unit }}", state: started, enabled: true}
+        - name: Restore standalone lookup until the staged owner can accept connections
+          when: previous_owner.stdout | length == 0
+          ansible.builtin.systemd_service: {name: coturn.service, state: started, enabled: true}
+        - ansible.builtin.fail:
+            msg: "The staged relay failed readiness. Restored {{ 'the previous integrated owner' if previous_owner.stdout | length > 0 else 'standalone address lookup' }}."
+      always:
+        - ansible.builtin.file: {path: "{{ credential_root }}/{{ item }}", state: absent}
+          loop: [next.env, rollback.env]

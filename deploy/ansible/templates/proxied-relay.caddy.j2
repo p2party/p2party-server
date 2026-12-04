@@ -1,0 +1,5 @@
+reverse_proxy {{ network.coturn }}:{{ operator_relay_http_port }} {
+    header_up -X-Forwarded-For
+    header_up -X-Real-IP
+    header_up -Forwarded
+}

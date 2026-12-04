@@ -6,6 +6,11 @@
   hosts: turn_production
   become: true
   serial: 1
+  pre_tasks:
+    - name: Use the integrated owner when selected in operator inventory
+      ansible.builtin.meta: end_host
+      when: hosted_relay_enabled | default(false) | bool
+      tags: [always]
   tasks:
     - name: Prepare the pinned native package
       import_tasks: "{{ playbook_dir }}/../tasks/prepare-upstream-coturn.yml"
@@ -13,3 +18,7 @@
     - name: Activate and verify the new release
       import_tasks: "{{ playbook_dir }}/../tasks/activate-upstream-coturn.yml"
       tags: [activate]
+
+- name: Apply the selected integrated lookup and relay role
+  import_playbook: hosted-relay.yml
+  when: hosted_relay_enabled | default(false) | bool

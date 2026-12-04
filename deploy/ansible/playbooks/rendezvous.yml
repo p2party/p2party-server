@@ -11,7 +11,8 @@
     - "{{ playbook_dir }}/../group_vars/production/vars.yml"
     - "{{ playbook_dir }}/../group_vars/all/vault.yml"
   vars:
-    rendezvous_public: "{{ lookup('file', playbook_dir ~ '/../../rendezvous/pilot.json') | from_json }}"
+    rendezvous_pilot: "{{ lookup('file', playbook_dir ~ '/../../rendezvous/pilot.json') | from_json }}"
+    rendezvous_public: "{{ rendezvous_pilot | combine({'stores': rendezvous_operator_origins | default(rendezvous_pilot.stores), 'operator': rendezvous_operator_name | default(rendezvous_pilot.operator)}) }}"
     with_hazel: "{{ ledger_enabled | default(false) | bool }}"
     bundle_files: "{{ ['p2party-server'] + (['replica.mjs'] if with_hazel else []) }}"
     bundle_dir: "{{ lookup('env', 'P2PARTY_RENDEZVOUS_BUILD') }}"
@@ -28,6 +29,7 @@
       ansible.builtin.assert:
         that:
           - bundle_dir | length > 0
+          - not (hosted_relay_enabled | default(false) | bool) or (rendezvous_operator_origins is defined and rendezvous_operator_origins | length == 2)
           - inventory_hostname in groups['applications']
           - not receiver_file or with_hazel
           - not receiver_file or lookup('file', receiver_file) | from_json | length > 0
@@ -131,6 +133,9 @@
           P2PARTY_ORIGIN={{ rendezvous_public.stores[0] }}
           P2PARTY_OPERATOR_NAME={{ rendezvous_public.operator }}
           P2PARTY_STATE_DIR={{ store_state_root }}
+          {% if hosted_relay_enabled | default(false) | bool %}
+          P2PARTY_PROXY_RELAY_URLS={{ operator_relay_urls }}
+          {% endif %}
           SIGNALING_BIND_HOST=127.0.0.1
           RENDEZVOUS_DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
           RENDEZVOUS_ORIGINS={{ rendezvous_public.stores | join(',') }}

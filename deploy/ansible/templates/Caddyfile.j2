@@ -28,6 +28,12 @@
 	# Let the public changelog read the credential-free signaling health report.
 	header /health Access-Control-Allow-Origin "https://{{ domains.main }}"
 
+{% if hosted_relay_enabled | default(false) | bool %}
+    handle /service/relay-grant {
+{% include 'proxied-relay.caddy.j2' %}
+
+    }
+{% endif %}
 	# Reverse proxy to Bun signaling server instances
 	reverse_proxy {% for port in signaling_instance_ports | default([app_port]) %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
 		lb_policy round_robin

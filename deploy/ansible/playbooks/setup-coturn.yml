@@ -22,6 +22,11 @@
     - "{{ playbook_dir }}/../group_vars/production/vars.yml"
     - "{{ playbook_dir }}/../group_vars/all/vault.yml"
 
+  pre_tasks:
+    - name: Use the integrated owner when selected in operator inventory
+      ansible.builtin.meta: end_host
+      when: hosted_relay_enabled | default(false) | bool
+      tags: [always]
   tasks:
     - name: Display setup info
       debug:
@@ -222,6 +227,12 @@
     - name: Install the service capability required by the TLS listener
       import_tasks: "{{ playbook_dir }}/../tasks/coturn-service-capability.yml"
 
+    - name: Read the currently installed listener units
+      ansible.builtin.service_facts:
+    - name: Disable the combined owner when switching back to standalone lookup
+      ansible.builtin.systemd_service: {name: p2party-server-relay.service, state: stopped, enabled: false}
+      when: "'p2party-server-relay.service' in ansible_facts.services"
+
     - name: Enable and start coturn
       systemd:
         name: coturn
@@ -271,3 +282,7 @@
       systemd:
         name: coturn
         state: restarted
+
+- name: Apply the selected integrated lookup and relay role
+  import_playbook: hosted-relay.yml
+  when: hosted_relay_enabled | default(false) | bool

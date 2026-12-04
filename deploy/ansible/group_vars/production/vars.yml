@@ -52,3 +52,10 @@ logging:
   level: info
   log_retention_days: 30
   log_max_size: 500M
+
+# A configured operator can front both HTTPS grant paths with one TURN owner.
+# Enable on the owner and on the two publishing frontends after its rehearsal.
+operator_relay_http_port: "{{ hosted_relay_http_port | default(5942) }}"
+operator_relay_udp_min: "{{ hosted_relay_udp_min | default(49152) }}"
+operator_relay_udp_max: "{{ hosted_relay_udp_max | default(49663) }}"
+operator_relay_urls: "{{ hosted_relay_urls | default('turn:' ~ domains.turn ~ ':' ~ ports.coturn_stun ~ '?transport=udp,turns:' ~ domains.turn ~ ':' ~ ports.coturn ~ '?transport=tcp') }}"
