@@ -298,6 +298,51 @@ test.skipIf(!throwawayServerUrl)(
   20000,
 );
 
+test("the primary introduction key signs its configured remote lookup and rejects unrelated roles", () => {
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const env = {
+    P2PARTY_ORIGIN: alpha,
+    RENDEZVOUS_ORIGINS: alpha + "," + beta,
+    P2PARTY_OPERATOR_NAME: "Operator A",
+  };
+  const hosted = hostedGatewayConfig(env);
+  const roles = new Set(["introduce"]);
+  const original = signingDescriptor(
+    directoryConfig(env, roles, hosted, undefined)!,
+    privateKey,
+    [],
+  );
+  expect(original.roles.lookup).toBeUndefined();
+  const configured = {
+    ...env,
+    P2PARTY_LOOKUP_URLS: "stun:lookup.example:53478",
+  };
+  const signed = signingDescriptor(
+    directoryConfig(configured, roles, hosted, undefined)!,
+    privateKey,
+    [],
+  );
+  expect(verifyDescriptor(signed, alpha)).toBe(true);
+  expect(verifyDescriptor(signed, beta)).toBe(false);
+  expect(signed.operator).toEqual(original.operator);
+  expect(signed.roles.lookup?.urls).toEqual([configured.P2PARTY_LOOKUP_URLS]);
+  expect(
+    verifyDescriptor(
+      {
+        ...signed,
+        roles: { ...signed.roles, lookup: { urls: ["stun:other.example"] } },
+      },
+      alpha,
+    ),
+  ).toBe(false);
+  for (const invalid of [
+    { ...configured, P2PARTY_ORIGIN: beta },
+    { ...configured, P2PARTY_LOOKUP_URLS: "turn:lookup.example:53478" },
+    { ...configured, P2PARTY_LOOKUP_URLS: "" },
+  ])
+    expect(() => directoryConfig(invalid, roles, hosted, undefined)).toThrow();
+});
+
 test("an operator publishes origin-bound grants for its proxied relay without sharing the TURN secret", () => {
   const key = generateKeyPairSync("ed25519");
   const urls =

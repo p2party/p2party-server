@@ -693,7 +693,7 @@ describe("production deployment contract", () => {
     expect(setupCoturn).not.toContain("ifconfig.me");
   });
 
-  test("coturn accepts only STUN on new and existing hosts", () => {
+  test("the standalone coturn configuration accepts only STUN", () => {
     for (const config of [
       turnserverConfig,
       readFileSync(
@@ -706,11 +706,26 @@ describe("production deployment contract", () => {
         /^ *(?:static-auth-secret=|use-auth-secret$|no-stun$)/m,
       );
     }
-    const firewall = readFileSync(
-      join(repoRoot, "deploy/terraform/p2party_coturn.tf"),
-      "utf8",
+  });
+
+  test("the metered role and the signed primary introduction publish the same configured lookup", () => {
+    const owner = readAnsible("playbooks/hosted-relay.yml");
+    const front = readAnsible("playbooks/rendezvous.yml");
+    const lookup = "P2PARTY_LOOKUP_URLS={{ operator_lookup_urls }}";
+    expect(owner).toContain("P2PARTY_ROLES=lookup,relay\n          " + lookup);
+    expect(front).toContain(
+      "{% if hosted_relay_enabled | default(false) | bool %}\n          " +
+        lookup,
     );
-    expect(firewall).not.toContain("coturn_min_port");
+    expect(readAnsible("templates/signaling.env.j2")).not.toContain(
+      "P2PARTY_LOOKUP_URLS",
+    );
+    const [, play] = Bun.YAML.parse(owner);
+    const facts = play.pre_tasks.find(
+      (t: Record<string, unknown>) => t["ansible.builtin.setup"],
+    );
+    for (const tag of ["prepare", "protect-egress", "activate"])
+      expect(facts.tags).toContain(tag);
   });
 
   test("coturn keeps no log file of usernames and client addresses", () => {

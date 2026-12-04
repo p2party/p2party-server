@@ -12,6 +12,16 @@ variable "deploy_postgres" {
   default     = true
 }
 
+variable "hosted_relay_udp" {
+  description = "Public TURN allocation ports. Enable only after the lookup host enforces the relay owner's outbound source range."
+  type        = object({ min = number, max = number })
+  default     = null
+  validation {
+    condition     = var.hosted_relay_udp == null ? true : (var.hosted_relay_udp.min >= 1024 && var.hosted_relay_udp.min <= var.hosted_relay_udp.max && var.hosted_relay_udp.max <= 65535 && floor(var.hosted_relay_udp.min) == var.hosted_relay_udp.min && floor(var.hosted_relay_udp.max) == var.hosted_relay_udp.max)
+    error_message = "Use an ordered pair of integer allocation ports within 1024..65535."
+  }
+}
+
 variable "deploy_coturn" {
   description = "Deploy Coturn TURN/STUN server"
   type        = bool

@@ -112,7 +112,27 @@ resource "hcloud_firewall" "p2party_coturn" {
     source_ips = ["0.0.0.0/0", "::/0"]
   }
 
-  # STUN replies use the inbound flow. Only maintenance needs outbound rules.
+  # Peer ICE ports are assigned by browsers and their NATs. Hetzner filters
+  # the destination port. The host checks both the source range and service UID.
+  dynamic "rule" {
+    for_each = var.hosted_relay_udp[*]
+    content {
+      direction  = "in"
+      protocol   = "udp"
+      port       = "${rule.value.min}-${rule.value.max}"
+      source_ips = ["0.0.0.0/0", "::/0"]
+    }
+  }
+  dynamic "rule" {
+    for_each = var.hosted_relay_udp[*]
+    content {
+      direction       = "out"
+      protocol        = "udp"
+      port            = "1024-65535"
+      destination_ips = ["0.0.0.0/0", "::/0"]
+    }
+  }
+
   dynamic "rule" {
     for_each = local.p2party_baseline_egress
     content {

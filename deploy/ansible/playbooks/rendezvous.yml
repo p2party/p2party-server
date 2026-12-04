@@ -134,6 +134,7 @@
           P2PARTY_OPERATOR_NAME={{ rendezvous_public.operator }}
           P2PARTY_STATE_DIR={{ store_state_root }}
           {% if hosted_relay_enabled | default(false) | bool %}
+          P2PARTY_LOOKUP_URLS={{ operator_lookup_urls }}
           P2PARTY_PROXY_RELAY_URLS={{ operator_relay_urls }}
           {% endif %}
           SIGNALING_BIND_HOST=127.0.0.1

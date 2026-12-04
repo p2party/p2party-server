@@ -4,6 +4,7 @@
 
 - name: Run the operator's lookup and metered relay in the released p2party server
   hosts: turn_production
+  gather_facts: false
   become: true
   any_errors_fatal: true
   tags: [activate]
@@ -24,6 +25,10 @@
     - ansible.builtin.meta: end_host
       when: not (hosted_relay_enabled | default(false) | bool)
       tags: [always]
+    - name: Gather distribution and interface facts for the selected relay step
+      ansible.builtin.setup:
+        gather_subset: ['!all', min, network]
+      tags: [prepare, protect-egress, activate]
     - name: Confirm the dedicated host and bounded relay range
       ansible.builtin.assert:
         that:
@@ -40,6 +45,49 @@
           - operator_relay_udp_max | int >= operator_relay_udp_min | int
           - database.ssl_mode == 'verify-full'
   tasks:
+    - name: Constrain new public high-port UDP to the relay service and its allocation range
+      tags: [protect-egress, activate]
+      vars:
+        wan: "{{ ansible_facts.default_ipv4.interface }}"
+        family_rules:
+          - {file: /etc/ufw/before.rules, chain: ufw-before-output, restore: iptables-restore, check: iptables}
+          - {file: /etc/ufw/before6.rules, chain: ufw6-before-output, restore: ip6tables-restore, check: ip6tables}
+      block:
+        - ansible.builtin.assert:
+            that:
+              - wan is match('^[a-zA-Z0-9_.-]+$')
+              - ansible_facts.default_ipv6.interface | default(wan) == wan
+              - operator_relay_udp_min | int >= 1024 and operator_relay_udp_max | int <= 65535
+              - operator_relay_udp_min | int <= operator_relay_udp_max | int
+        - name: Check that the host firewall and both rule files are active
+          ansible.builtin.shell: |
+            set -eu
+            LC_ALL=C ufw status | grep -Fxq 'Status: active'
+            grep -Fxq 'IPV6=yes' /etc/default/ufw
+            grep -Fxq '# End required lines' /etc/ufw/before.rules
+            grep -Fxq '# End required lines' /etc/ufw/before6.rules
+          changed_when: false
+        - name: Require each new high-port UDP peer flow on the public interface to come from a relay socket
+          ansible.builtin.blockinfile:
+            path: "{{ item.file }}"
+            marker: "# {mark} p2party public relay egress"
+            insertbefore: '^# End required lines$'
+            block: |
+              -A {{ item.chain }} -o {{ wan }} -p udp --dport 1024:65535 -m conntrack --ctstate NEW -m owner --uid-owner turnserver --sport {{ operator_relay_udp_min }}:{{ operator_relay_udp_max }} -j ACCEPT
+              -A {{ item.chain }} -o {{ wan }} -p udp --dport 1024:65535 -m conntrack ! --ctstate RELATED,ESTABLISHED -j DROP
+            validate: "{{ item.restore }} --test %s"
+          loop: "{{ family_rules }}"
+        - name: Load and confirm the relay egress guard in both live filter tables
+          ansible.builtin.shell: |
+            set -eu
+            guard() {
+              {{ item.check }} -C {{ item.chain }} -o {{ wan }} -p udp --dport 1024:65535 -m conntrack --ctstate NEW -m owner --uid-owner turnserver --sport {{ operator_relay_udp_min }}:{{ operator_relay_udp_max }} -j ACCEPT &&
+              {{ item.check }} -C {{ item.chain }} -o {{ wan }} -p udp --dport 1024:65535 -m conntrack ! --ctstate RELATED,ESTABLISHED -j DROP
+            }
+            if ! guard 2>/dev/null; then ufw reload; guard; echo changed; fi
+          register: live_guard
+          changed_when: "'changed' in live_guard.stdout_lines"
+          loop: "{{ family_rules }}"
     - name: Prepare the pinned patched coturn package while the existing service serves
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/prepare-upstream-coturn.yml"
       tags: [prepare, activate]
@@ -207,6 +255,7 @@
         mode: '0600'
         content: |
           P2PARTY_ROLES=lookup,relay
+          P2PARTY_LOOKUP_URLS={{ operator_lookup_urls }}
           P2PARTY_ORIGIN=https://{{ domains.signaling }}
           P2PARTY_RELAY_LOCAL_SEAT_ORIGIN={{ intro_origin }}
           P2PARTY_STATE_DIR=/var/lib/p2party-relay

@@ -47,6 +47,7 @@ export function directoryConfig(
   if (origin === undefined) {
     if (
       env.P2PARTY_PROXY_RELAY_URLS ||
+      env.P2PARTY_LOOKUP_URLS ||
       env.P2PARTY_PEERS ||
       env.P2PARTY_OPERATOR_KEY_FILE ||
       env.P2PARTY_OPERATOR_NAME ||
@@ -71,15 +72,22 @@ export function directoryConfig(
       seats: seatsForUplink(env.RENDEZVOUS_UPLINK_BPS),
     };
   }
-  if (turn?.lookup)
-    roles.lookup = {
-      urls: (
-        env.P2PARTY_LOOKUP_URLS ??
-        "stun:" + url.hostname + ":" + (env.P2PARTY_TURN_PORT ?? "3478")
-      )
-        .split(",")
-        .map((s) => s.trim()),
-    };
+  // The primary introduction frontend can sign its operator's separately
+  // hosted lookup using the same public URLs as the lookup owner.
+  if (turn?.lookup || env.P2PARTY_LOOKUP_URLS !== undefined) {
+    if (!turn?.lookup && hosted?.origins[0] !== origin)
+      throw Error(
+        "A separately hosted lookup needs the primary introduction origin",
+      );
+    const urls = (
+      env.P2PARTY_LOOKUP_URLS ??
+      "stun:" + url.hostname + ":" + (env.P2PARTY_TURN_PORT ?? "3478")
+    )
+      .split(",")
+      .map((entry) => entry.trim());
+    if (!iceList(urls, false)) throw Error("Expected public STUN lookup URLs");
+    roles.lookup = { urls };
+  }
   // The operator may route this origin's grant path to its separate relay worker.
   // The signing frontend needs only the public ICE URLs. It cannot issue grants.
   const proxyRelay = env.P2PARTY_PROXY_RELAY_URLS?.split(",").map((url) =>

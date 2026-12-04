@@ -10,6 +10,8 @@
 # ============================================================================
 deploy_postgres  = true
 deploy_coturn    = true
+# After installing the TURN egress guard with the hosted-relay playbook:
+# hosted_relay_udp = { min = 49152, max = 49663 }
 deploy_signaling = true
 deploy_wireguard = true
 
