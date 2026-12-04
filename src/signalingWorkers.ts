@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -83,11 +83,20 @@ export const signalingWorkersFor = (
  * (SIGNALING_SIBLING_DIR, or a new private one) and the group id the others
  * inherit through the environment.
  */
-export const prepareFirstWorker = (env: NodeJS.ProcessEnv): void => {
-  env.SIGNALING_SIBLING_DIR ??= mkdtempSync(
-    join(tmpdir(), "p2party-signaling-"),
-  );
+export const prepareFirstWorker = (
+  env: NodeJS.ProcessEnv,
+): { removeDirectory(): void } => {
+  const created = env.SIGNALING_SIBLING_DIR
+    ? undefined
+    : mkdtempSync(join(tmpdir(), "p2party-signaling-"));
+  if (created) env.SIGNALING_SIBLING_DIR = created;
   env.P2PARTY_WORKER_GROUP = SERVER_ID;
+  return {
+    /** Remove the directory this worker created, once every worker stopped. */
+    removeDirectory: () => {
+      if (created) rmSync(created, { recursive: true, force: true });
+    },
+  };
 };
 
 /** The command that starts another copy of this program. */

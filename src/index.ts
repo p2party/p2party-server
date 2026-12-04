@@ -121,7 +121,8 @@ try {
   if (publication)
     directory = startDirectory(publication, await operatorKey(env));
   if (signaling) {
-    if (workers > 1 && firstWorker) prepareFirstWorker(env);
+    const first =
+      workers > 1 && firstWorker ? prepareFirstWorker(env) : undefined;
     stopListener = await signaling.startSignaling(
       +rawPort,
       identity!,
@@ -137,6 +138,7 @@ try {
       const own = stopListener;
       stopListener = async () => {
         await Promise.all([siblings.stop(), own()]);
+        first?.removeDirectory();
       };
     } else if (workers > 1)
       followFirstWorker(() => process.kill(process.pid, "SIGTERM"));
