@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.11.1] — 2026-12-04
+
+When concurrent guests fill the introduction seats, the next sponsored guest can check again within five seconds. Finishing an opening frees its seats immediately. A waiting guest can reuse its admission proof.
+
 ## [0.11.0] — 2026-12-04
 
 Signaling protocol 7 requires SDK 0.21.0 for named rooms. Existing Ed25519 accounts retain their keys. New post-quantum account identifiers commit to the suite and full signing key with SHA-512. Compact post-quantum identifiers are retired. The migration clears old signaling rooms and queued frames. Members create a new invitation.

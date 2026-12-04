@@ -721,12 +721,14 @@ local(
       await reserveSponsored(first, occupying, occupyingClaim);
       const refused = await call(next, { claim, work }, 1);
       expect(refused.status).toBe(429);
-      expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(refused.headers.get("retry-after")).toBe("5");
       const { code, retry } = await refused.json();
       expect(code).toBe("capacity");
       expect(typeof retry).toBe("string");
       expect(Number(retry.split(".")[0])).toBeGreaterThan(puzzle.expiresAt);
-      expect((await call(key(), {})).status).toBe(429);
+      const waiting = await call(key(), {});
+      expect(waiting.status).toBe(429);
+      expect(waiting.headers.get("retry-after")).toBe("5");
       expect(await counts()).toEqual({ bookings: 1, seats: 2, tickets: 4 });
       await first.finishGroupOpening(occupying, occupyingClaim);
       const accepted = await call(next, { claim, work: { ...work, retry } }, 1);

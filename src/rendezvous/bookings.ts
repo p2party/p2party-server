@@ -307,7 +307,11 @@ export class Bookings {
       throw new ServiceError(
         429,
         "All introductions are in use. Try again when a place opens.",
-        state.retry_after,
+        // A guest can finish an opening well before the seats expire. Recheck
+        // on the normal rendezvous interval while retaining the proof above.
+        sponsored
+          ? Math.min(state.retry_after, meetWaitSeconds)
+          : state.retry_after,
         "capacity",
         retry ? { retry } : undefined,
       );
