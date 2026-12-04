@@ -56,3 +56,16 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- A relay belonging to this introduction operator can verify the supplied seat.
+-- FOR SHARE serializes grant redemption with seat expiry in the same transaction.
+CREATE OR REPLACE FUNCTION p2party_rendezvous.active_primary_relay_seat(candidate bytea)
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT FROM p2party_rendezvous.seats AS seat
+    JOIN p2party_rendezvous.bookings AS booking ON booking.id=seat.booking
+    WHERE seat.id=candidate AND seat.ends_at>clock_timestamp()
+      AND booking.split_role IS DISTINCT FROM 'secondary' FOR SHARE OF seat
+  );
+$$;
+REVOKE ALL ON FUNCTION p2party_rendezvous.active_primary_relay_seat(bytea) FROM PUBLIC;

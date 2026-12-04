@@ -297,3 +297,41 @@ test.skipIf(!throwawayServerUrl)(
   },
   20000,
 );
+
+test("an operator publishes origin-bound grants for its proxied relay without sharing the TURN secret", () => {
+  const key = generateKeyPairSync("ed25519");
+  const urls =
+    "turn:ice.example:53478?transport=udp,turns:ice.example:55443?transport=tcp";
+  for (const origin of [alpha, gamma]) {
+    const env = {
+      P2PARTY_ORIGIN: origin,
+      SIGNALING_HOST: new URL(gamma).host,
+      RENDEZVOUS_ORIGINS: alpha + "," + beta,
+      P2PARTY_PROXY_RELAY_URLS: urls,
+    };
+    const config = directoryConfig(
+      env,
+      new Set(["signal", "introduce"]),
+      hostedGatewayConfig(env),
+      undefined,
+    )!;
+    const signed = signingDescriptor(config, key.privateKey, []);
+    expect(verifyDescriptor(signed, origin)).toBe(true);
+    expect(signed.roles.relay).toMatchObject({
+      url: origin + "/service/relay-grant",
+      urls: urls.split(","),
+      grants: origin === alpha ? ["account", "local-seat"] : ["account"],
+    });
+    expect(() =>
+      directoryConfig(
+        { ...env, P2PARTY_PROXY_RELAY_URLS: "https://other.example/grant" },
+        new Set(),
+        undefined,
+        undefined,
+      ),
+    ).toThrow();
+  }
+  expect(() =>
+    turnSettings({ P2PARTY_RELAY_LOCAL_SEAT_ORIGIN: alpha }, new Set()),
+  ).toThrow();
+});

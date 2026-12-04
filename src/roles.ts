@@ -1,5 +1,6 @@
 import {
   httpsOrigin,
+  iceList,
   type DirectoryConfig,
   type DirectoryRoles,
 } from "./directory";
@@ -45,6 +46,7 @@ export function directoryConfig(
   const origin = env.P2PARTY_ORIGIN;
   if (origin === undefined) {
     if (
+      env.P2PARTY_PROXY_RELAY_URLS ||
       env.P2PARTY_PEERS ||
       env.P2PARTY_OPERATOR_KEY_FILE ||
       env.P2PARTY_OPERATOR_NAME ||
@@ -78,11 +80,22 @@ export function directoryConfig(
         .split(",")
         .map((s) => s.trim()),
     };
-  if (turn?.relay)
+  // The operator may route this origin's grant path to its separate relay worker.
+  // The signing frontend needs only the public ICE URLs. It cannot issue grants.
+  const proxyRelay = env.P2PARTY_PROXY_RELAY_URLS?.split(",").map((url) =>
+    url.trim(),
+  );
+  if (proxyRelay && (turn?.relay || !iceList(proxyRelay, true)))
+    throw Error(
+      "P2PARTY_PROXY_RELAY_URLS needs valid TURN URLs and a separately hosted relay role",
+    );
+  const relayUrls = turn?.relay?.urls ?? proxyRelay;
+  if (relayUrls)
     roles.relay = {
       url: origin + relayGrantPath,
-      grants: hosted ? ["account", "local-seat"] : ["account"],
-      urls: turn.relay.urls,
+      grants:
+        hosted?.origins[0] === origin ? ["account", "local-seat"] : ["account"],
+      urls: relayUrls,
       bytesPerSecond: RELAY_LIMITS.bytesPerSecond,
       grantSeconds: RELAY_LIMITS.seconds,
     };

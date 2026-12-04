@@ -1,4 +1,6 @@
-CREATE SCHEMA IF NOT EXISTS p2party_relay;
+DO $$ BEGIN
+  IF to_regnamespace('p2party_relay') IS NULL THEN CREATE SCHEMA p2party_relay; END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS p2party_relay.grants (
     scope text NOT NULL,
     puzzle bytea NOT NULL CONSTRAINT grants_puzzle_v2 CHECK(octet_length(puzzle) IN (32,64)),

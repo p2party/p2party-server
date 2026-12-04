@@ -79,7 +79,7 @@ function endpoint(value: unknown, scheme: string) {
     u.protocol === scheme && !u.username && !u.password && !u.search && !u.hash
   );
 }
-function iceList(value: unknown, relay: boolean) {
+export function iceList(value: unknown, relay: boolean) {
   if (!Array.isArray(value) || !value.length || value.length > 16) return false;
   return value.every((url) => {
     if (!text(url, 512)) return false;

@@ -129,11 +129,30 @@ export function publicRelay(
   grants: RelayGrants | null,
   seat: boolean,
   policy: SignalingIdentityPolicy,
+  localSeatOrigin?: string,
 ): PublicRelay {
-  const host = new URL(origin).host;
+  const authorities = new Map([[new URL(origin).host, { origin, seat }]]);
+  if (localSeatOrigin)
+    authorities.set(new URL(localSeatOrigin).host, {
+      origin: localSeatOrigin,
+      seat: true,
+    });
+  const authority = (url: URL) =>
+    url.pathname === relayGrantPath && !url.search
+      ? authorities.get(url.host)
+      : undefined;
   return {
-    accepts: (url) =>
-      url.host === host && url.pathname === relayGrantPath && !url.search,
-    fetch: (req) => relayGrantResponse(req, grants, seat, origin, policy),
+    accepts: (url) => !!authority(url),
+    fetch: async (req) => {
+      const issuer = authority(new URL(req.url));
+      if (!issuer) return new Response(null, { status: 404 });
+      return relayGrantResponse(
+        req,
+        grants,
+        issuer.seat,
+        issuer.origin,
+        policy,
+      );
+    },
   };
 }

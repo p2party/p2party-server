@@ -101,12 +101,13 @@ try {
   }
   if (identityConfig)
     identity = await openSignalingIdentityPolicy(identityConfig);
-  if (publication?.roles.relay && identity)
+  if (publication && turnConfig?.relay && identity)
     publicGrants = publicRelay(
       publication.origin,
       turn?.grants ?? null,
-      !!hosted,
+      hostedConfig?.origins[0] === publication.origin,
       identity,
+      turnConfig.seatOrigin,
     );
   if (publication)
     directory = startDirectory(publication, await operatorKey(env));

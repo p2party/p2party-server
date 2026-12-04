@@ -231,7 +231,10 @@ export async function superviseCoturn(
           path,
         ],
         {
-          env: { ...process.env, P2PARTY_TURN_GRANTS_DIR: permits?.directory },
+          env: {
+            PATH: env.PATH ?? "/usr/bin:/bin",
+            P2PARTY_TURN_GRANTS_DIR: permits?.directory,
+          },
           stdout: "ignore",
           stderr: "ignore",
           stdin: "ignore",

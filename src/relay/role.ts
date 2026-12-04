@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import { isAbsolute } from "node:path";
+import { httpsOrigin } from "../directory";
 import { postgresConnection } from "../db/ssl";
 import { RelayGrants, relayConfig } from "./grants";
 import { coturnConfig, superviseCoturn } from "./supervisor";
@@ -10,6 +11,14 @@ export function turnSettings(
 ) {
   const relay = roles.has("relay") ? relayConfig(env) : undefined;
   const lookup = roles.has("lookup");
+  const seatOrigin = env.P2PARTY_RELAY_LOCAL_SEAT_ORIGIN;
+  if (
+    seatOrigin !== undefined &&
+    (!relay || !httpsOrigin(seatOrigin) || !httpsOrigin(env.P2PARTY_ORIGIN))
+  )
+    throw Error(
+      "A local seat issuer needs a configured relay and canonical HTTPS origins",
+    );
   if (!relay && !lookup) return;
   const state = env.P2PARTY_STATE_DIR;
   if (!state || !isAbsolute(state))
@@ -20,6 +29,7 @@ export function turnSettings(
   return {
     lookup,
     relay,
+    seatOrigin,
     database: relay ? postgresConnection(env.DATABASE_URL ?? "") : undefined,
   };
 }

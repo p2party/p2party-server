@@ -746,3 +746,79 @@ local(
     }
   },
 );
+
+local(
+  "a proxy relay verifies seats only at the primary origin without reading introduction tables",
+  async () => {
+    const db = await freshDatabase([]);
+    const role = "relay_" + randomBytes(6).toString("hex");
+    const password = randomBytes(24).toString("hex");
+    const login = new URL(db.url);
+    login.username = role;
+    login.password = password;
+    const pool = new Pool({ connectionString: login.toString() });
+    const bookings = new Bookings(db.url, { paid: false, baseBits: 4 });
+    const grants = new RelayGrants(pool, config, () => true, permits, {
+      baseBits: 4,
+    });
+    const signalOrigin = "https://signal.operator.example";
+    const introOrigin = "https://intro.operator.example";
+    const issuer = publicRelay(
+      signalOrigin,
+      grants,
+      false,
+      ed25519Only,
+      introOrigin,
+    );
+    const request = (origin: string, seat: string) =>
+      issuer.fetch(
+        new Request(origin + "/service/relay-grant", {
+          method: "POST",
+          headers: { authorization: "Bearer " + seat },
+          body: "{}",
+        }),
+      );
+    try {
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await bookings.initialize();
+      await db.client.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}';
+      CREATE SCHEMA p2party_relay AUTHORIZATION ${role};
+      GRANT USAGE ON SCHEMA p2party_rendezvous TO ${role};
+      GRANT EXECUTE ON FUNCTION p2party_rendezvous.active_primary_relay_seat(bytea) TO ${role}`);
+      await grants.initialize();
+      for (const table of ["seats", "bookings", "admission_key", "tickets"]) {
+        await expect(
+          pool.query(`SELECT 1 FROM p2party_rendezvous.${table}`),
+        ).rejects.toMatchObject({ code: "42501" });
+      }
+      const booking = await reserveSponsored(
+        bookings,
+        randomBytes(32).toString("base64url"),
+      );
+      const seat = booking.participants!.guest;
+      await bookings.activate(seat);
+      expect((await request(signalOrigin, seat)).status).toBe(401);
+      expect((await request("https://other.example", seat)).status).toBe(404);
+      expect((await request(introOrigin, seat)).status).toBe(200);
+      expect(
+        (await request(introOrigin, randomBytes(32).toString("base64url")))
+          .status,
+      ).toBe(401);
+      expect(
+        issuer.accepts(
+          new URL(
+            introOrigin + "/service/relay-grant?next=https://other.example",
+          ),
+        ),
+      ).toBe(false);
+    } finally {
+      await bookings.close();
+      await pool.end();
+      try {
+        await db.client.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+      } finally {
+        await db.drop();
+      }
+    }
+  },
+);
