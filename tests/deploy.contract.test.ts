@@ -708,6 +708,38 @@ describe("production deployment contract", () => {
     }
   });
 
+  test("the signaling service runs its workers from the host's size, with a private sibling directory", () => {
+    const unit = readAnsible("templates/p2party-signaling.service.j2");
+    const environment = readAnsible("templates/signaling.env.j2");
+    const production = Bun.YAML.parse(
+      readAnsible("group_vars/production/vars.yml"),
+    ) as Record<string, unknown>;
+    // One runtime directory per service, writable under ProtectSystem=strict,
+    // open to the service's user alone; the workers find each other there.
+    expect(unit).toContain(
+      "RuntimeDirectory=p2party-signaling-{{ signaling_port }}\nRuntimeDirectoryMode=0700\nEnvironment=SIGNALING_SIBLING_DIR=%t/p2party-signaling-{{ signaling_port }}",
+    );
+    expect(unit).toContain(
+      "LimitNOFILE={{ signaling_nofile | default(65536) | int }}",
+    );
+    expect(unit).toContain("KillMode=control-group");
+    expect(environment).toContain(
+      "SIGNALING_WORKERS={{ signaling_workers | default(1) | int }}",
+    );
+    expect(environment).toContain(
+      "MAX_CONNECTIONS={{ signaling_max_connections | default(1700) | int }}",
+    );
+    // A CCX23 has 4 vCPUs: three workers leave one for TLS and the gateways,
+    // and their sockets at the worst-case 1,824 KiB each fit the host.
+    expect(production.signaling_workers).toBe(3);
+    expect(production.signaling_max_connections).toBe(2000);
+    expect((3 * 2000 * 1824) / 1024 / 1024).toBeLessThan(11.6);
+    const database = production.database as { connection_limit: number };
+    // Each worker: its pool, the routing and the lease connection, and four
+    // for the ledger, under PostgreSQL's 100 with the gateways' 12.
+    expect(3 * (database.connection_limit + 2 + 4) + 12).toBeLessThan(100);
+  });
+
   test("the metered role and the signed primary introduction publish the same configured lookup", () => {
     const owner = readAnsible("playbooks/hosted-relay.yml");
     const front = readAnsible("playbooks/rendezvous.yml");

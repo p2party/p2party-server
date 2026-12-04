@@ -40,6 +40,9 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     ],
     ["PORT", "3001oops"],
     ["MAX_CONNECTIONS", "unknown"],
+    ["SIGNALING_WORKERS", "0"],
+    ["SIGNALING_WORKERS", "65"],
+    ["MAX_LOGINS_IN_FLIGHT", "many"],
     ["SIGNALING_TRUSTED_ORIGINS", "p2party.com"],
     ["SIGNALING_ALLOWED_ORIGINS", "https://p2party.com/app"],
     [

@@ -19,6 +19,15 @@ EnvironmentFile={{ app.home }}/server/.env
 # After EnvironmentFile on purpose: systemd applies these in order and the last
 # assignment wins, so this cannot be clobbered by a PORT in the shared file.
 Environment=PORT={{ signaling_port }}
+# Where this service's workers find each other: a directory only this user
+# can open, removed when the service stops (src/siblings.ts).
+RuntimeDirectory=p2party-signaling-{{ signaling_port }}
+RuntimeDirectoryMode=0700
+Environment=SIGNALING_SIBLING_DIR=%t/p2party-signaling-{{ signaling_port }}
+# One descriptor per socket, per worker; SIGNALING_WORKERS processes share
+# this unit's control group, so stopping it stops all of them.
+LimitNOFILE={{ signaling_nofile | default(65536) | int }}
+KillMode=control-group
 ExecStart={{ app.home }}/server/p2party-server
 Restart=always
 RestartSec={{ signaling_restart_seconds }}

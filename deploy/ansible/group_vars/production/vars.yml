@@ -6,10 +6,29 @@ deployment_environment: production
 env_name: prod
 ledger_testnet1_upgrade: "{{ ledger_chain_id | default('') == '0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760' }}"
 
-# One process is the production correctness boundary until cross-worker
-# same-identity session and room-mutation fencing are implemented. The server's
-# LISTEN/NOTIFY multi-worker path remains available as an explicit opt-in.
+# One service on one port. It runs signaling_workers processes there with
+# SO_REUSEPORT (SIGNALING_WORKERS, src/signalingWorkers.ts): they fence one
+# identity's sessions and one room's membership through PostgreSQL's row and
+# advisory locks, and hand each other frames over Unix sockets in the unit's
+# runtime directory.
 signaling_ports: [3001]
+
+# The signaling host is a Hetzner CCX23: 4 dedicated AMD vCPUs and 16 GB
+# (Hetzner's published table; the 160 GB disk in deploy/terraform's state
+# matches it, not the "8 vCPU" comment). PostgreSQL is on its own host, so
+# one vCPU is left for Caddy's TLS and the two introduction gateways.
+signaling_workers: 3
+# The socket table of each worker (MAX_CONNECTIONS), from memory: about
+# 11.6 GiB of the host's 15.6 GiB is left after 4 GiB for the system, Caddy,
+# the gateways (MemoryMax=1G each) and the Hazel replica. Every socket is
+# counted at its bound, 1,824 KiB (1 MiB of unsent frames, 768 KiB of queued
+# inbound frames and 32 KiB idle; README, "Socket table"), so a worker gets
+# 11.6 GiB / 3 / 1,824 KiB, about 2,200, rounded down to 2,000: 6,000
+# sockets for the host. An idle socket measured 15 to 21 KiB.
+signaling_max_connections: 2000
+# Descriptors per worker: one per socket plus the pool, the routing and lease
+# connections and its siblings' links, with room to spare.
+signaling_nofile: 65536
 
 # Both blind discovery gateways share PostgreSQL admission and metering.
 rendezvous_gateway_ports: [5921, 5922]
@@ -40,9 +59,10 @@ database:
   ssl_root_cert: /etc/p2party/postgres-ca.crt
   # Server-side ceiling, set by install-postgres.yml.
   max_connections: 100
-  # Per-Prisma-instance pool. Keep (explicit signaling_ports x connection_limit)
-  # comfortably under max_connections above when experimentally opting into
-  # multiple workers, or a restart storm can exhaust the server's slots.
+  # Each signaling worker's request pool. A worker also holds one routing
+  # (LISTEN) and one lease connection, and four more with the ledger role:
+  # signaling_workers x (connection_limit + 2, + 4) = 36 to 48 of the
+  # max_connections above, with the gateways' 12 and room for migrations.
   connection_limit: 10
 
 # Shared by the worker and Prisma. Jinja's urlencode leaves '/' unescaped.
