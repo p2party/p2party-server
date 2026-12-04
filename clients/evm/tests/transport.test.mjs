@@ -64,3 +64,26 @@ test("read handles and fresh receive nonces preserve the full post-quantum ident
     /HTTPS/,
   );
 });
+
+test("byte conversion accepts subarrays and mixed-case digits and rejects malformed wire inputs", async () => {
+  const { bytes, hex, concatBytes } = await import("../dist/wire.js");
+  const part = Uint8Array.of(0xff, 0x00, 0xab, 0xff).subarray(1, 3);
+  assert.equal(hex(part), "0x00ab");
+  assert.deepEqual(bytes("0x00aB", 2), part);
+  assert.deepEqual(
+    concatBytes(part, Uint8Array.of(0x10)),
+    Uint8Array.of(0, 0xab, 0x10),
+  );
+  for (const [value, width] of [
+    ["0xabf", 2],
+    ["0x0g", 1],
+    ["0x00 ", 1],
+    ["0x", 0],
+    ["0x0000", 1],
+    ["ab", 1],
+  ]) {
+    assert.throws(() => bytes(value, width), /Expected .* hex bytes/);
+  }
+  assert.throws(() => hex(new Int8Array([0])), TypeError);
+  assert.throws(() => concatBytes(new Uint16Array([0])), TypeError);
+});

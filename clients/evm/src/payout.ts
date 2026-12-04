@@ -1,7 +1,7 @@
-import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { signatureSuites, type Suite } from "./suites.js";
 import {
   bytes,
+  concatBytes,
   heightTime,
   hex,
   lengths,
@@ -147,7 +147,7 @@ export function payoutSigningPayload(genesisHash: Hex, id: Hex) {
       "p2party/ledger/v3/authorize",
       concatBytes(bytes(genesisHash, 32), bytes(id, 64)),
     ),
-    context: utf8ToBytes(context),
+    context: new TextEncoder().encode(context),
   };
 }
 

@@ -40,7 +40,6 @@
     "build:windows": "bun run db:generate && bun build --compile --minify --sourcemap --bytecode --target=bun-windows-x64-modern --format esm ./src/index.ts --outfile deploy/ansible/builds/p2party_exe"
   },
   "dependencies": {
-    "@noble/hashes": "2.4.0",
     "@ondemos/core": "https://github.com/p2party/libdemos-ts/releases/download/v0.2.11/ondemos-core-0.2.11.tgz",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
