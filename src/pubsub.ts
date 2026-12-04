@@ -10,7 +10,14 @@ import databaseDeadlines from "./db/deadlines.json";
 
 import { postgresConnection } from "./db/ssl";
 import { SERVER_ID } from "./serverId";
-import { prisma } from "./prismaClient";
+import { pgPool, prisma } from "./prismaClient";
+import { SiblingMesh, type SiblingMessage } from "./siblings";
+import { createBatcher } from "./utils/batch";
+import {
+  knownMember,
+  learnMembership,
+  membershipEpoch,
+} from "./utils/roomMembership";
 import { wsClients } from "./wsServer";
 import { peerLogTag } from "./utils/logTag";
 import { describeError } from "./utils/logError";
@@ -40,6 +47,13 @@ import { sendBounded } from "./utils/socketSend";
  * socket for, and delivers to peers it does not hold by writing a PendingSignal
  * row and a NOTIFY on the owning process's channel, in one statement on the
  * pool. The owner wakes, drains its rows, and delivers locally.
+ *
+ * Processes of one host (SIGNALING_WORKERS > 1, or any that share
+ * SIGNALING_SIBLING_DIR) hand each other the same frames over local Unix
+ * sockets instead (siblings.ts): no row, no WAL, no NOTIFY. Each also
+ * announces which identities' sockets it holds, so a relayed frame between
+ * two members held by two siblings needs no query at all. PostgreSQL stays
+ * the path to every other instance, and to a sibling whose link is down.
  */
 
 export { SERVER_ID };
@@ -129,6 +143,294 @@ export type RoutingQueue = Pick<ProcessPrismaClient, "$queryRaw">;
  */
 let routingQueue: RoutingQueue | undefined;
 
+/** This process's links to its siblings on this host, when configured. */
+let mesh: SiblingMesh | undefined;
+
+/** Which sibling holds which identity's current socket, as each announced. */
+const siblingPresence = new Map<
+  string,
+  { serverId: string; generation: string }
+>();
+
+/**
+ * The sibling holding `peerId`'s current socket and its generation, by the
+ * sibling's own announcement, while its link is open; undefined otherwise. A
+ * hint: the sibling delivers only to a socket it still holds.
+ */
+export const siblingPresenceOf = (
+  peerId: string,
+): { serverId: string; generation: string } | undefined => {
+  const entry = siblingPresence.get(peerId);
+  return entry && mesh?.linked(entry.serverId) ? entry : undefined;
+};
+
+/** How often each worker reads which workers are live (checkFleet). */
+const FLEET_CHECK_MS = 1_000;
+/** How long one read of the live workers is trusted, from when it began. */
+export const FLEET_TRUST_MS = 1_500;
+/**
+ * How long a worker that finds others live waits, after its lease row
+ * commits, before it accepts sockets (awaitFleetNotice): longer than
+ * FLEET_TRUST_MS, so every worker that trusts its registry has read the
+ * newcomer's row, and stopped trusting it, before the newcomer can take any
+ * of its claims.
+ */
+export const FLEET_NOTICE_MS = 2_000;
+
+/** The live workers as last read, and when that read began. */
+let fleet: { live: string[]; readAt: number } | undefined;
+let fleetCheck: ReturnType<typeof setInterval> | undefined;
+
+/**
+ * Whether a relay may trust this process's registry for a target held here,
+ * without reading the target's claim (findRoomPeers.ts, relayFromSibling).
+ *
+ * Only when every live worker in the fleet, as read less than
+ * FLEET_TRUST_MS ago, is this process or a sibling linked both ways: a
+ * session that replaces a socket here can then only have committed on a
+ * sibling, whose eviction arrives over its link within a fraction of a
+ * millisecond of that commit. A replacement on another host's worker is
+ * announced through PostgreSQL, which can take seconds, and frames meant for
+ * the new session would reach the replaced socket meanwhile; with any such
+ * worker live, or a sibling's link down either way, relays read the claim, as
+ * before. A worker that starts while others are live accepts no socket for
+ * FLEET_NOTICE_MS, so it cannot take a claim from a worker that has not yet
+ * read its row.
+ */
+export const localRegistryTrusted = (now = performance.now()): boolean =>
+  fleet !== undefined &&
+  now - fleet.readAt < FLEET_TRUST_MS &&
+  fleet.live.every(
+    (serverId) =>
+      serverId === SERVER_ID || mesh?.linkedBothWays(serverId) === true,
+  );
+
+const liveWorkerIds = async (): Promise<string[]> =>
+  (
+    await pgPool.query<{ serverId: string }>({
+      name: "p2party-live-workers",
+      text: `SELECT "serverId" FROM "Worker"
+        WHERE "lastSeenAt" > now() - $1::integer * interval '1 millisecond'`,
+      values: [WORKER_LEASE_MS],
+    })
+  ).rows.map(({ serverId }) => serverId);
+
+const checkFleet = async (): Promise<void> => {
+  const readAt = performance.now();
+  try {
+    fleet = { live: await liveWorkerIds(), readAt };
+  } catch {
+    fleet = undefined;
+  }
+};
+
+/**
+ * Before this worker accepts sockets: when other workers are live, wait
+ * FLEET_NOTICE_MS (see localRegistryTrusted). A worker alone starts at once.
+ */
+export const awaitFleetNotice = async (): Promise<void> => {
+  const others = (await liveWorkerIds()).filter((id) => id !== SERVER_ID);
+  if (others.length > 0) await Bun.sleep(FLEET_NOTICE_MS);
+};
+
+/** Frames for a socket of this process that is still activating. */
+const held = new Map<
+  string,
+  { frames: string[]; bytes: number; since: number }
+>();
+/** At most this many frames, and bytes, wait for one activating socket. */
+const HELD_FRAMES = 64;
+const HELD_BYTES = 1024 * 1024;
+/** A held frame older than this is dropped, as a PendingSignal row would be. */
+const HELD_MAX_AGE_MS = 30_000;
+
+/** Send what was held for `ws`'s identity while it activated, in order. */
+const flushHeld = (ws: P2PartyWSClient): void => {
+  const entry = held.get(ws.data.peerId);
+  if (!entry) return;
+  held.delete(ws.data.peerId);
+  for (const frame of entry.frames) if (!sendBounded(ws, frame)) break;
+};
+
+/**
+ * Deliver a frame a sibling handed over, as a drained PendingSignal row is
+ * delivered (deliverPendingSignal): to the identity's current socket here;
+ * held while a socket for it is activating, and sent the moment it becomes
+ * current (siblingSocketBecameCurrent), ahead of anything sent after.
+ */
+export const deliverFromSibling = (
+  toPeerId: string,
+  payload: string,
+  clients: Map<string, P2PartyWSClient> = wsClients,
+): boolean => {
+  const target = clients.get(toPeerId);
+  if (target && isCurrentVerifiedSocket(clients, target)) {
+    flushHeld(target);
+    return sendBounded(target, payload);
+  }
+  if (!hasPendingActivation(clients, toPeerId)) return false;
+  let entry = held.get(toPeerId);
+  if (!entry)
+    held.set(toPeerId, (entry = { frames: [], bytes: 0, since: Date.now() }));
+  if (
+    entry.frames.length >= HELD_FRAMES ||
+    entry.bytes + payload.length > HELD_BYTES
+  )
+    return false;
+  entry.frames.push(payload);
+  entry.bytes += payload.length;
+  return true;
+};
+
+/** Relays waiting on a membership read, per target, in arrival order. */
+const relayChains = new Map<string, Promise<void>>();
+
+/**
+ * Deliver `payload` to `toPeerId` if it is a member of `roomId`: the claim
+ * read with the membership decides where (deliverByClaim). The fallback for
+ * a relay whose target's membership no process has in memory.
+ */
+export const relayByMembership = async (
+  toPeerId: string,
+  roomId: string,
+  payload: string,
+  clients: Map<string, P2PartyWSClient> = wsClients,
+): Promise<boolean> => {
+  const local = clients.get(toPeerId);
+  const epoch = local ? membershipEpoch(local) : 0;
+  try {
+    const { rows } = await pgPool.query<TargetClaim>({
+      name: "p2party-member-claim",
+      text: `SELECT t."serverId", t."socketGeneration"
+        FROM "_PeerRooms" m JOIN "Peer" t ON t.id = m."A"
+        WHERE m."A" = $1::uuid AND m."B" = $2::uuid`,
+      values: [toPeerId, roomId],
+    });
+    const claim = rows[0];
+    if (!claim) return false;
+    if (
+      local &&
+      clients.get(toPeerId) === local &&
+      claim.serverId === SERVER_ID &&
+      claim.socketGeneration === local.data.socketGeneration
+    )
+      learnMembership(local, roomId, epoch);
+    return await deliverByClaim(toPeerId, claim, payload, clients);
+  } catch (error) {
+    console.error(
+      "p2party: failed to route signal to peer",
+      peerLogTag(toPeerId),
+      describeError(error),
+    );
+    return false;
+  }
+};
+
+/**
+ * A relayed frame a sibling handed over: its sender is a verified member of
+ * `roomId`; it is delivered here when the target's current socket is the
+ * announced one and this process has the target's membership in memory, and
+ * otherwise after a membership read, in order with the target's other
+ * relayed frames.
+ */
+const relayFromSibling = (
+  toPeerId: string,
+  roomId: string,
+  generation: string,
+  payload: string,
+): void => {
+  const target = wsClients.get(toPeerId);
+  if (
+    localRegistryTrusted() &&
+    !relayChains.has(toPeerId) &&
+    target &&
+    isCurrentVerifiedSocket(wsClients, target) &&
+    target.data.socketGeneration === generation &&
+    knownMember(target, roomId)
+  ) {
+    flushHeld(target);
+    sendBounded(target, payload);
+    return;
+  }
+  const previous = relayChains.get(toPeerId) ?? Promise.resolve();
+  const next = previous.then(async () => {
+    await relayByMembership(toPeerId, roomId, payload);
+  });
+  relayChains.set(toPeerId, next);
+  void next.finally(() => {
+    if (relayChains.get(toPeerId) === next) relayChains.delete(toPeerId);
+  });
+};
+
+const onSiblingMessage = (from: string, message: SiblingMessage): void => {
+  switch (message[0]) {
+    case "d":
+      deliverFromSibling(message[1], message[2]);
+      return;
+    case "r":
+      relayFromSibling(message[1], message[2], message[3], message[4]);
+      return;
+    case "e":
+      evictSocket(wsClients, message[1], message[2]);
+      return;
+    case "h":
+      siblingPresence.set(message[1], {
+        serverId: from,
+        generation: message[2],
+      });
+      return;
+    case "g": {
+      const entry = siblingPresence.get(message[1]);
+      if (entry?.serverId === from && entry.generation === message[2])
+        siblingPresence.delete(message[1]);
+      return;
+    }
+  }
+};
+
+/**
+ * A socket here became its identity's current one: send what siblings
+ * handed over while it activated, then tell them it is here.
+ */
+export const siblingSocketBecameCurrent = (ws: P2PartyWSClient): void => {
+  flushHeld(ws);
+  siblingPresence.delete(ws.data.peerId);
+  mesh?.broadcast(["h", ws.data.peerId, ws.data.socketGeneration]);
+};
+
+/** A socket here stopped being its identity's current one. */
+export const siblingSocketGone = (peerId: string, generation: string): void => {
+  if (generation.length > 0) mesh?.broadcast(["g", peerId, generation]);
+};
+
+/** Drop held frames past their age, as the age sweep drops old rows. */
+const expireHeld = (now = Date.now()): void => {
+  for (const [peerId, entry] of held)
+    if (now - entry.since > HELD_MAX_AGE_MS) held.delete(peerId);
+};
+
+/**
+ * Where siblings meet: SIGNALING_SIBLING_DIR, which the supervisor of
+ * SIGNALING_WORKERS sets for the processes it starts (signalingWorkers.ts).
+ */
+const startSiblingMesh = (): void => {
+  const dir = process.env.SIGNALING_SIBLING_DIR;
+  if (!dir) return;
+  mesh = new SiblingMesh(dir, SERVER_ID, {
+    message: onSiblingMessage,
+    lost: (from) => {
+      for (const [peerId, entry] of siblingPresence)
+        if (entry.serverId === from) siblingPresence.delete(peerId);
+    },
+    presence: function* () {
+      for (const [peerId, ws] of wsClients)
+        if (isCurrentVerifiedSocket(wsClients, ws))
+          yield [peerId, ws.data.socketGeneration] as const;
+    },
+  });
+  mesh.start();
+};
+
 /** The LISTEN channel of the process `serverId`. */
 const channelOf = (serverId: string): string => `server_${serverId}`;
 
@@ -145,10 +447,21 @@ const queueForServer = async (
   kind: "frame" | "evict",
   payload: string,
 ): Promise<boolean> => {
+  // Committed asynchronously (synchronous_commit off for this statement's
+  // transaction alone): the row is a frame in transit, gone within seconds
+  // either way, so a database crash loses at most the frames of its last
+  // fraction of a second, which the clients' own retries cover, as they cover
+  // a frame lost with a worker. A synchronous commit holds PostgreSQL's
+  // notify commit lock through a WAL flush, which capped notifying commits at
+  // about 230 a second with real flushes (2026-12-04 scalability report).
+  // Identities, memberships, claims and everything else commit synchronously.
   const rows = await store.$queryRaw<{ queued: bigint }[]>`
-    WITH queued AS (
+    WITH relaxed AS MATERIALIZED (
+      SELECT set_config('synchronous_commit', 'off', true)
+    ), queued AS (
       INSERT INTO "PendingSignal" (id, "createdAt", "targetServerId", "targetPeerId", kind, payload)
       SELECT gen_random_uuid(), now() AT TIME ZONE 'UTC', ${serverId}, ${toPeerId}::uuid, ${kind}, ${payload}
+      FROM relaxed
       WHERE EXISTS (SELECT 1 FROM "Worker" WHERE "serverId"=${serverId}
         AND "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond' FOR KEY SHARE)
       RETURNING 1
@@ -483,6 +796,9 @@ export const initPubSub = async (): Promise<void> => {
   const pgConnection = postgresConnection(connectionString);
 
   const drain = createPendingSignalDrain(prisma, wsClients, SERVER_ID);
+  // Before this process can claim a peer: a sibling that reads such a claim
+  // finds this process's socket file (siblings.ts).
+  startSiblingMesh();
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let delay = LISTEN_RETRY_MIN_MS;
@@ -588,7 +904,13 @@ export const initPubSub = async (): Promise<void> => {
 
   pendingSignalDrain = drain;
   routingQueue = prisma;
-  safetyPoll = setInterval(() => void drain(), SAFETY_POLL_MS);
+  safetyPoll = setInterval(() => {
+    void drain();
+    expireHeld();
+  }, SAFETY_POLL_MS);
+  void checkFleet();
+  fleetCheck = setInterval(() => void checkFleet(), FLEET_CHECK_MS);
+  fleetCheck.unref();
 
   pendingSignalSweep = startRoutingMaintenance(async () => {
     await runRoutingMaintenance(prisma);
@@ -635,6 +957,39 @@ export const deliverByClaim = async (
     local.data.socketGeneration === claim.socketGeneration &&
     sendBounded(local, payload)
   );
+};
+
+/**
+ * Deliver a relayed frame to the target findRoomTarget resolved: by its
+ * claim, or, for a target a sibling announced (`unverifiedRoom`), through
+ * that sibling, which checks the membership, or through the membership read
+ * when the sibling's link is down.
+ */
+export const deliverRoomTarget = async (
+  toPeerId: string,
+  target: TargetClaim & { unverifiedRoom?: string },
+  payload: string,
+  clients: Map<string, P2PartyWSClient> = wsClients,
+  send?: (
+    toPeerId: string,
+    serverId: string,
+    payload: string,
+  ) => Promise<boolean>,
+): Promise<boolean> => {
+  if (target.unverifiedRoom === undefined)
+    return deliverByClaim(toPeerId, target, payload, clients, send);
+  if (
+    target.serverId &&
+    mesh?.send(target.serverId, [
+      "r",
+      toPeerId,
+      target.unverifiedRoom,
+      target.socketGeneration ?? "",
+      payload,
+    ])
+  )
+    return true;
+  return relayByMembership(toPeerId, target.unverifiedRoom, payload, clients);
 };
 
 /**
@@ -703,6 +1058,15 @@ export const sendToPeerOnServer = async (
   kind: "frame" | "evict" = "frame",
 ): Promise<boolean> => {
   if (!store || !SERVER_ID_SHAPE.test(serverId)) return false;
+  // A sibling on this host takes it over its link; anything else, or a
+  // sibling whose link is down or full, through its PostgreSQL queue.
+  if (
+    mesh?.send(
+      serverId,
+      kind === "evict" ? ["e", toPeerId, payload] : ["d", toPeerId, payload],
+    )
+  )
+    return true;
   try {
     return await queueForServer(store, serverId, toPeerId, kind, payload);
   } catch (error) {
@@ -868,10 +1232,61 @@ export const releasePeer = async (
   }
 };
 
+/** Claim releases of closed sockets, a batch at a time (batch.ts). */
+const releaseClaims = createBatcher<
+  { peerId: string; socketGeneration: string },
+  boolean
+>(async (items) => {
+  const { rows } = await pgPool.query<{ id: string }>({
+    name: "p2party-release-claims",
+    text: `UPDATE "Peer" p SET "serverId" = NULL, "socketGeneration" = NULL,
+        "lastSocketGeneration" = r.generation, "updatedAt" = now() AT TIME ZONE 'UTC'
+      FROM unnest($1::uuid[], $2::varchar[]) AS r(id, generation)
+      WHERE p.id = r.id AND p."serverId" = $3 AND p."socketGeneration" = r.generation
+      RETURNING p.id`,
+    values: [
+      items.map(({ peerId }) => peerId),
+      items.map(({ socketGeneration }) => socketGeneration),
+      SERVER_ID,
+    ],
+  });
+  const cleared = new Set(rows.map(({ id }) => id));
+  return items.map(({ peerId }) => cleared.has(peerId));
+}, 500);
+
+/**
+ * releasePeer for the close handler: the same compare-and-clear on the
+ * claim's owner token (this process and the socket's generation), the
+ * releases of sockets closing together sent as one statement. Never throws.
+ */
+export const releaseClosedClaim = async (
+  peerId: string,
+  socketGeneration: string,
+): Promise<boolean> => {
+  if (socketGeneration.length === 0) return false;
+  try {
+    return await releaseClaims({ peerId, socketGeneration });
+  } catch (error) {
+    console.error(
+      "p2party: failed to release peer",
+      peerLogTag(peerId),
+      describeError(error),
+    );
+    return false;
+  }
+};
+
 /** Drop this process's claims and routing rows so peers can reconnect elsewhere. */
 export const shutdownPubSub = async (): Promise<void> => {
   stopListener?.();
   stopListener = undefined;
+  mesh?.stop();
+  mesh = undefined;
+  siblingPresence.clear();
+  held.clear();
+  if (fleetCheck) clearInterval(fleetCheck);
+  fleetCheck = undefined;
+  fleet = undefined;
   if (safetyPoll) clearInterval(safetyPoll);
   safetyPoll = undefined;
   pendingSignalDrain?.stop();

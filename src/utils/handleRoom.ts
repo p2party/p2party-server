@@ -22,6 +22,7 @@ import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { admissionLimits } from "./admission";
 import { describeError, ServerRefusal } from "./logError";
 import { sendBounded } from "./socketSend";
+import { noteJoined } from "./roomMembership";
 
 /** A room request this server refuses; its message is a fixed sentence. */
 class RoomRequestRefused extends ServerRefusal {}
@@ -145,6 +146,9 @@ const handleRoomWithClient = async (
         throw new RoomRequestRefused(
           "Room request socket was replaced before acknowledgement",
         );
+      // Committed: relayed frames in this room may skip the database now
+      // (roomMembership.ts).
+      noteJoined(ws, roomId, identifier);
       ws.data.admission?.joinedRoom(roomId);
       sendBounded(
         ws,

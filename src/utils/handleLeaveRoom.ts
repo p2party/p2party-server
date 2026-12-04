@@ -16,6 +16,7 @@ import {
 import type { P2PartyWSClient } from "../wsServer";
 import type { WebSocketMessageRoomLeftResponse } from "./interfaces";
 import { sendBounded } from "./socketSend";
+import { noteLeft } from "./roomMembership";
 
 type HandleLeaveRoomPrisma = MembershipDatabase;
 type SocketRegistry = Map<string, P2PartyWSClient>;
@@ -54,6 +55,10 @@ const handleLeaveRoomWithClient = async (
         throw new Error("Room leave was sent from an unauthenticated socket");
 
       const identifier = requireRoomLocator(roomLocator);
+      // Forget the membership before the leave starts and again once it
+      // ends, so a relay's membership read that overlapped it is not
+      // recorded afterwards (roomMembership.ts).
+      noteLeft(ws, identifier);
       const leftRoomId = await withClaimedRoom(
         prisma,
         fromPeerId,
@@ -107,7 +112,9 @@ const handleLeaveRoomWithClient = async (
 
           return undefined;
         },
-      );
+      ).finally(() => {
+        noteLeft(ws, identifier);
+      });
 
       // A same-process replacement may authenticate during either database
       // operation. Never acknowledge on the displaced socket.

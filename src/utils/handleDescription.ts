@@ -1,7 +1,7 @@
 import { findRoomTarget } from "./findRoomPeers";
 
 import { wsClients } from "../wsServer";
-import { deliverByClaim, sendToPeerOnServer } from "../pubsub";
+import { deliverRoomTarget, sendToPeerOnServer } from "../pubsub";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 
 import type { P2PartyWSClient } from "../wsServer";
@@ -44,9 +44,11 @@ const handleDescriptionWithDependencies = async (
   } as WebSocketMessageDescriptionReceive);
 
   // Where the target's claim says its current socket is: a socket here only
-  // if the claim names it, the owner's queue otherwise (deliverByClaim). The
-  // membership query already read the claim.
-  await deliverByClaim(msg.toPeerId, target, payload, clients, send);
+  // if the claim names it, the owner's link or queue otherwise
+  // (deliverByClaim). The membership query, or this process's membership
+  // cache, already resolved it; a target a sibling announced is checked by
+  // that sibling (deliverRoomTarget).
+  await deliverRoomTarget(msg.toPeerId, target, payload, clients, send);
 };
 
 export const createHandleDescription =

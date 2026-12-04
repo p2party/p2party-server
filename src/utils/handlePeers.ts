@@ -1,15 +1,16 @@
 import { WORKER_LEASE_MS } from "../db/workerLease";
-import { prisma as sharedPrisma } from "../prismaClient";
+import { pgPool, prisma as sharedPrisma } from "../prismaClient";
 
 import type { ProcessPrismaClient } from "../prismaClient";
 
 import { wsClients } from "../wsServer";
 import {
   deliverByClaim,
-  releasePeer,
+  releaseClosedClaim,
   SERVER_ID,
   sendToPeerOnServer,
 } from "../pubsub";
+import { createBatcher } from "./batch";
 import { SIGNALING_PROTOCOL_VERSION } from "./signalingProtocol";
 import { describeError } from "./logError";
 import {
@@ -28,6 +29,7 @@ import type {
   WebSocketMessageConnectionRequest,
 } from "../utils/interfaces";
 import { sendBounded } from "./socketSend";
+import { learnMembership, membershipEpoch } from "./roomMembership";
 
 type HandlePeersPrisma = Pick<ProcessPrismaClient, "peer" | "room">;
 type SendToPeerOnServer = (
@@ -41,6 +43,41 @@ interface HandlePeersDependencies {
   /** Hands an introduction to the instance holding a member's socket. */
   sendToPeerOnServer?: SendToPeerOnServer;
 }
+
+/** How long one read of the live workers serves snapshots. */
+export const LIVE_WORKERS_TTL_MS = 1_000;
+
+let liveWorkersRead:
+  { at: number; workers: Promise<Set<string>>; store: unknown } | undefined;
+
+/**
+ * The server ids whose lease is live, read at most once a second per
+ * database client: the "Worker" table has one row per worker. A worker that
+ * started within the second has no claims older than its first logins, which
+ * the next read lists; this process is always live while it serves.
+ */
+export const liveWorkers = (
+  prisma: Pick<ProcessPrismaClient, "$queryRaw">,
+  now: number = performance.now(),
+): Promise<Set<string>> => {
+  if (
+    liveWorkersRead &&
+    liveWorkersRead.store === prisma &&
+    now - liveWorkersRead.at < LIVE_WORKERS_TTL_MS
+  )
+    return liveWorkersRead.workers;
+  const workers = prisma.$queryRaw<{ serverId: string }[]>`
+      SELECT "serverId" FROM "Worker"
+      WHERE "lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond'`.then(
+    (rows) => new Set([SERVER_ID, ...rows.map((row) => row.serverId)]),
+  );
+  const read = { at: now, workers, store: prisma as unknown };
+  liveWorkersRead = read;
+  workers.catch(() => {
+    if (liveWorkersRead === read) liveWorkersRead = undefined;
+  });
+  return workers;
+};
 
 const handlePeersWithClient = async (
   prisma: HandlePeersPrisma & Pick<ProcessPrismaClient, "$queryRaw">,
@@ -123,18 +160,21 @@ const handlePeersWithClient = async (
     if (fromPeerPublicKey.length === 0) return;
 
     try {
+      const epoch = membershipEpoch(ws);
+      // Prisma loads the members as two primary-key reads (the membership
+      // rows, then the peers by id), so this read costs O(room), whatever the
+      // planner's statistics.
       const room = await prisma.room.findUnique({
-        // const room = await db.room.findUnique({
         where: { id: roomId },
         include: {
           peers: true,
         },
       });
 
-      // const peers: { id: string; publicKey: string }[] = [];
       if (!room?.peers.some((peer) => peer.id === fromPeerId))
         throw new Error("Requesting peer is not a member of this room");
       if (!isCurrentRequester()) return;
+      learnMembership(ws, roomId, epoch);
 
       // An explicit request opts in: old clients still receive only accepted
       // peer deltas. This is membership, including offline members, not proof
@@ -148,15 +188,23 @@ const handlePeersWithClient = async (
       // only when one arrives for its current rosterRequestId, so a missing
       // one leaves its known membership as it was until a later request.
       if (rosterRequestId && (ws.data.admission?.rosterSnapshot() ?? true)) {
-        const claimed = await prisma.$queryRaw<
-          { id: string; generation: string }[]
-        >`
-          SELECT p.id,p."socketGeneration" AS generation FROM "_PeerRooms" m
-          JOIN "Peer" p ON p.id=m."A" JOIN "Worker" w ON w."serverId"=p."serverId"
-          WHERE m."B"=${roomId}::uuid AND p."socketGeneration" IS NOT NULL
-            AND w."lastSeenAt" > now() - ${WORKER_LEASE_MS} * interval '1 millisecond'`;
+        // A member's generation is listed when its claim names a worker with
+        // a live lease. The claims came with the members above; the live
+        // workers are a read of the few rows of "Worker" (liveWorkers). The
+        // snapshot used to join the members to "Peer" and "Worker" in one
+        // query, which the planner, with statistics gathered while few peers
+        // were online, ran from "Worker" through every online peer: about
+        // 1.8 microseconds per online peer per snapshot, 62 to 71 ms at
+        // 10,000 online (2026-12-04 scalability report).
+        const live = await liveWorkers(prisma);
         if (!isCurrentRequester()) return;
-        const generations = new Map(claimed.map((p) => [p.id, p.generation]));
+        const generations = new Map(
+          room.peers.flatMap((peer) =>
+            peer.serverId && peer.socketGeneration && live.has(peer.serverId)
+              ? [[peer.id, peer.socketGeneration] as const]
+              : [],
+          ),
+        );
         sendBounded(
           ws,
           JSON.stringify({
@@ -544,6 +592,62 @@ export const createAnnounceOffline =
     );
   };
 
+/** The rooms of departing identities and their online members, in batches. */
+const offlineRooms = createBatcher<string, Map<string, DepartureRecipient[]>>(
+  async (peerIds) => {
+    const { rows } = await pgPool.query<
+      DepartureRecipient & { leaver: string; room: string }
+    >({
+      name: "p2party-offline-members",
+      text: `SELECT m."A" AS leaver, m."B" AS room, p.id, p."serverId", p."socketGeneration"
+        FROM "Peer" d
+        JOIN "_PeerRooms" m ON m."A" = d.id
+        JOIN "_PeerRooms" o ON o."B" = m."B" AND o."A" <> m."A"
+        JOIN "Peer" p ON p.id = o."A" AND p."serverId" IS NOT NULL
+        WHERE d.id = ANY($1::uuid[]) AND d."serverId" IS NULL`,
+      values: [peerIds],
+    });
+    const byLeaver = new Map<string, Map<string, DepartureRecipient[]>>();
+    for (const { leaver, room, ...member } of rows) {
+      let rooms = byLeaver.get(leaver);
+      if (!rooms) byLeaver.set(leaver, (rooms = new Map()));
+      let members = rooms.get(room);
+      if (!members) rooms.set(room, (members = []));
+      members.push(member);
+    }
+    return peerIds.map((peerId) => byLeaver.get(peerId) ?? new Map());
+  },
+  200,
+);
+
+/**
+ * createAnnounceOffline's work for the close handler, with the membership
+ * reads of identities going offline together sent as one statement
+ * (batch.ts). An identity whose claim a successor took since its release is
+ * read as having no rooms, and nothing is announced, as there.
+ */
+export const announceOfflineBatched = async (
+  peerId: string,
+  socketGeneration: string,
+  budget: DepartureBudget = unlimited,
+  clients: Map<string, P2PartyWSClient> = wsClients,
+): Promise<number> => {
+  if (socketGeneration.length === 0) return 0;
+  const rooms = await offlineRooms(peerId);
+  return announce(
+    [...rooms].flatMap(([roomId, recipients]) =>
+      peerLeftDeliveries(
+        clients,
+        roomId,
+        { peerId, socketGeneration, reason: "offline" },
+        recipients,
+      ),
+    ),
+    budget,
+    { clients },
+  );
+};
+
 interface SocketCloseDependencies {
   clients?: Map<string, P2PartyWSClient>;
   /** Release the claim by owner token; whether it cleared it (pubsub.ts). */
@@ -577,7 +681,7 @@ export const createRetireClosedSocket =
       !(await retireClosedSocket(
         clients,
         ws,
-        dependencies.release ?? releasePeer,
+        dependencies.release ?? releaseClosedClaim,
       ))
     )
       return 0;
@@ -587,7 +691,8 @@ export const createRetireClosedSocket =
     try {
       return await (
         dependencies.announceOffline ??
-        createAnnounceOffline(sharedPrisma, { clients })
+        ((peerId, generation, budget) =>
+          announceOfflineBatched(peerId, generation, budget, clients))
       )(ws.data.peerId, socketGeneration, departureBudgetOf(ws));
     } catch (error) {
       console.error(

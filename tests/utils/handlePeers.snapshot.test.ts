@@ -48,14 +48,21 @@ const fixture = () => {
     clients.set(member.id, ws);
     return ws;
   });
+  // The room read returns each member's claim: a claim naming this worker
+  // holds while the member's socket is registered here, and is gone with it.
   const database = {
-    $queryRaw: async () =>
-      [...clients].map(([id, ws]) => ({
-        id,
-        generation: ws.data.socketGeneration,
-      })),
+    $queryRaw: async () => [{ serverId: SERVER_ID }],
     peer: { findUnique: async () => members[0] },
-    room: { findUnique: async () => ({ id: roomId, peers: roster }) },
+    room: {
+      findUnique: async () => ({
+        id: roomId,
+        peers: roster.map((member) =>
+          clients.has(member.id) || member.serverId !== SERVER_ID
+            ? member
+            : { ...member, serverId: null, socketGeneration: null },
+        ),
+      }),
+    },
   };
   const handler = createHandlePeers(database as never, {
     clients,

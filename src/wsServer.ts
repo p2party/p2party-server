@@ -24,7 +24,8 @@ import {
 import { handleSocketMessageIngress } from "./utils/socketMessageIngress";
 import { isCurrentVerifiedSocket } from "./utils/socketAuth";
 import { retireClosedSocketAndAnnounce } from "./utils/handlePeers";
-import { SERVER_ID } from "./pubsub";
+import { siblingSocketGone } from "./pubsub";
+import { healthServerId, reusesPort } from "./signalingWorkers";
 import {
   PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION_MISMATCH_REASON,
@@ -34,10 +35,11 @@ import { SERVER_VERSION } from "./version";
 
 import type { Server, ServerWebSocket } from "bun";
 import type { SocketAuthState } from "./utils/socketAuth";
+import type { MembershipState } from "./utils/roomMembership";
 
 export type P2PartyWSMsg = SocketMessage;
 
-export interface P2PartyWSData extends SocketAuthState {
+export interface P2PartyWSData extends SocketAuthState, MembershipState {
   legacyUpgrade?: boolean;
   isAlive: boolean;
   pingInterval?: Timer;
@@ -99,6 +101,8 @@ export class P2PartyWS {
       publicGrants,
     );
     this.server = Bun.serve({
+      // Several workers of one service share the port (signalingWorkers.ts).
+      reusePort: reusesPort(),
       // Allows the body, queued admission and dispatch deadlines (10.5 s in total).
       idleTimeout: 15,
       ...(http.maxBodyBytes && { maxRequestBodySize: http.maxBodyBytes }),
@@ -172,10 +176,12 @@ export class P2PartyWS {
           // clear a claim another instance has already taken. Only a release
           // that cleared the claim, so the identity's last socket closed,
           // announces the identity offline to its rooms (handlePeers.ts).
+          const wasCurrent = wsClients.get(ws.data.peerId) === ws;
           if (this.stopping) {
-            if (wsClients.get(ws.data.peerId) === ws)
-              wsClients.delete(ws.data.peerId);
+            if (wasCurrent) wsClients.delete(ws.data.peerId);
           } else await retireClosedSocketAndAnnounce(ws);
+          if (wasCurrent)
+            siblingSocketGone(ws.data.peerId, ws.data.socketGeneration);
           ws.terminate();
           events.close(ws);
         },
@@ -215,7 +221,7 @@ export class P2PartyWS {
                 status: "ok",
                 protocolVersion: SIGNALING_PROTOCOL_VERSION,
                 version: SERVER_VERSION,
-                serverId: SERVER_ID,
+                serverId: healthServerId(),
               },
               { headers: { "cache-control": "no-store" } },
             );

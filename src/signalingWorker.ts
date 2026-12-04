@@ -12,7 +12,7 @@ import { postgresConnection } from "./db/ssl";
 import { startupDatabaseCheck } from "./db/schemaCheck";
 import { peerLogTag } from "./utils/logTag";
 import { reportUnauthenticatedClose } from "./utils/logCounters";
-import { initPubSub, shutdownPubSub } from "./pubsub";
+import { awaitFleetNotice, initPubSub, shutdownPubSub } from "./pubsub";
 import { startRoomRetention } from "./utils/roomRetention";
 
 import type {
@@ -82,6 +82,9 @@ export async function startSignaling(
     ),
   );
   await initPubSub();
+  // Not before every other worker has read this one's lease (pubsub.ts,
+  // localRegistryTrusted).
+  await awaitFleetNotice();
   const roomRetention = startRoomRetention();
 
   wsServer = new P2PartyWS(

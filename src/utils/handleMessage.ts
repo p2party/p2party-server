@@ -33,7 +33,11 @@ import {
 } from "./socketAuth";
 import { LOGIN_BUSY_REASON, loginGate } from "./loginGate";
 import { isExactPongMessage } from "./handlePong";
-import { evictReplacedClaim, wakePendingSignalDrain } from "../pubsub";
+import {
+  evictReplacedClaim,
+  siblingSocketBecameCurrent,
+  wakePendingSignalDrain,
+} from "../pubsub";
 import { describeError } from "./logError";
 import { reportRefusedFrame } from "./logCounters";
 import { peerLogTag } from "./logTag";
@@ -95,7 +99,10 @@ const processActivation = (): ProvedSocketActivation => ({
   // Rows queued for this socket while it activated (a frame sent between its
   // claim commit and its registration) are kept for it; deliver them now,
   // not at the next safety poll, before direct sends can overtake them.
-  becameCurrent: () => wakePendingSignalDrain(),
+  becameCurrent: (ws) => {
+    siblingSocketBecameCurrent(ws);
+    wakePendingSignalDrain();
+  },
 });
 
 /**

@@ -10,6 +10,13 @@ import { openTurnRole, turnSettings } from "./relay/role";
 import { hostedGatewayConfig, openHostedGateway } from "./rendezvous/gateway";
 import { postgresConnection } from "./db/ssl";
 import { describeError } from "./utils/logError";
+import {
+  followFirstWorker,
+  prepareFirstWorker,
+  signalingWorkerIndex,
+  signalingWorkersFor,
+  startSiblingWorkers,
+} from "./signalingWorkers";
 
 // An existing signaling installation can upgrade without binding new listeners.
 const env = process.env;
@@ -24,6 +31,8 @@ if (!/^\d+$/.test(rawPort) || +rawPort < 1 || +rawPort > 65535)
 const signaling = roles.has("signal")
   ? await import("./signalingWorker")
   : undefined;
+const workers = signalingWorkersFor(env, roles);
+const firstWorker = signalingWorkerIndex(env) === 0;
 const turnConfig = turnSettings(env, roles);
 const hostedConfig = roles.has("introduce")
   ? hostedGatewayConfig(env)
@@ -112,6 +121,7 @@ try {
   if (publication)
     directory = startDirectory(publication, await operatorKey(env));
   if (signaling) {
+    if (workers > 1 && firstWorker) prepareFirstWorker(env);
     stopListener = await signaling.startSignaling(
       +rawPort,
       identity!,
@@ -121,6 +131,15 @@ try {
       publicGrants,
       ledger,
     );
+    if (workers > 1 && firstWorker) {
+      // This worker serves: start the others (signalingWorkers.ts).
+      const siblings = startSiblingWorkers(workers, env);
+      const own = stopListener;
+      stopListener = async () => {
+        await Promise.all([siblings.stop(), own()]);
+      };
+    } else if (workers > 1)
+      followFirstWorker(() => process.kill(process.pid, "SIGTERM"));
   } else if (hosted || directory || ledger) {
     const http = httpRoles(
       ledger?.fetch,
