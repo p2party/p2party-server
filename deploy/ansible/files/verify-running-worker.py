@@ -16,7 +16,7 @@ def main_pid(unit):
 
 
 def checksum(path):
-    digest = hashlib.sha256()
+    digest = hashlib.sha512()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -47,4 +47,4 @@ unit = f"p2party-signaling-{int(port)}.service"
 pid = main_pid(unit)
 actual = running_checksum(Path("/proc") / pid, mode)
 if actual != expected or main_pid(unit) != pid:
-    raise SystemExit(f"{unit} did not keep running the expected executable (SHA-256 {actual})")
+    raise SystemExit(f"{unit} did not keep running the expected executable (SHA-512 {actual})")

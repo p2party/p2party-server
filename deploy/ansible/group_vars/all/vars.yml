@@ -96,8 +96,8 @@ ansible_core_tested: "2.22.0"
 # local-preflight.yml requires it on the control machine, whose Bun
 # `bun build --compile` embeds in the binary; deploy.yml requires the binary's
 # build record to name it and the signaling host's own Bun to equal it
-# (tasks/require-pinned-bun.yml). `release_sha256` holds, per Bun version, the
-# SHA-256 of that release's Linux zips from its signed SHASUMS256.txt, for the
+# (tasks/require-pinned-bun.yml). `release_sha512` holds, per Bun version, the
+# SHA-512 of Linux zips checked against that release's signed SHASUMS256.txt, for the
 # install command the host check prints. A pin without an entry here fails
 # the pre-flight and tests/deploy.contract.test.ts (deploy/README.md, "Which
 # Bun, and where it is checked").
@@ -106,10 +106,10 @@ bun:
     {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../../package.json')
         | from_json).packageManager | regex_replace('^bun@', '') }}
   install_dir: "/opt/p2party-bun/{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../../package.json') | from_json).packageManager | regex_replace('^bun@', '') }}"
-  release_sha256:
+  release_sha512:
     "1.4.5":
-      x64: 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
-      aarch64: 18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+      x64: c1973e0ad1aa564e174a878f717360f6b081ada9e146e87fa4b25ddefaa9075453953e251951fa9952392db25306ab343b6c45e9a46bce7ee4e840f2be3fe000
+      aarch64: 8ae714c3e180c5a20adbf5d08ae3b323dcd69e2a1fa7689a3762bdaf573f5f9b6f50ecd3fc8b7222d1d9a307730a013a1a497805e8f3ce43feae37ecc2c7c88f
 
 # ------------------------------------------------------------------------------
 # Logging Configuration
@@ -119,7 +119,7 @@ logging:
   log_max_size: 100M
 
 # Resolved only when the operator explicitly enables the native ledger.
-ledger_verifier_path: "/opt/p2party-ledger/{{ ledger_verifier_sha256 }}/demos-ledger-verify"
-ledger_genesis_path: "/opt/p2party-ledger/genesis/{{ ledger_genesis_sha256 }}.json"
-ledger_v2_worker_sha256: "609f6db306e427a6249c4dbdc82be62a65e0a3b8dd86d2426a3fa909a1ca1cef"
-ledger_v2_worker_path: "/opt/p2party-ledger/{{ ledger_v2_worker_sha256 }}/demos-ledger-worker"
+ledger_verifier_path: "/opt/p2party-ledger/{{ ledger_verifier_sha512 }}/demos-ledger-verify"
+ledger_genesis_path: "/opt/p2party-ledger/genesis/{{ ledger_genesis_sha512 }}.json"
+ledger_v2_worker_sha512: "48d9a22134dde6fd68fba0658f97edc3842bbcfcf5e288a7c12126e776465c1db4f30b3e68cb579a7bbd7eff4eaae905c324156ff738dae11a8131f5c595a16f"
+ledger_v2_worker_path: "/opt/p2party-ledger/{{ ledger_v2_worker_sha512 }}/demos-ledger-worker"

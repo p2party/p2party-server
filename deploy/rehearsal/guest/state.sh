@@ -33,8 +33,8 @@ $found || echo "(no signaling unit files)"
 section "binaries"
 for binary in "$SERVER/p2party-server" "/var/lib/p2party-release-staging/p2party-server"; do
   if [ -f "$binary" ]; then
-    printf '%s: sha256 %s, embedded Bun %s\n' "$binary" \
-      "$(sha256sum "$binary" | cut -c1-64)" \
+    printf '%s: sha512 %s, embedded Bun %s\n' "$binary" \
+      "$(sha512sum "$binary" | cut -c1-128)" \
       "$(BUN_BE_BUN=1 timeout 30 "$binary" --version 2>&1 | head -1)"
   else
     printf '%s: absent\n' "$binary"

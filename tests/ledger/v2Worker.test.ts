@@ -70,15 +70,15 @@ async function fixture(onCheck: string) {
     "});",
   ].join("\n");
   await writeFile(executable, source, { mode: 0o700 });
-  const sha256 = createHash("sha256").update(source).digest("hex");
-  return { options: { executable, sha256, rulesDigest, size: 1 }, countFile };
+  const sha512 = createHash("sha512").update(source).digest("hex");
+  return { options: { executable, sha512, rulesDigest, size: 1 }, countFile };
 }
 
 test("the caller checks both pins before processing moves", async () => {
   const { options } = await fixture("");
   await expect(
-    createVerifierPool({ ...options, sha256: "11".repeat(32) }),
-  ).rejects.toThrow("SHA-256 mismatch");
+    createVerifierPool({ ...options, sha512: "11".repeat(64) }),
+  ).rejects.toThrow("SHA-512 mismatch");
   await expect(
     createVerifierPool({ ...options, rulesDigest: "22".repeat(64) }),
   ).rejects.toThrow("rules digest mismatch");
@@ -174,20 +174,20 @@ type Vector = MoveCheck & {
   };
 };
 const executable = process.env.P2PARTY_TEST_V2_WORKER;
-const sha256 = process.env.P2PARTY_TEST_V2_SHA256;
+const sha512 = process.env.P2PARTY_TEST_V2_SHA512;
 const vectors = process.env.P2PARTY_TEST_V2_VECTORS;
-test.skipIf(!executable && !sha256 && !vectors)(
+test.skipIf(!executable && !sha512 && !vectors)(
   "native worker matches every published move vector and rejects a different chain",
   async () => {
-    if (!executable || !sha256 || !vectors)
-      throw new Error("Supply the worker, SHA-256 and vectors together");
+    if (!executable || !sha512 || !vectors)
+      throw new Error("Supply the worker, SHA-512 and vectors together");
     const corpus: Vector[] = JSON.parse(
       await readFile(vectors, "utf8"),
     ).vectors;
     expect(corpus.length).toBe(259);
     const pool = await createVerifierPool({
       executable,
-      sha256,
+      sha512,
       rulesDigest,
       size: 2,
     });

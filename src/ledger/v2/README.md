@@ -4,19 +4,19 @@ The checker determines whether a signed move is valid under the chain policy, ti
 
 ## Run a check
 
-On Linux x86-64 with OpenSSL 3.5, preview 1 provides a checked executable, build record and checksums. Its executable SHA-256 is `2b741a0f6715f8f7128ca1e2ff6cbf5842f7b44f4fbb123a60ec7e20f2266426`. On other supported systems, build from the same pinned source as the server's CI job and use the SHA-256 of your trusted build. [Linux preview and archive checksum](https://github.com/p2party/libdemos/releases/tag/ledger-worker-v2-preview.1) · [Native worker, source, build and wire format](https://github.com/p2party/libdemos/blob/44a0687b7290b6d658888d6b5a771a11ffde67fe/ledger/worker.md)
+On Linux x86-64 the preview 2 executable has SHA-512 `48d9a22134dde6fd68fba0658f97edc3842bbcfcf5e288a7c12126e776465c1db4f30b3e68cb579a7bbd7eff4eaae905c324156ff738dae11a8131f5c595a16f`. On other supported systems use the digest of a trusted build. [Published preview 2](https://github.com/p2party/libdemos/releases/tag/ledger-worker-v2-preview.2)
 
-You need a build of the v2 `demos-ledger-worker`, the SHA-256 of that particular executable from your trusted build or release manifest, and the expected 64-byte rules digest. The digests use lowercase hex. The 259-vector development rules have this digest.
+You need a build of the v2 `demos-ledger-worker`, the SHA-512 of that particular executable from your trusted build or release manifest, and the expected 64-byte rules digest. The digests use lowercase hex. The 259-vector development rules have this digest.
 
 ```text
 8da203c0ec75da7f6279683f2449abe69affd8b4634855ec217d0a12989fef66fe8e38fac7930fd1942a49c3e95479ba41661da2962fb9a49b6802e80a322b1d
 ```
 
-Set `WORKER` to an absolute path, `WORKER_SHA256` and `RULES_DIGEST` to those trusted values, and `VECTORS` to the reference `ledger/vectors/v2.json`. The first command selects a public payment example. You can substitute your own JSON object with the same four fields. Times and amounts are unsigned decimal strings. Keys, commitments, IDs and the signed move are lowercase hex with no prefix.
+Set `WORKER` to an absolute path, `WORKER_SHA512` and `RULES_DIGEST` to those trusted values, and `VECTORS` to the reference `ledger/vectors/v2.json`. The first command selects a public payment example. You can substitute your own JSON object with the same four fields. Times and amounts are unsigned decimal strings. Keys, commitments, IDs and the signed move are lowercase hex with no prefix.
 
 ```sh
 jq '.vectors[0] | {policy, now_ms, auths, wire}' "$VECTORS" > move.json
-bun run ledger:v2:verify "$WORKER" "$WORKER_SHA256" "$RULES_DIGEST" < move.json
+bun run ledger:v2:verify "$WORKER" "$WORKER_SHA512" "$RULES_DIGEST" < move.json
 ```
 
 | Exit | Result                                                                            |
@@ -31,10 +31,10 @@ For each accepted move, the server independently derives the output identifiers 
 
 ## Embed or test the pool
 
-`createVerifierPool({ executable, sha256, rulesDigest, size })` creates one to sixteen read-only processes. It hashes a private executable copy and checks the compiled rules on every new process. The pool sends one request per worker at a time. At capacity `checkMove` raises `VerifierBusyError` immediately. A timeout, short reply, bad reply or local cryptographic fault discards the worker and retries the same read-only check once. A second failure raises an exception. `close()` stops active checks and reaps every worker. A node must withhold its vote on a local failure. [Pool](verifierPool.ts) · [IPC fields and result types](frames.ts)
+`createVerifierPool({ executable, sha512, rulesDigest, size })` creates one to sixteen read-only processes. It hashes a private executable copy and checks the compiled rules on every new process. The pool sends one request per worker at a time. At capacity `checkMove` raises `VerifierBusyError` immediately. A timeout, short reply, bad reply or local cryptographic fault discards the worker and retries the same read-only check once. A second failure raises an exception. `close()` stops active checks and reaps every worker. A node must withhold its vote on a local failure. [Pool](verifierPool.ts) · [IPC fields and result types](frames.ts)
 
 ```sh
-P2PARTY_TEST_V2_WORKER="$WORKER" P2PARTY_TEST_V2_SHA256="$WORKER_SHA256" \
+P2PARTY_TEST_V2_WORKER="$WORKER" P2PARTY_TEST_V2_SHA512="$WORKER_SHA512" \
   P2PARTY_TEST_V2_VECTORS="$VECTORS" bun test tests/ledger/v2Worker.test.ts
 ```
 

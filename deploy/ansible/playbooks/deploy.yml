@@ -1,6 +1,6 @@
 ---
 # ============================================================================
-# Deploy the protocol-v5 signaling server
+# Deploy the protocol-v6 signaling server
 # ============================================================================
 # Ported from the older `server` repo's playbook, with the parts that no
 # longer describe this server removed rather than carried along:
@@ -70,7 +70,7 @@
 
         # A record beside the binary of how it was built: the Bun that built
         # it (the local pre-flight has just required the pin), the commit and
-        # whether the tree had changes, and the binary's SHA-256. A
+        # whether the tree had changes, and the binary's SHA-512. A
         # --skip-build deploy ships an existing binary and is accepted only
         # with a matching record. The commit and dirty flag are for proving
         # that such a binary is the build of the tree being deployed; nothing
@@ -90,10 +90,10 @@
               register: build_bun
               changed_when: false
 
-            - name: Read the built binary's SHA-256
+            - name: Read the built binary's SHA-512
               stat:
                 path: "{{ repo_path }}/{{ binary_name }}"
-                checksum_algorithm: sha256
+                checksum_algorithm: sha512
               register: build_artefact
 
             - name: Write the build record beside the binary
@@ -104,7 +104,7 @@
               vars:
                 build_record:
                   artefact: "{{ binary_name | basename }}"
-                  sha256: "{{ build_artefact.stat.checksum }}"
+                  sha512: "{{ build_artefact.stat.checksum }}"
                   bun: "{{ build_bun.stdout | trim }}"
                   commit: "{{ build_tree.stdout_lines | first }}"
                   dirty: "{{ (build_tree.stdout_lines | length) > 1 }}"
@@ -112,7 +112,7 @@
         - name: Confirm the binary exists before touching the host
           stat:
             path: "{{ repo_path }}/{{ binary_name }}"
-            checksum_algorithm: sha256
+            checksum_algorithm: sha512
           register: built_binary
 
         - name: Fail early when there is nothing to deploy
@@ -140,7 +140,7 @@
         - name: Require a build record that matches the binary and the pinned Bun
           assert:
             that:
-              - build_record.sha256 | default('') == built_binary.stat.checksum
+              - build_record.sha512 | default('') == built_binary.stat.checksum
               - build_record.bun | default('') == bun.version
             fail_msg: >-
               {{ binary_name }}
@@ -148,9 +148,9 @@
               ({{ binary_name }}.build.json is missing or not valid JSON): it
               was not built by this playbook, or its record was removed or
               damaged.
-              {%- elif build_record.sha256 | default('') != built_binary.stat.checksum %}does
-              not match its build record (recorded SHA-256
-              {{ build_record.sha256 | default('none') }}, binary
+              {%- elif build_record.sha512 | default('') != built_binary.stat.checksum %}does
+              not match its build record (recorded SHA-512
+              {{ build_record.sha512 | default('none') }}, binary
               {{ built_binary.stat.checksum }}): it was rebuilt or replaced
               after the record was written.
               {%- else %}was built with Bun {{ build_record.bun | default('unknown') }}
@@ -197,7 +197,7 @@
     - name: Read the previous signaling binary
       stat:
         path: "{{ app.home }}/server/p2party-server"
-        checksum_algorithm: sha256
+        checksum_algorithm: sha512
         follow: false
       register: previous_binary
 
@@ -289,7 +289,7 @@
       Rollback:
       {% set active = prior_workers.results | selectattr('stdout', 'equalto', 'active') | map(attribute='item') | map('basename') | list %}
       {% if rollback_history.stdout | default('') == 'before-rekey' and previous_binary.stat.isreg | default(false) and active and (previous_health.results | selectattr('json.version', 'defined') | selectattr('json.version', 'equalto', '0.1.4') | list | length) == (previous_health.results | length) %}
-      No re-key migration was attempted and this run stopped the serving 0.1.4 workers. To restore the previous release, confirm the installed SHA-256 is {{ previous_binary.stat.checksum }}. On each signaling host run:
+      No re-key migration was attempted and this run stopped the serving 0.1.4 workers. To restore the previous release, confirm the installed SHA-512 is {{ previous_binary.stat.checksum }}. On each signaling host run:
         sudo systemctl enable --now {{ active | map('quote') | join(' ') }}
       Verify every previous port returns the 0.1.4 health response. Only then remove {{ migration_failure_marker }} on that host. Leave the failed migration history intact until the next upgrade.
       {% elif rollback_history.stdout | default('') == 'rekey-started' %}
@@ -462,11 +462,11 @@
         # The service runs the Bun embedded in the binary, which the build
         # record names. The staged file must be byte for byte that binary. It
         # is checked before the service account executes it to validate config.
-        - name: Read the staged binary's SHA-256
+        - name: Read the staged binary's SHA-512
           stat:
             path: "{{ release_staging }}/p2party-server"
             follow: false
-            checksum_algorithm: sha256
+            checksum_algorithm: sha512
           register: staged_binary
 
         - name: Require the staged binary to be the one built
@@ -476,7 +476,7 @@
               - staged_binary.stat.checksum | default('') == built_binary.stat.checksum
             fail_msg: >-
               {{ release_staging }}/p2party-server is not the binary built here
-              (staged SHA-256 {{ staged_binary.stat.checksum | default('none: not a regular file') }},
+              (staged SHA-512 {{ staged_binary.stat.checksum | default('none: not a regular file') }},
               built {{ built_binary.stat.checksum }}). No worker has been
               stopped and nothing migrated. Run deploy/deploy.sh again.
 
@@ -967,7 +967,7 @@
       stat:
         path: "{{ app.home }}/server/p2party-server"
         follow: false
-        checksum_algorithm: sha256
+        checksum_algorithm: sha512
       register: installed_release
 
     - name: Require the installed file to match the candidate

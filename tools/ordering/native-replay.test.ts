@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../fixtures/ledgerGenesis.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -51,6 +52,7 @@ test("three local validators replay native conflicts and certify independently v
   const config = ledgerConfig({
     LEDGER_ENABLED: "true",
     LEDGER_CHAIN_ID: f.chainId,
+    ...fixtureGenesisEnv(genesis),
     LEDGER_GENESIS_FILE: genesis,
     LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),
   })!;

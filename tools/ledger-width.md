@@ -45,7 +45,7 @@ The ID hashes the body through the last output with the tag `p2party/ledger/v3/p
 
 **Local timing.** Across ten runs on one Apple M2 Max with Bun 1.4.5 and PostgreSQL 18.7, an already signed ML-DSA-65 payout took a median 16.2 ms from loopback submission to receipt ID (range 13.8–18.7 ms). Replaying the receipt into a second local database took a median 16.3 ms (14.8–29.5 ms). Each trial used fresh keys and a fresh writer/replica pair. Key generation and signing precede the submission timer. Both databases ran under one operator. Multi-validator finality and sustained throughput need a separate measurement. [Ten observations](payout-timings.jsonl)
 
-**Activation.** A development genesis can fund a 1,024-weight input, for example. Supply its canonical fingerprint in `LEDGER_PAYOUT_GENESIS_SHA256`, set `LEDGER_V2_ACTIVATION_HEIGHT=1`, and configure the existing pinned worker, chain ID, genesis file and verifier. The validator checks these at startup and persists the activation height in PostgreSQL. `demos_getProtocol` advertises `payoutHeight` and `maxPayoutOutputs` on this profile. Hazel's chain ID is reserved for its existing rules. With the throwaway PostgreSQL and verifier variables used by the server's native CI job, the following command repeats the timing run.
+**Activation.** An existing development genesis can fund a 1,024-weight input, for example. Supply its canonical fingerprint in `LEDGER_PAYOUT_GENESIS_ID`, set `LEDGER_V2_ACTIVATION_HEIGHT=1`, and configure the existing pinned worker, chain ID, genesis file and verifier. The validator checks these at startup and persists the activation height in PostgreSQL. `demos_getProtocol` advertises `payoutHeight` and `maxPayoutOutputs` on this profile. Hazel's chain ID is reserved for its existing rules. With the throwaway PostgreSQL and verifier variables used by the server's native CI job, the following command repeats the timing run.
 
 ```sh
 P2PARTY_REPORT_PAYOUT=1 bun --no-env-file test --rerun-each=10 tests/ledgerUpgrade.throwaway.test.ts -t 'one signed HTTP payout'
@@ -59,10 +59,10 @@ For larger lists, test resumable trees or separately funded shards. An alternati
 
 ### Repeat the study
 
-Use the pinned v2 worker, its independently checked executable SHA-256 and the corresponding published native vectors. Run from the server checkout. Node supplies signing through the native crypto provider and the worker verifies the resulting transfers.
+Use the pinned v2 worker, its independently checked executable SHA-512 and the corresponding published native vectors. Run from the server checkout. Node supplies signing through the native crypto provider and the worker verifies the resulting transfers.
 
 ```sh
 study_dir=$(mktemp -d)
 bun build tools/benchmark-ledger-width.ts --target=node --format=esm --outfile="$study_dir/width.mjs"
-node "$study_dir/width.mjs" "$WORKER" "$WORKER_SHA256" "$VECTORS"
+node "$study_dir/width.mjs" "$WORKER" "$WORKER_SHA512" "$VECTORS"
 ```

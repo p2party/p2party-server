@@ -19,7 +19,7 @@ import {
 
 export type VerifierOptions = {
   executable: string;
-  sha256: string;
+  sha512: string;
   rulesDigest: string;
   size: number;
   timeoutMs?: number;
@@ -122,8 +122,8 @@ class Worker {
 export async function createVerifierPool(
   options: VerifierOptions,
 ): Promise<VerifierPool> {
-  const { executable, sha256, rulesDigest, size, timeoutMs = 5000 } = options;
-  if (!isAbsolute(executable) || !isHex(sha256, 32) || !isHex(rulesDigest, 64))
+  const { executable, sha512, rulesDigest, size, timeoutMs = 5000 } = options;
+  if (!isAbsolute(executable) || !isHex(sha512, 64) || !isHex(rulesDigest, 64))
     throw new Error(
       "An absolute worker path and both trusted digests are required",
     );
@@ -165,10 +165,10 @@ export async function createVerifierPool(
     // Check the exact private copy executed by every worker, including restarts.
     await copyFile(executable, image, constants.COPYFILE_EXCL);
     await chmod(image, 0o500);
-    const hash = createHash("sha256");
+    const hash = createHash("sha512");
     for await (const chunk of createReadStream(image)) hash.update(chunk);
-    if (hash.digest("hex") !== sha256)
-      throw new Error("Native verifier SHA-256 mismatch");
+    if (hash.digest("hex") !== sha512)
+      throw new Error("Native verifier SHA-512 mismatch");
     for (const slot of slots) await start(slot);
   } catch (error) {
     await close();

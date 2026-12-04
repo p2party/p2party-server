@@ -1144,7 +1144,7 @@ describe("release rehearsal contract", () => {
     expect(image?.location).toMatch(
       /^https:\/\/cloud-images\.ubuntu\.com\/releases\/noble\/release-\d{8}\/ubuntu-24\.04-server-cloudimg-arm64\.img$/,
     );
-    expect(image?.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(image?.digest).toMatch(/^sha512:[0-9a-f]{128}$/);
   });
 
   test(

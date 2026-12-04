@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../tools/fixtures/ledgerGenesis.ts";
 import { verifyDescriptor } from "../src/directory";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -133,6 +134,7 @@ test.skipIf(!enabled)(
       P2PARTY_ORIGIN: "https://ledger.example",
       P2PARTY_STATE_DIR: dir,
       LEDGER_CHAIN_ID: v.chainId,
+      ...fixtureGenesisEnv(file),
       LEDGER_GENESIS_FILE: file,
       LEDGER_VERIFIER: verifier!,
     };
@@ -185,6 +187,7 @@ test.skipIf(!enabled)(
       LEDGER_ENABLED: "true",
       LEDGER_CORS_ORIGINS: "https://wallet.example",
       LEDGER_CHAIN_ID: v.chainId,
+      ...fixtureGenesisEnv(file),
       LEDGER_GENESIS_FILE: file,
       LEDGER_VERIFIER: verifier!,
     };

@@ -89,12 +89,12 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 2 https://github.com/p2party/libdemos/releases/download/ledger-worker-v2-preview.2/p2party-ledger-worker-linux-x86_64.tar.gz -o ledger-worker.tar.gz
-          echo 'db811a27001355ba812cafe3aa92410353083e6340176c7d4396813cc4dd93b6  ledger-worker.tar.gz' | sha256sum -c -
+          echo 'af1f5acf0e943e8295c13d9092f42fae8af119fd08228db19e77a9555fb1d95183cbdd83bca8c0ca26f8dc8158c4463e9b330122d477be4e44c3ca1d5c924558  ledger-worker.tar.gz' | sha512sum -c -
           tar -xzf ledger-worker.tar.gz demos-ledger-worker
-          checksum=609f6db306e427a6249c4dbdc82be62a65e0a3b8dd86d2426a3fa909a1ca1cef
-          echo "$checksum  demos-ledger-worker" | sha256sum -c -
+          checksum=48d9a22134dde6fd68fba0658f97edc3842bbcfcf5e288a7c12126e776465c1db4f30b3e68cb579a7bbd7eff4eaae905c324156ff738dae11a8131f5c595a16f
+          echo "$checksum  demos-ledger-worker" | sha512sum -c -
           echo "P2PARTY_TEST_V2_WORKER=$RUNNER_TEMP/demos-ledger-worker" >> "$GITHUB_ENV"
-          echo "P2PARTY_TEST_V2_SHA256=$checksum" >> "$GITHUB_ENV"
+          echo "P2PARTY_TEST_V2_SHA512=$checksum" >> "$GITHUB_ENV"
       - name: Test ledger RPC through real signaling workers and PostgreSQL
         run: |
           set -euo pipefail
@@ -146,6 +146,6 @@ jobs:
           set -euo pipefail
           worker="$RUNNER_TEMP/v2-build/ledger/demos-ledger-worker"
           export P2PARTY_TEST_V2_WORKER="$worker"
-          export P2PARTY_TEST_V2_SHA256="$(sha256sum "$worker" | cut -d' ' -f1)"
+          export P2PARTY_TEST_V2_SHA512="$(sha512sum "$worker" | cut -d' ' -f1)"
           export P2PARTY_TEST_V2_VECTORS="$GITHUB_WORKSPACE/.cache/ledger-v2-source/ledger/vectors/v2.json"
           bun --no-env-file test ./tests/ledger

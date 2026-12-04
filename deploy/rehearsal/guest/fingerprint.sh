@@ -22,7 +22,7 @@ for file in \
   /var/lib/p2party-migration-tooling/bun.lock /var/lib/p2party-migration-tooling/bun.lockb \
   /var/lib/p2party-migration-failed /var/log/p2party-migration-failure.log; do
   if [ -e "$file" ]; then
-    printf '%s  mtime %s  %s\n' "$(sha256sum "$file" | cut -c1-16)" "$(stat -c %Y "$file")" "$file"
+    printf '%s  mtime %s  %s\n' "$(sha512sum "$file" | cut -c1-16)" "$(stat -c %Y "$file")" "$file"
   else
     printf 'absent            %s\n' "$file"
   fi

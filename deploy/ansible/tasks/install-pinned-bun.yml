@@ -25,7 +25,7 @@
   get_url:
     url: "{{ bun_release_base_url | default('https://github.com/oven-sh/bun/releases/download') }}/bun-v{{ bun.version }}/bun-linux-{{ bun_release_arch }}.zip"
     dest: "{{ bun.install_dir }}/bun-linux-{{ bun_release_arch }}.zip"
-    checksum: "sha256:{{ bun.release_sha256[bun.version][bun_release_arch] }}"
+    checksum: "sha512:{{ bun.release_sha512[bun.version][bun_release_arch] }}"
     owner: root
     group: root
     mode: "0644"

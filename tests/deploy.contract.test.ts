@@ -169,7 +169,7 @@ describe("production deployment contract", () => {
     expect(deploy).toContain(included + "\n          " + guarded);
     expect(initialSetup).toContain(included + "\n      " + guarded);
     expect(pinned).toContain(
-      "ledger_verifier_sha256 == '80be8acb4ee84b6c0c39159fe30fce2b8c10c341e8d2a086a943642ebfb689b1'",
+      "ledger_verifier_sha512 == '339cc68ac5889da1429c354612e8524baf53b0a6ad178c2463baac8c207ee45707fb362c3feeff1d1b8216d603acbf44244e7a7749073a06ba59c9ef96607dda'",
     );
     expect(pinned).toContain(
       "item.stat.checksum | default('') == item.item.sha",
@@ -1113,7 +1113,7 @@ const allVars = Bun.YAML.parse(readAnsible("group_vars/all/vars.yml")) as {
   ansible_core_tested: string;
   bun: {
     version: string;
-    release_sha256: Record<string, Record<string, string>>;
+    release_sha512: Record<string, Record<string, string>>;
   };
 };
 const deployReadme = readFileSync(
@@ -1377,7 +1377,7 @@ describe("toolchain pins", () => {
   test("the host's Bun is checked before the service is stopped", () => {
     const contents = pinnedBunTasks();
     expect(contents).toContain(
-      'checksum: "sha256:{{ bun.release_sha256[bun.version][bun_release_arch] }}"',
+      'checksum: "sha512:{{ bun.release_sha512[bun.version][bun_release_arch] }}"',
     );
     expect(contents).toContain("owner: root");
     expect(contents).toContain("installed_bun.stdout | trim");
@@ -1439,7 +1439,7 @@ describe("toolchain pins", () => {
       Object.keys(
         (write.vars as unknown as { build_record: object }).build_record,
       ),
-    ).toEqual(["artefact", "sha256", "bun", "commit", "dirty"]);
+    ).toEqual(["artefact", "sha512", "bun", "commit", "dirty"]);
     // A missing or damaged record parses to nothing instead of failing the
     // parse, so the check names it.
     const read = flatten(wrapper!.block!).find(
@@ -1456,7 +1456,7 @@ describe("toolchain pins", () => {
     )!;
     expect(check.when).toBeUndefined();
     expect((check.assert as { that: string[] }).that).toEqual([
-      "build_record.sha256 | default('') == built_binary.stat.checksum",
+      "build_record.sha512 | default('') == built_binary.stat.checksum",
       "build_record.bun | default('') == bun.version",
     ]);
     // After staging, inside the prepare block, before any worker stops: the
@@ -1470,13 +1470,13 @@ describe("toolchain pins", () => {
     const inBlock = (prepare.block ?? []).map((t) => t.name);
     const stage = inBlock.indexOf("Stage the compiled binary");
     expect(inBlock.slice(stage + 1, stage + 3)).toEqual([
-      "Read the staged binary's SHA-256",
+      "Read the staged binary's SHA-512",
       "Require the staged binary to be the one built",
     ]);
-    expect(task(play, "Read the staged binary's SHA-256").stat).toEqual({
+    expect(task(play, "Read the staged binary's SHA-512").stat).toEqual({
       path: "{{ release_staging }}/p2party-server",
       follow: false,
-      checksum_algorithm: "sha256",
+      checksum_algorithm: "sha512",
     });
     expect(
       (
@@ -1664,24 +1664,24 @@ describe("toolchain pins", () => {
   });
 
   test("bumping the pin without its hashes fails", () => {
-    // vars.yml keys the recorded SHA-256 values by Bun version, and so does the
+    // vars.yml keys the recorded SHA-512 values by Bun version, and so does the
     // README's table; the pinned version must have both Linux zips in each,
     // with the same values. (The pre-flight refuses a pin with no entry.)
-    const recorded = allVars.bun.release_sha256[bunPin];
+    const recorded = allVars.bun.release_sha512[bunPin];
     expect(recorded, `no hashes recorded for Bun ${bunPin}`).toBeDefined();
     expect(Object.keys(recorded!).sort()).toEqual(["aarch64", "x64"]);
     const rows = [
       ...deployReadme.matchAll(
-        /^\| `(\d+\.\d+\.\d+)` +\| `bun-linux-(\w+)\.zip` +\| `([0-9a-f]{64})` +\|$/gm,
+        /^\| `(\d+\.\d+\.\d+)` +\| `bun-linux-(\w+)\.zip` +\| `([0-9a-f]{128})` +\|$/gm,
       ),
-    ].map(([, version, arch, sha256]) => ({ version, arch, sha256 }));
-    for (const [arch, sha256] of Object.entries(recorded!)) {
-      expect(sha256, arch).toMatch(/^[0-9a-f]{64}$/);
-      expect(rows).toContainEqual({ version: bunPin, arch, sha256 });
+    ].map(([, version, arch, sha512]) => ({ version, arch, sha512 }));
+    for (const [arch, sha512] of Object.entries(recorded!)) {
+      expect(sha512, arch).toMatch(/^[0-9a-f]{128}$/);
+      expect(rows).toContainEqual({ version: bunPin, arch, sha512 });
     }
-    expect(localPreflight()).toContain("bun.version in bun.release_sha256");
+    expect(localPreflight()).toContain("bun.version in bun.release_sha512");
     expect(pinnedBunTasks()).toContain(
-      "bun.release_sha256[bun.version][bun_release_arch]",
+      "bun.release_sha512[bun.version][bun_release_arch]",
     );
   });
 

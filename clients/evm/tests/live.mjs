@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -52,6 +52,15 @@ try {
       units: [{ id, weight: "0x8", ...a.owner }],
     }),
   );
+  const configDigest = execFileSync(
+    bun,
+    [
+      "--no-env-file",
+      join(serverRoot, "tools/ledger-genesis-commitment.ts"),
+      genesisFile,
+    ],
+    { encoding: "utf8" },
+  ).trim();
   worker = spawn(bun, ["--no-env-file", "run", "src/index.ts"], {
     cwd: serverRoot,
     env: {
@@ -59,6 +68,8 @@ try {
       DATABASE_URL: process.env.DATABASE_URL,
       LEDGER_VERIFIER: process.env.LEDGER_VERIFIER,
       LEDGER_CHAIN_ID: chainId,
+      LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512: configDigest,
+      LEDGER_PUBLISHED_GENESIS_ID: configDigest.slice(0, 64),
       LEDGER_GENESIS_FILE: genesisFile,
       LEDGER_ENABLED: "true",
       PORT: String(port),

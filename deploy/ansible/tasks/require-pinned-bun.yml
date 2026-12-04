@@ -12,7 +12,7 @@
 # The binary is not checked here. Nothing staged is ever executed on the host
 # (a worker owns the staging directory's parent): deploy.yml requires the
 # binary's build record to name the pin on the control machine, and compares
-# the staged file's SHA-256 with the built binary's.
+# the staged file's SHA-512 with the built binary's.
 # ============================================================================
 ---
 - name: Read the Bun version of the signaling host
@@ -43,12 +43,12 @@
       {{ bun.install_dir }}/bin/bun, which installs and runs the migration
       tooling, is {{ pinned_bun_seen }}. This run has not changed anything on
       any host. Install the pinned release for {{ app.user }}, checking the
-      download against the SHA-256 from the release's signed SHASUMS256.txt
+      download against the SHA-512 recorded after validating the signed release manifest
       (deploy/README.md, "Which Bun, and where it is checked"), then run
       deploy/deploy.sh again:
       sudo -u {{ app.user }} -H bash -euo pipefail -c 'cd "$(mktemp -d)" &&
       curl -fsSLO https://github.com/oven-sh/bun/releases/download/bun-v{{ bun.version }}/{{ pinned_bun_zip }} &&
-      echo "{{ bun.release_sha256[bun.version][pinned_bun_arch] }}  {{ pinned_bun_zip }}" | sha256sum -c - &&
+      echo "{{ bun.release_sha512[bun.version][pinned_bun_arch] }}  {{ pinned_bun_zip }}" | sha512sum -c - &&
       unzip -q {{ pinned_bun_zip }} &&
       install -D -m 0755 bun-linux-{{ pinned_bun_arch }}/bun {{ bun.install_dir }}/bin/bun'.
       If an earlier deploy stopped the workers, /var/lib/p2party-migration-failed

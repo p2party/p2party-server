@@ -55,6 +55,7 @@
         argv:
           - openssl
           - req
+          - -sha512
           - -new
           - -x509
           - -newkey
@@ -97,6 +98,7 @@
         argv:
           - openssl
           - req
+          - -sha512
           - -new
           - -newkey
           - rsa:3072
@@ -155,7 +157,7 @@
           - -CAcreateserial
           - -days
           - "825"
-          - -sha256
+          - -sha512
           - -extfile
           - "{{ database_tls_dir }}/server.ext"
           - -out

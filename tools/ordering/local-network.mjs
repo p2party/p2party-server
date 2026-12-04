@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../fixtures/ledgerGenesis.ts";
 // Synthetic stake and loopback port allocation shared by the local operators and tests.
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -49,6 +50,7 @@ export async function createLocalNetwork(
   const source = ledgerConfig({
     LEDGER_ENABLED: "true",
     LEDGER_CHAIN_ID: chainId,
+    ...fixtureGenesisEnv(genesis),
     LEDGER_GENESIS_FILE: genesis,
     LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),
   });

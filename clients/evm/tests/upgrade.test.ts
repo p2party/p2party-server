@@ -1,3 +1,4 @@
+import { fixtureGenesis } from "../../../tools/fixtures/ledgerGenesis.ts";
 // Cross the announced boundary using the built package and the two public client APIs.
 import { test, expect } from "bun:test";
 import { randomBytes } from "node:crypto";
@@ -8,10 +9,7 @@ import {
   freshDatabase,
   throwawayServerUrl,
 } from "../../../tests/db/throwawayPostgres";
-import {
-  genesisFingerprint,
-  type LedgerConfig,
-} from "../../../src/ledger/config";
+import { type LedgerConfig } from "../../../src/ledger/config";
 import { LedgerStore } from "../../../src/ledger/store";
 import { ledgerRpc } from "../../../src/ledger/rpc";
 import { openNativeKey } from "../native/wallet.mjs";
@@ -32,9 +30,9 @@ import {
 
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER;
 const executable = process.env.P2PARTY_TEST_V2_WORKER;
-const sha256 = process.env.P2PARTY_TEST_V2_SHA256;
+const sha512 = process.env.P2PARTY_TEST_V2_SHA512;
 
-test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
+test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha512)(
   "ethers and viem recover a 1,024-output receipt and its last credit",
   () =>
     checkPayoutPostgres(
@@ -73,7 +71,7 @@ test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
   60000,
 );
 
-test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
+test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha512)(
   "ethers and viem submit and recover format-2 payments through the HTTP validator",
   async () => {
     const db = await freshDatabase([]);
@@ -100,7 +98,8 @@ test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
     };
     const config: LedgerConfig = {
       ...genesis,
-      genesisHash: genesisFingerprint(genesis),
+      publishedGenesis: fixtureGenesis(genesis),
+      genesisHash: fixtureGenesis(genesis).id,
       verifier: verifier!,
       corsOrigins: [],
     };
@@ -112,7 +111,7 @@ test.skipIf(!throwawayServerUrl || !verifier || !executable || !sha256)(
     const writer = new LedgerStore(
       {
         ...config,
-        upgrade: { ...network, executable: executable!, sha256: sha256! },
+        upgrade: { ...network, executable: executable!, sha512: sha512! },
       },
       db.url,
     );

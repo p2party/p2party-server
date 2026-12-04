@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../tools/fixtures/ledgerGenesis.ts";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -57,6 +58,7 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
       const env = {
         LEDGER_ENABLED: "true",
         LEDGER_CHAIN_ID: v.chainId,
+        ...fixtureGenesisEnv(genesis),
         LEDGER_GENESIS_FILE: genesis,
         LEDGER_VERIFIER: verifier,
       };

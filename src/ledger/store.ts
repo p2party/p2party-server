@@ -138,7 +138,7 @@ export class LedgerStore {
     if (cfg.upgrade && !this.worker)
       this.worker = await createVerifierPool({
         executable: cfg.upgrade.executable,
-        sha256: cfg.upgrade.sha256,
+        sha512: cfg.upgrade.sha512,
         rulesDigest: cfg.upgrade.rulesDigest.slice(2),
         size: 2,
       });

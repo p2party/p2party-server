@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../fixtures/ledgerGenesis.ts";
 // Operator commands for a privately owned, synthetic four-peer network.
 import {
   createPrivateKey,
@@ -52,6 +53,7 @@ export async function loadLocalEpoch(dir) {
   const genesis = join(dir, "genesis.json");
   const source = ledgerConfig({
     LEDGER_ENABLED: "true",
+    ...fixtureGenesisEnv(genesis),
     LEDGER_GENESIS_FILE: genesis,
     LEDGER_CHAIN_ID: pins.chainId,
     LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),

@@ -22,8 +22,8 @@
  */
 import { createHash } from "node:crypto";
 
-const sha256Hex = (text: string) =>
-  createHash("sha256").update(text).digest("hex");
+const seedHex32 = (text: string) =>
+  createHash("sha512").update(text).digest().subarray(0, 32).toString("hex");
 
 export const SEED_WORKER = "rehearsal-seed-worker";
 
@@ -38,26 +38,26 @@ export const PEERS: SeedPeer[] = [
   {
     label: "alpha",
     id: "a0000000-0000-4000-8000-000000000001",
-    publicKey: sha256Hex("p2party rehearsal alpha"),
+    publicKey: seedHex32("p2party rehearsal alpha"),
     serverId: SEED_WORKER,
   },
   {
     label: "bravo",
     id: "a0000000-0000-4000-8000-000000000002",
-    publicKey: sha256Hex("p2party rehearsal bravo"),
+    publicKey: seedHex32("p2party rehearsal bravo"),
     serverId: null,
   },
   {
     label: "charlie",
     id: "a0000000-0000-4000-8000-000000000003",
-    publicKey: sha256Hex("p2party rehearsal charlie"),
+    publicKey: seedHex32("p2party rehearsal charlie"),
     serverId: null,
   },
   {
     // Upper-case hex: no client can present it; the re-key deletes it.
     label: "delta",
     id: "a0000000-0000-4000-8000-000000000004",
-    publicKey: sha256Hex("p2party rehearsal delta").toUpperCase(),
+    publicKey: seedHex32("p2party rehearsal delta").toUpperCase(),
     serverId: null,
   },
 ];
@@ -78,12 +78,12 @@ export const ROOMS = [
 export const CHALLENGES = [
   {
     id: "c0000000-0000-4000-8000-000000000001",
-    nonce: sha256Hex("p2party rehearsal nonce alpha"),
+    nonce: seedHex32("p2party rehearsal nonce alpha"),
     peer: "alpha",
   },
   {
     id: "c0000000-0000-4000-8000-000000000004",
-    nonce: sha256Hex("p2party rehearsal nonce delta"),
+    nonce: seedHex32("p2party rehearsal nonce delta"),
     peer: "delta",
   },
 ];
@@ -109,8 +109,8 @@ const peer = (label: string): SeedPeer => {
 
 /** The documented derivation, written independently of the server's code. */
 export function derivedPeerId(publicKey: string): string {
-  const digest = createHash("sha256")
-    .update(Buffer.from("p2party/signaling/peer-id/v1", "utf8"))
+  const digest = createHash("sha512")
+    .update(Buffer.from("p2party/signaling/peer-id/v2", "utf8"))
     .update(Buffer.from([0]))
     .update(Buffer.from(publicKey, "hex"))
     .digest()

@@ -8,9 +8,12 @@
       - ledger_rpc_chain_id is integer and ledger_rpc_chain_id > 0 and ledger_rpc_chain_id <= 9007199254740991
       - ledger_cors_origins is sequence and ledger_cors_origins is not string and ledger_cors_origins | length <= 16
       - ledger_verifier_src is match('^/') and ledger_genesis_src is match('^/')
-      - ledger_verifier_sha256 is match('^[0-9a-f]{64}$') and ledger_genesis_sha256 is match('^[0-9a-f]{64}$')
+      - ledger_verifier_sha512 is match('^[0-9a-f]{128}$') and ledger_genesis_sha512 is match('^[0-9a-f]{128}$')
+      - (ledger_published_genesis_config_sha512 is defined) == (ledger_published_genesis_id is defined)
+      - ledger_published_genesis_config_sha512 is not defined or ledger_published_genesis_config_sha512 is match('^[0-9a-f]{128}$')
+      - ledger_published_genesis_id is not defined or ledger_published_genesis_id is match('^[0-9a-f]{64}$')
       - ledger_verifier_source_commit == 'fc8db3f038a8f7200dd5b0b188cc5eeee9473459'
-      - ledger_verifier_sha256 == '80be8acb4ee84b6c0c39159fe30fce2b8c10c341e8d2a086a943642ebfb689b1'
+      - ledger_verifier_sha512 == '339cc68ac5889da1429c354612e8524baf53b0a6ad178c2463baac8c207ee45707fb362c3feeff1d1b8216d603acbf44244e7a7749073a06ba59c9ef96607dda'
       - ansible_facts['architecture'] == 'x86_64'
     fail_msg: Supply the native build revision, pinned local verifier and public genesis, chain IDs, and permitted CORS origins before enabling the ledger.
 
@@ -25,10 +28,10 @@
   ansible.builtin.stat:
     path: "{{ item.src }}"
     follow: false
-    checksum_algorithm: sha256
+    checksum_algorithm: sha512
   loop:
-    - { src: "{{ ledger_verifier_src }}", sha: "{{ ledger_verifier_sha256 }}" }
-    - { src: "{{ ledger_genesis_src }}", sha: "{{ ledger_genesis_sha256 }}" }
+    - { src: "{{ ledger_verifier_src }}", sha: "{{ ledger_verifier_sha512 }}" }
+    - { src: "{{ ledger_genesis_src }}", sha: "{{ ledger_genesis_sha512 }}" }
   delegate_to: localhost
   become: false
   vars:
@@ -62,7 +65,7 @@
     mode: "0755"
   loop:
     - /opt/p2party-ledger
-    - "/opt/p2party-ledger/{{ ledger_verifier_sha256 }}"
+    - "/opt/p2party-ledger/{{ ledger_verifier_sha512 }}"
     - /opt/p2party-ledger/genesis
 
 - name: Install the pinned standalone helper and public genesis
@@ -85,18 +88,18 @@
       }
 
 - name: Stage the published signature retirement schedule
-  when: ledger_suite_policy_src is defined or ledger_suite_policy_sha256 is defined
+  when: ledger_suite_policy_src is defined or ledger_suite_policy_sha512 is defined
   block:
     - name: Check the source and hash of the signature schedule
       ansible.builtin.assert:
         that:
           - ledger_suite_policy_src | default('') is match('^/')
-          - ledger_suite_policy_sha256 | default('') is match('^[0-9a-f]{64}$')
+          - ledger_suite_policy_sha512 | default('') is match('^[0-9a-f]{128}$')
     - name: Read the schedule checksum before installing it
       ansible.builtin.stat:
         path: "{{ ledger_suite_policy_src }}"
         follow: false
-        checksum_algorithm: sha256
+        checksum_algorithm: sha512
       register: ledger_suite_policy_local
       delegate_to: localhost
       become: false
@@ -106,11 +109,11 @@
       ansible.builtin.assert:
         that:
           - ledger_suite_policy_local.stat.isreg | default(false)
-          - ledger_suite_policy_local.stat.checksum | default('') == ledger_suite_policy_sha256
+          - ledger_suite_policy_local.stat.checksum | default('') == ledger_suite_policy_sha512
     - name: Install the content-addressed signature schedule
       ansible.builtin.copy:
         src: "{{ ledger_suite_policy_src }}"
-        dest: "/opt/p2party-ledger/genesis/suites-{{ ledger_suite_policy_sha256 }}.json"
+        dest: "/opt/p2party-ledger/genesis/suites-{{ ledger_suite_policy_sha512 }}.json"
         owner: root
         group: root
         mode: "0444"
@@ -119,16 +122,16 @@
   ansible.builtin.stat:
     path: "{{ item.path }}"
     follow: false
-    checksum_algorithm: sha256
+    checksum_algorithm: sha512
   loop:
     - {
         path: "{{ ledger_verifier_path }}",
-        sha: "{{ ledger_verifier_sha256 }}",
+        sha: "{{ ledger_verifier_sha512 }}",
         mode: "0555",
       }
     - {
         path: "{{ ledger_genesis_path }}",
-        sha: "{{ ledger_genesis_sha256 }}",
+        sha: "{{ ledger_genesis_sha512 }}",
         mode: "0444",
       }
   register: ledger_installed_artifacts
@@ -140,14 +143,14 @@
 - name: Install public known-answer vectors alongside the native executable
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../files/ledger-verifier-v1-vectors.json"
-    dest: "/opt/p2party-ledger/{{ ledger_verifier_sha256 }}/vectors-v1.json"
+    dest: "/opt/p2party-ledger/{{ ledger_verifier_sha512 }}/vectors-v1.json"
     owner: root
     group: root
     mode: "0444"
 
 - name: Exercise both native signature suites as the unprivileged signaling worker
   ansible.builtin.script: >-
-    {{ playbook_dir }}/../files/check-ledger-verifier.py {{ ledger_verifier_path }} /opt/p2party-ledger/{{ ledger_verifier_sha256 }}/vectors-v1.json
+    {{ playbook_dir }}/../files/check-ledger-verifier.py {{ ledger_verifier_path }} /opt/p2party-ledger/{{ ledger_verifier_sha512 }}/vectors-v1.json
   become: true
   become_user: "{{ app.user }}"
   changed_when: false
@@ -157,7 +160,7 @@
   block:
     - name: Create content-addressed worker directory
       ansible.builtin.file:
-        path: "/opt/p2party-ledger/{{ ledger_v2_worker_sha256 }}"
+        path: "/opt/p2party-ledger/{{ ledger_v2_worker_sha512 }}"
         state: directory
         owner: root
         group: root
@@ -165,8 +168,8 @@
     - name: Download the published native worker archive with its release checksum
       ansible.builtin.get_url:
         url: https://github.com/p2party/libdemos/releases/download/ledger-worker-v2-preview.2/p2party-ledger-worker-linux-x86_64.tar.gz
-        dest: "{{ playbook_dir }}/../builds/{{ ledger_v2_worker_sha256 }}.tar.gz"
-        checksum: sha256:db811a27001355ba812cafe3aa92410353083e6340176c7d4396813cc4dd93b6
+        dest: "{{ playbook_dir }}/../builds/{{ ledger_v2_worker_sha512 }}.tar.gz"
+        checksum: sha512:af1f5acf0e943e8295c13d9092f42fae8af119fd08228db19e77a9555fb1d95183cbdd83bca8c0ca26f8dc8158c4463e9b330122d477be4e44c3ca1d5c924558
         mode: "0644"
       delegate_to: localhost
       become: false
@@ -174,8 +177,8 @@
         ansible_become: false
     - name: Unpack only the standalone verifier
       ansible.builtin.unarchive:
-        src: "{{ playbook_dir }}/../builds/{{ ledger_v2_worker_sha256 }}.tar.gz"
-        dest: "/opt/p2party-ledger/{{ ledger_v2_worker_sha256 }}"
+        src: "{{ playbook_dir }}/../builds/{{ ledger_v2_worker_sha512 }}.tar.gz"
+        dest: "/opt/p2party-ledger/{{ ledger_v2_worker_sha512 }}"
         remote_src: false
         include: [demos-ledger-worker]
         owner: root
@@ -184,9 +187,9 @@
     - name: Verify installed worker checksum
       ansible.builtin.stat:
         path: "{{ ledger_v2_worker_path }}"
-        checksum_algorithm: sha256
+        checksum_algorithm: sha512
       register: installed_v2
-      failed_when: installed_v2.stat.checksum != ledger_v2_worker_sha256
+      failed_when: installed_v2.stat.checksum != ledger_v2_worker_sha512
     - name: Check the worker and its cryptographic rules under the service account
       ansible.builtin.command:
         argv: ["{{ ledger_v2_worker_path }}", "--rules"]
@@ -196,6 +199,6 @@
       failed_when: installed_v2_rules.rc != 0 or installed_v2_rules.stdout | trim != '8da203c0ec75da7f6279683f2449abe69affd8b4634855ec217d0a12989fef66fe8e38fac7930fd1942a49c3e95479ba41661da2962fb9a49b6802e80a322b1d'
     - name: Verify published signature vectors with the deployed post-quantum provider
       ansible.builtin.script: >-
-        {{ playbook_dir }}/../files/check-ledger-v2-worker.py {{ ledger_v2_worker_path }} /opt/p2party-ledger/{{ ledger_verifier_sha256 }}/vectors-v1.json
+        {{ playbook_dir }}/../files/check-ledger-v2-worker.py {{ ledger_v2_worker_path }} /opt/p2party-ledger/{{ ledger_verifier_sha512 }}/vectors-v1.json
       become_user: "{{ app.user }}"
       changed_when: false

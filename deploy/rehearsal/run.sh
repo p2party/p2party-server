@@ -270,7 +270,7 @@ log() { printf '[run.sh %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 # ---------------------------------------------------------------------------
 # 4. The tools
 # ---------------------------------------------------------------------------
-# The playbook modes need everything in tools.sha256 and the venv; vm-check
+# The playbook modes need everything in tools.sha512 and the venv; vm-check
 # needs the venv; clean needs nothing. The venv must hold no connection
 # plugin library beyond ansible-core's ssh (paramiko, winrm and psrp would
 # connect without the ssh binary, past the SSH guard), and the collections
@@ -288,8 +288,8 @@ case "$mode" in
     ;;
 esac
 if [ "$mode" != vm-check ] && [ -n "$TOOLS" ]; then
-  (builtin cd "$TOOLS" && shasum -a 256 -c --quiet "$SCRIPT_DIR/tools.sha256") ||
-    refuse "a tool in $TOOLS does not match $SCRIPT_DIR/tools.sha256"
+  (builtin cd "$TOOLS" && shasum -a 512 -c --quiet "$SCRIPT_DIR/tools.sha512") ||
+    refuse "a tool in $TOOLS does not match $SCRIPT_DIR/tools.sha512"
   [ "$(ls "$TOOLS/collections/ansible_collections" 2>/dev/null)" = community ] &&
     [ "$(ls "$TOOLS/collections/ansible_collections/community" 2>/dev/null)" = postgresql ] ||
     refuse "$TOOLS/collections must hold community.postgresql and nothing else"
@@ -468,7 +468,7 @@ sanitize() {
 RESULT=""
 RESULT_NAME=""
 
-# The harness itself: its two main files' SHA-256, and the commit whose
+# The harness itself: its two main files' SHA-512, and the commit whose
 # deploy/rehearsal it is, when every file of it equals that commit's.
 harness_identity() {
   local head tracked ours same=true path
@@ -481,8 +481,8 @@ harness_identity() {
       git -C "$repo" cat-file -p "HEAD:deploy/rehearsal/$path" | cmp -s - "$SCRIPT_DIR/$path" || { same=false; break; }
     done <<<"$tracked"
   fi
-  printf 'run.sh sha256 `%s`, lima.yaml sha256 `%s`; ' \
-    "$(shasum -a 256 "$SCRIPT_DIR/run.sh" | cut -c1-64)" "$(shasum -a 256 "$SCRIPT_DIR/lima.yaml" | cut -c1-64)"
+  printf 'run.sh sha512 `%s`, lima.yaml sha512 `%s`; ' \
+    "$(shasum -a 512 "$SCRIPT_DIR/run.sh" | cut -c1-128)" "$(shasum -a 512 "$SCRIPT_DIR/lima.yaml" | cut -c1-128)"
   if $same; then printf 'deploy/rehearsal as committed at `%s`' "$head"; else printf 'not a committed tree (differs from deploy/rehearsal at `%s`)' "$head"; fi
 }
 
@@ -1403,7 +1403,7 @@ mode_scenario_8() {
   res "### a. Release 0.1.4's binary, no build record"
   rm -f "$builds/p2party_linux_x64" "$builds/p2party_linux_x64.build.json"
   "$LIMACTL" copy "$INSTANCE:/home/p2party/server/p2party-server" "$builds/p2party_linux_x64"
-  res "- \`deploy/ansible/builds/p2party_linux_x64\`: 0.1.4's binary, SHA-256 $(shasum -a 256 "$builds/p2party_linux_x64" | cut -c1-64); no \`.build.json\`."
+  res "- \`deploy/ansible/builds/p2party_linux_x64\`: 0.1.4's binary, SHA-512 $(shasum -a 512 "$builds/p2party_linux_x64" | cut -c1-128); no \`.build.json\`."
   rc=0
   fingerprint_before
   play_recorded "deploy.yml -e skip_build=true" "$LOGS/s8a-deploy.log" "$scenario_tree" deploy.yml -e skip_build=true || rc=$?
@@ -1413,7 +1413,7 @@ mode_scenario_8() {
   record_host_health 0.1.4 4
 
   res ""
-  res "### b. The same binary beside a build record whose SHA-256 is another binary's"
+  res "### b. The same binary beside a build record whose SHA-512 is another binary's"
   if [ -f "$record" ]; then
     cp "$record" "$builds/p2party_linux_x64.build.json"
     res "- \`p2party_linux_x64.build.json\`: the record this commit's own build wrote (in the upgrade run):"
@@ -1454,10 +1454,10 @@ mode_scenario_8() {
     ansible_in "$other_tree" bun run build:linux >"$LOGS/s8c-other-build.log" 2>&1 || die "could not build the comparison commit"
     cp "$other_tree/deploy/ansible/builds/p2party_linux_x64" "$builds/p2party_linux_x64"
     bun -e 'const [file, commit, bun] = process.argv.slice(1);
-      const sha256 = new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex");
-      console.log(JSON.stringify({artefact: "p2party_linux_x64", sha256, bun, commit, dirty: false}));' \
+      const sha512 = new Bun.CryptoHasher("sha512").update(await Bun.file(file).arrayBuffer()).digest("hex");
+      console.log(JSON.stringify({artefact: "p2party_linux_x64", sha512, bun, commit, dirty: false}));' \
       "$builds/p2party_linux_x64" "$other_sha" "$PIN" >"$builds/p2party_linux_x64.build.json"
-    res "- The comparison release was built locally from \`${other_sha:0:12}\`. Its record matches that binary's SHA-256 and names its own source revision."
+    res "- The comparison release was built locally from \`${other_sha:0:12}\`. Its record matches that binary's SHA-512 and names its own source revision."
     res_block "" "$builds/p2party_linux_x64.build.json"
     rc=0
     play_recorded "deploy.yml -e skip_build=true at ${COMMIT_SHA:0:12}" "$LOGS/s8c-deploy.log" "$scenario_tree" deploy.yml -e skip_build=true || rc=$?

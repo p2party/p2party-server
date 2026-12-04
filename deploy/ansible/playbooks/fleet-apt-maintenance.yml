@@ -19,7 +19,7 @@
         that:
           - apt_mode in ['plan', 'apply']
           - apt_mode == 'plan' or ansible_play_hosts_all | length == 1
-          - apt_mode == 'plan' or fleet_apt_plan_sha256 | default('') is match('^[0-9a-f]{64}$')
+          - apt_mode == 'plan' or fleet_apt_plan_sha512 | default('') is match('^[0-9a-f]{128}$')
           - apt_mode == 'plan' or fleet_apt_recovery | default('') | length > 0
         fail_msg: Plan first. Apply one host with its plan digest and recovery reference.
     - name: Confirm the local package database is consistent
@@ -47,18 +47,18 @@
           - package_steps | select('match', '^Inst postgresql(?:-client)?-[0-9]+(?::[a-z0-9-]+)? [(]') | list | length == 0
     - name: Bind the package manifest to the host
       ansible.builtin.set_fact:
-        apt_plan_digest: "{{ (fleet_machine.stdout ~ '\n' ~ (package_steps | join('\n'))) | hash('sha256') }}"
+        apt_plan_digest: "{{ (fleet_machine.stdout ~ '\n' ~ (package_steps | join('\n'))) | hash('sha512') }}"
     - name: Report the transaction and its digest
       ansible.builtin.debug:
         msg:
-          plan_sha256: "{{ apt_plan_digest }}"
+          plan_sha512: "{{ apt_plan_digest }}"
           packages: "{{ package_steps }}"
     - name: Apply the reviewed transaction
       when: apt_mode == 'apply'
       block:
         - name: Compare current package candidates against the operator's plan
           ansible.builtin.assert:
-            that: apt_plan_digest == fleet_apt_plan_sha256
+            that: apt_plan_digest == fleet_apt_plan_sha512
             fail_msg: The host or APT candidates changed. Review the fresh plan before applying it.
         - name: Capture a host-local recovery copy and the active service inventory
           ansible.builtin.shell: |

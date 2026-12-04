@@ -6,7 +6,7 @@ The browser package includes a single-file WebAssembly build for synchronous has
 
 ## Rebuild
 
-Use Emscripten 7.0.0, a clean checkout of libdemos commit `44a0687b7290b6d658888d6b5a771a11ffde67fe` with its libsodium submodule, and the official OpenSSL 3.5.9 source archive. The build script checks the revision and archive SHA-256. Pass a new private build directory. Use a writable Emscripten cache if the system toolchain is read-only.
+Use Emscripten 7.0.0, a clean checkout of libdemos commit `44a0687b7290b6d658888d6b5a771a11ffde67fe` with its libsodium submodule, and the official OpenSSL 3.5.9 source archive. The build script checks the revision and archive SHA-512. Pass a new private build directory. Use a writable Emscripten cache if the system toolchain is read-only.
 
 ```sh
 EM_CACHE=/tmp/p2party-emcache bash native/build-wallet.sh /path/to/libdemos /path/to/openssl-3.5.9.tar.gz /tmp/p2party-wallet-build

@@ -1,3 +1,7 @@
+import {
+  fixtureGenesisEnv,
+  fixtureGenesis,
+} from "../fixtures/ledgerGenesis.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { test } from "node:test";
@@ -71,6 +75,7 @@ test("whole-unit bonds select voting power, freeze spending, then allow certifie
   const config = ledgerConfig({
     LEDGER_ENABLED: "true",
     LEDGER_CHAIN_ID: chainId,
+    ...fixtureGenesisEnv(genesis),
     LEDGER_GENESIS_FILE: genesis,
     LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),
   })!;
@@ -166,6 +171,7 @@ test("whole-unit bonds select voting power, freeze spending, then allow certifie
     { receiveMask: 2 },
   ]) {
     const altered = { ...config, ...change };
+    altered.publishedGenesis = fixtureGenesis(altered);
     altered.genesisHash = genesisFingerprint(altered);
     await assert.rejects(
       buildStakeEpoch(altered, bin, manifest),

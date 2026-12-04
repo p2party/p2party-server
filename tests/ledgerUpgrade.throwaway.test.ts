@@ -1,3 +1,4 @@
+import { fixtureGenesis } from "../tools/fixtures/ledgerGenesis.ts";
 import { expect, test } from "bun:test";
 import { PAYOUT_BYTE_BUDGET } from "../clients/evm/src/payout";
 import { registerPayoutCodecTests } from "./ledgerPayoutCodec";
@@ -22,20 +23,16 @@ import {
   signPaymentV2,
   testnet1Upgrade,
 } from "../clients/evm/src/upgrade";
-import {
-  ledgerConfig,
-  genesisFingerprint,
-  type LedgerConfig,
-} from "../src/ledger/config";
+import { ledgerConfig, type LedgerConfig } from "../src/ledger/config";
 import { LedgerStore } from "../src/ledger/store";
 
 registerPayoutCodecTests();
 
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
   executable = process.env.P2PARTY_TEST_V2_WORKER,
-  sha256 = process.env.P2PARTY_TEST_V2_SHA256;
+  sha512 = process.env.P2PARTY_TEST_V2_SHA512;
 const check = test.skipIf(
-  !throwawayServerUrl || !verifier || !executable || !sha256,
+  !throwawayServerUrl || !verifier || !executable || !sha512,
 );
 const raw = (wire: string) => Buffer.from(wire.slice(2), "hex");
 check(
@@ -75,7 +72,8 @@ check(
     };
     const config: LedgerConfig = {
       ...base,
-      genesisHash: genesisFingerprint(base),
+      publishedGenesis: fixtureGenesis(base),
+      genesisHash: fixtureGenesis(base).id,
       verifier: verifier!,
       corsOrigins: [],
     };
@@ -85,7 +83,7 @@ check(
     };
     const active = {
       ...config,
-      upgrade: { ...network, executable: executable!, sha256: sha256! },
+      upgrade: { ...network, executable: executable!, sha512: sha512! },
     };
     const old = new LedgerStore(config, db.url),
       priorRelease = new LedgerStore(
@@ -250,7 +248,7 @@ check(
       LEDGER_VERIFIER: verifier,
       LEDGER_V2_ACTIVATION_HEIGHT: "4",
       LEDGER_V2_WORKER: executable,
-      LEDGER_V2_SHA256: sha256,
+      LEDGER_V2_SHA512: sha512,
     })!;
     const store = new LedgerStore(config, db.url);
     try {

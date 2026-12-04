@@ -60,19 +60,20 @@ export type LedgerConfig = {
   units: GenesisUnit[];
   payoutWireBytes?: number;
   genesisHash: string;
+  publishedGenesis?: { configSha512: string; id: string };
   verifier: string;
   corsOrigins: string[];
   upgrade?: UpgradeNetwork & {
     executable: string;
-    sha256: string;
+    sha512: string;
     rulesDigest: string;
     payoutHeight?: `0x${string}`;
     payoutWireBytes?: number;
   };
 };
 
-// Canonical genesis fingerprint shared by node startup, replay and the wallet.
-export function genesisFingerprint(
+// SHA-512 commits to the canonical inputs from the v1 published ledger.
+export function genesisCommitment(
   config: Pick<
     LedgerConfig,
     | "chainId"
@@ -90,7 +91,7 @@ export function genesisFingerprint(
     suite,
     commitment,
   }));
-  return createHash("sha256")
+  return createHash("sha512")
     .update(
       JSON.stringify({
         chainId,
@@ -102,6 +103,36 @@ export function genesisFingerprint(
       }),
     )
     .digest("hex");
+}
+
+const hazelGenesis = {
+  configSha512:
+    "6dfa1b0d27901e19d47ed8c4c56cbaa0c7bbcdd9f2b52130345fafb81bdfff7f8c737f1b6b84e3bd9ef2cf7508a0c23dacd129d59a0d1fd2966acb3024c14205",
+  id: testnet1Upgrade.genesisHash.slice(2),
+};
+
+export function genesisFingerprint(
+  config: Parameters<typeof genesisCommitment>[0] &
+    Pick<LedgerConfig, "publishedGenesis">,
+) {
+  const sha512 = genesisCommitment(config);
+  const known = config.chainId === testnet1Upgrade.chainId;
+  const anchor = config.publishedGenesis ?? (known ? hazelGenesis : undefined);
+  if (!anchor)
+    throw Error(
+      "Set LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512 and LEDGER_PUBLISHED_GENESIS_ID from the authenticated existing v1 ledger. Creating a new v1 chain is retired.",
+    );
+  if (
+    !/^[0-9a-f]{64}$/.test(anchor.id) ||
+    sha512 !== anchor.configSha512 ||
+    (known
+      ? anchor.id !== hazelGenesis.id || sha512 !== hazelGenesis.configSha512
+      : anchor.id === hazelGenesis.id)
+  )
+    throw Error(
+      "Published v1 genesis configuration or ledger identifier differs from its trusted pin.",
+    );
+  return anchor.id;
 }
 
 export function checkPinnedGenesis(
@@ -144,8 +175,8 @@ function readLedgerFile(path: string, digest?: string) {
     if (used !== stat.size)
       throw new Error("Ledger configuration changed while reading");
     const raw = buffer.subarray(0, used);
-    if (digest && createHash("sha256").update(raw).digest("hex") !== digest)
-      throw new Error("Ledger suite policy file differs from its SHA-256 pin");
+    if (digest && createHash("sha512").update(raw).digest("hex") !== digest)
+      throw new Error("Ledger suite policy file differs from its SHA-512 pin");
     return JSON.parse(raw.toString("utf8"));
   } finally {
     closeSync(fd);
@@ -159,10 +190,10 @@ function readSuiteRetirements(
   mask: number,
 ): SuiteRetirement[] {
   const path = env.LEDGER_SUITE_POLICY_FILE,
-    digest = env.LEDGER_SUITE_POLICY_SHA256;
+    digest = env.LEDGER_SUITE_POLICY_SHA512;
   if (path === undefined && digest === undefined) return [];
-  if (!path || !isAbsolute(path) || !digest || !/^[a-f0-9]{64}$/.test(digest))
-    throw new Error("Supply an absolute suite policy path and its SHA-256 pin");
+  if (!path || !isAbsolute(path) || !digest || !/^[a-f0-9]{128}$/.test(digest))
+    throw new Error("Supply an absolute suite policy path and its SHA-512 pin");
   const doc = readLedgerFile(path, digest);
   if (
     doc?.version !== 1 ||
@@ -223,21 +254,7 @@ export function ledgerCorsOrigins(value: string | undefined): string[] {
   }
   return [...new Set(origins)];
 }
-export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
-  if (env.LEDGER_ENABLED === undefined || env.LEDGER_ENABLED === "false")
-    return;
-  if (env.LEDGER_ENABLED !== "true")
-    throw new Error("LEDGER_ENABLED must be true or false");
-  const {
-    LEDGER_CHAIN_ID: chainId,
-    LEDGER_GENESIS_FILE: file,
-    LEDGER_VERIFIER: verifier,
-  } = env;
-  if (!file || !verifier || !isAbsolute(file) || !isAbsolute(verifier))
-    throw new Error(
-      "Enabling the ledger requires absolute LEDGER_GENESIS_FILE and LEDGER_VERIFIER paths",
-    );
-  bytes(chainId, 32);
+export function readGenesisConfiguration(file: string, chainId?: string) {
   const g = readLedgerFile(file);
   const keys = (v: object, allowed: string[]) =>
     Object.keys(v).every((k) => allowed.includes(k));
@@ -254,10 +271,9 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       "payoutWireBytes",
     ]) ||
     g.version !== 1 ||
-    g.chainId !== chainId ||
+    (chainId !== undefined && g.chainId !== chainId) ||
     (g.payoutWireBytes !== undefined &&
-      (g.payoutWireBytes !== PAYOUT_BYTE_BUDGET ||
-        !env.LEDGER_PAYOUT_GENESIS_SHA256)) ||
+      g.payoutWireBytes !== PAYOUT_BYTE_BUDGET) ||
     !Number.isSafeInteger(g.rpcChainId) ||
     g.rpcChainId < 1 ||
     !Array.isArray(g.units) ||
@@ -297,8 +313,9 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
     };
   });
   units.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const config = {
-    chainId: chainId!,
+  bytes(g.chainId, 32);
+  return {
+    chainId: g.chainId as string,
     rpcChainId: g.rpcChainId as number,
     spendMask,
     receiveMask,
@@ -307,15 +324,46 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       payoutWireBytes: PAYOUT_BYTE_BUDGET,
     }),
   };
+}
+export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
+  if (env.LEDGER_ENABLED === undefined || env.LEDGER_ENABLED === "false")
+    return;
+  if (env.LEDGER_ENABLED !== "true")
+    throw new Error("LEDGER_ENABLED must be true or false");
+  const {
+    LEDGER_CHAIN_ID: chainId,
+    LEDGER_GENESIS_FILE: file,
+    LEDGER_VERIFIER: verifier,
+  } = env;
+  if (!file || !verifier || !isAbsolute(file) || !isAbsolute(verifier))
+    throw new Error(
+      "Enabling the ledger requires absolute LEDGER_GENESIS_FILE and LEDGER_VERIFIER paths",
+    );
+  bytes(chainId, 32);
+  const config = {
+    ...readGenesisConfiguration(file, chainId),
+    publishedGenesis:
+      env.LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512 === undefined &&
+      env.LEDGER_PUBLISHED_GENESIS_ID === undefined
+        ? undefined
+        : {
+            configSha512: env.LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512 ?? "",
+            id: env.LEDGER_PUBLISHED_GENESIS_ID ?? "",
+          },
+  };
+  if (config.payoutWireBytes && !env.LEDGER_PAYOUT_GENESIS_ID)
+    throw Error(
+      "A funded v1 genesis requires its published LEDGER_PAYOUT_GENESIS_ID.",
+    );
   const genesisHash = genesisFingerprint(config);
   const suiteRetirements = readSuiteRetirements(
     env,
     config.chainId,
     genesisHash,
-    spendMask | receiveMask,
+    config.spendMask | config.receiveMask,
   );
   let upgrade: LedgerConfig["upgrade"];
-  const payoutPin = env.LEDGER_PAYOUT_GENESIS_SHA256;
+  const payoutPin = env.LEDGER_PAYOUT_GENESIS_ID;
   if (
     payoutPin !== undefined ||
     env.LEDGER_V2_ACTIVATION_HEIGHT !== undefined
@@ -332,7 +380,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       !validNetwork ||
       !env.LEDGER_V2_WORKER ||
       !isAbsolute(env.LEDGER_V2_WORKER) ||
-      !/^[0-9a-f]{64}$/.test(env.LEDGER_V2_SHA256 ?? "")
+      !/^[0-9a-f]{128}$/.test(env.LEDGER_V2_SHA512 ?? "")
     )
       throw new Error(
         funded
@@ -352,7 +400,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
         }),
       }),
       executable: env.LEDGER_V2_WORKER,
-      sha256: env.LEDGER_V2_SHA256!,
+      sha512: env.LEDGER_V2_SHA512!,
     };
   }
   if (

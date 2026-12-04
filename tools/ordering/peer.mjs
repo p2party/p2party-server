@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../fixtures/ledgerGenesis.ts";
 import { timed, timedAsync, startProfile, finishProfile } from "./profile.ts";
 // Bounded loopback experiment. Each process has its own signing journal and
 // learns certified data from other peers before executing it against genesis.
@@ -38,6 +39,7 @@ const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const bin = resolve(config.nativeBin);
 const genesis = ledgerConfig({
   LEDGER_ENABLED: "true",
+  ...fixtureGenesisEnv(config.genesis),
   LEDGER_GENESIS_FILE: config.genesis,
   LEDGER_CHAIN_ID: config.chainId,
   LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),

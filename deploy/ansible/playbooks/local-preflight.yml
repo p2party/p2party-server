@@ -61,14 +61,14 @@
           assert:
             that:
               - bun.version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
-              - bun.version in bun.release_sha256
+              - bun.version in bun.release_sha512
               - local_bun.rc == 0
               - (local_bun.stdout_lines | last | default('')) == bun.version
             fail_msg: >-
-              {% if bun.version not in bun.release_sha256 %}package.json pins Bun
-              {{ bun.version }}, but group_vars/all/vars.yml records no SHA-256 for
-              that release (bun.release_sha256): add both Linux zips' hashes from
-              its signed SHASUMS256.txt, as deploy/README.md describes, and update
+              {% if bun.version not in bun.release_sha512 %}package.json pins Bun
+              {{ bun.version }}, but group_vars/all/vars.yml records no SHA-512 for
+              that release (bun.release_sha512): validate both Linux zips against
+              its signed SHASUMS256.txt, calculate SHA-512 and update
               the README's table. {% else %}package.json pins Bun {{ bun.version }}
               (packageManager), and the binary deploy.yml builds embeds the bun
               on this machine's PATH, but {% if local_bun.rc == 0 %}{{

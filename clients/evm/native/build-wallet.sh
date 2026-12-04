@@ -8,7 +8,7 @@ archive=${2:?openssl-3.5.9.tar.gz}
 build=${3:?private build directory}
 test "$(git -C "$lib" rev-parse HEAD)" = 44a0687b7290b6d658888d6b5a771a11ffde67fe
 git -C "$lib" diff --quiet HEAD -- ledger include src libsodium
-python3 -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"' "$archive"
+python3 -c 'import hashlib,sys; assert hashlib.sha512(open(sys.argv[1],"rb").read()).hexdigest()=="c4c8136fd2c98d13bb85a57bfb0def25c906f47f1fe97675cd114594944eab957b5b81a3e0f48826e1a0f093afff5e83766b539d49768f6db68310fd678d7de6"' "$archive"
 mkdir -p "$build"
 build=$(cd "$build" && pwd)
 openssl="$build/openssl-3.5.9"

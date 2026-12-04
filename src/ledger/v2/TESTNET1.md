@@ -26,7 +26,7 @@ Call `demos_getProtocol` to read both activation heights, the genesis fingerprin
 
 ## Check both wallet transports
 
-A loopback validator with PostgreSQL accepted a direct ML-DSA-65 payment through viem at height 4 to an older receive request. The SLH-DSA-SHA2-192s recipient spent it through ethers at height 5. Both clients read the same output balances. Resubmitting the last payment through viem returned its original ID. The test uses fresh keys and a disposable genesis. To reproduce it, build the client with `npm --prefix clients/evm ci` and `npm --prefix clients/evm run build`. Set `P2PARTY_TEST_POSTGRES_URL` to the isolated loopback fixture and supply `P2PARTY_TEST_LEDGER_VERIFIER`, `P2PARTY_TEST_V2_WORKER` and `P2PARTY_TEST_V2_SHA256` for the native executables. Run `bun --no-env-file test clients/evm/tests/upgrade.test.ts`. [Executable cross-client test](../../../clients/evm/tests/upgrade.test.ts)
+A loopback validator with PostgreSQL accepted a direct ML-DSA-65 payment through viem at height 4 to an older receive request. The SLH-DSA-SHA2-192s recipient spent it through ethers at height 5. Both clients read the same output balances. Resubmitting the last payment through viem returned its original ID. The test uses fresh keys and a disposable genesis. To reproduce it, build the client with `npm --prefix clients/evm ci` and `npm --prefix clients/evm run build`. Set `P2PARTY_TEST_POSTGRES_URL` to the isolated loopback fixture and supply `P2PARTY_TEST_LEDGER_VERIFIER`, `P2PARTY_TEST_V2_WORKER` and `P2PARTY_TEST_V2_SHA512` for the native executables. Run `bun --no-env-file test clients/evm/tests/upgrade.test.ts`. [Executable cross-client test](../../../clients/evm/tests/upgrade.test.ts)
 
 ## Crypto providers
 

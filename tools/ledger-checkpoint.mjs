@@ -149,6 +149,9 @@ function replay(endpoint, height, tip) {
     "LEDGER_ENABLED",
     "LEDGER_CHAIN_ID",
     "LEDGER_GENESIS_FILE",
+    "LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512",
+    "LEDGER_PUBLISHED_GENESIS_ID",
+    "LEDGER_PAYOUT_GENESIS_ID",
     "LEDGER_VERIFIER",
   ]) {
     if (process.env[name] !== undefined) env[name] = process.env[name];

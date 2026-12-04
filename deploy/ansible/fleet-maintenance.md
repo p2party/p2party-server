@@ -12,7 +12,7 @@ Supply the reviewed digest and recovery reference as extra variables in a privat
 
 ```yaml
 fleet_apt_action: apply
-fleet_apt_plan_sha256: <digest printed for this host>
+fleet_apt_plan_sha512: <digest printed for this host>
 fleet_apt_recovery: <backup or recovery reference>
 fleet_apt_reboot: true
 ```

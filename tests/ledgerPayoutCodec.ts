@@ -126,11 +126,11 @@ export function registerPayoutCodecTests() {
             ),
           ).toBe(true);
           const executable = process.env.P2PARTY_TEST_V2_WORKER,
-            sha256 = process.env.P2PARTY_TEST_V2_SHA256;
-          if (executable && sha256) {
+            sha512 = process.env.P2PARTY_TEST_V2_SHA512;
+          if (executable && sha512) {
             const worker = await createVerifierPool({
               executable,
-              sha256,
+              sha512,
               rulesDigest: testnet1Upgrade.rulesDigest.slice(2),
               size: 1,
             });

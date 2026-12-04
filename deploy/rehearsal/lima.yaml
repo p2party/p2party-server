@@ -12,7 +12,7 @@
 #   * user-mode networking only (no shared or bridged network, no
 #     socket_vmnet, no sudo on the host), and the guest cannot reach services
 #     on the host's loopback (networkOpts.hostLoopback: false);
-#   * the image is pinned by URL and SHA-256 digest.
+#   * the image is pinned by URL and SHA-512 digest.
 # ============================================================================
 # The forwarding rules below were verified on Lima 2.3.0, whose matching
 # differs from its own template's description in one case (portForwards);
@@ -25,11 +25,10 @@ vmType: vz
 arch: aarch64
 
 images:
-  # Ubuntu 24.04 server cloud image, dated release 20261017. The digest is the
-  # value in https://cloud-images.ubuntu.com/releases/noble/release-20261017/SHA256SUMS.
+  # Ubuntu 24.04 server cloud image, dated release 20261017. The SHA-512 was recomputed from the image after verifying Ubuntu’s published SHA256SUMS.
   - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img"
     arch: aarch64
-    digest: "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
+    digest: "sha512:57e57af4c5c31039473da0168a78b3fe20ac54627b5fc119b47cdaa8eda0b85cf50147efa03a705cacb9fdac207efe837b60266b4438236a16dd92d3a2083f3a"
 
 cpus: 2
 memory: 2GiB

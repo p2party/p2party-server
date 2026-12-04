@@ -1,3 +1,7 @@
+import {
+  fixtureGenesisEnv,
+  fixtureGenesis,
+} from "../tools/fixtures/ledgerGenesis.ts";
 import { expect } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -21,11 +25,7 @@ import {
   type PayoutOutput,
   type Unit,
 } from "../clients/evm/src";
-import {
-  genesisFingerprint,
-  ledgerConfig,
-  type GenesisUnit,
-} from "../src/ledger/config";
+import { ledgerConfig, type GenesisUnit } from "../src/ledger/config";
 import { ledgerBodyLimit, ledgerRpc } from "../src/ledger/rpc";
 import { LedgerStore } from "../src/ledger/store";
 import { ledgerFollower } from "../src/ledger/follower";
@@ -34,7 +34,7 @@ import { freshDatabase } from "./db/throwawayPostgres";
 
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
   worker = process.env.P2PARTY_TEST_V2_WORKER,
-  sha = process.env.P2PARTY_TEST_V2_SHA256;
+  sha = process.env.P2PARTY_TEST_V2_SHA512;
 const raw = (s: string) => Buffer.from(s.slice(2), "hex");
 const key = () => openNativeKey(1, randomBytes(32));
 const id = (): Hex => `0x${randomBytes(64).toString("hex")}`;
@@ -120,40 +120,41 @@ export async function checkPayoutPostgres(
       units,
     }),
   );
-  const pin = genesisFingerprint({
+  const pin = fixtureGenesis({
     ...profile,
     chainId,
     rpcChainId,
     spendMask: 3,
     receiveMask: 3,
     units,
-  });
+  }).id;
   const env = {
     LEDGER_ENABLED: "true",
     LEDGER_CHAIN_ID: chainId,
+    ...fixtureGenesisEnv(file),
     LEDGER_GENESIS_FILE: file,
     LEDGER_VERIFIER: verifier,
     LEDGER_V2_WORKER: worker,
-    LEDGER_V2_SHA256: sha,
+    LEDGER_V2_SHA512: sha,
     LEDGER_V2_ACTIVATION_HEIGHT: "1",
-    LEDGER_PAYOUT_GENESIS_SHA256: pin,
+    LEDGER_PAYOUT_GENESIS_ID: pin,
   };
   expect(() =>
-    ledgerConfig({ ...env, LEDGER_PAYOUT_GENESIS_SHA256: "0".repeat(64) }),
+    ledgerConfig({ ...env, LEDGER_PAYOUT_GENESIS_ID: "0".repeat(64) }),
   ).toThrow();
   if (wireBudget) {
     expect(wireBudget).toBe(PAYOUT_BYTE_BUDGET);
     expect(pin).not.toBe(
-      genesisFingerprint({
+      fixtureGenesis({
         chainId,
         rpcChainId,
         spendMask: 3,
         receiveMask: 3,
         units,
-      }),
+      }).id,
     );
     expect(() =>
-      ledgerConfig({ ...env, LEDGER_PAYOUT_GENESIS_SHA256: undefined }),
+      ledgerConfig({ ...env, LEDGER_PAYOUT_GENESIS_ID: undefined }),
     ).toThrow();
   }
   const config = ledgerConfig(env)!;
@@ -207,7 +208,7 @@ export async function checkPayoutPostgres(
         weight: i === 0 ? BigInt(funded - count + 1) : 1n,
       });
       distinctKeys.add(
-        createHash("sha256").update(recipient.publicKey).digest("hex"),
+        createHash("sha512").update(recipient.publicKey).digest("hex"),
       );
       if (i !== count - 1) recipient.lock();
     }

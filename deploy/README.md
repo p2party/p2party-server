@@ -82,9 +82,9 @@ ledger_rpc_chain_id: 1345474644
 ledger_cors_origins: ["*"]
 ledger_verifier_src: "/absolute/path/to/demos-ledger-verify"
 ledger_verifier_source_commit: "fc8db3f038a8f7200dd5b0b188cc5eeee9473459"
-ledger_verifier_sha256: "80be8acb4ee84b6c0c39159fe30fce2b8c10c341e8d2a086a943642ebfb689b1"
+ledger_verifier_sha512: "339cc68ac5889da1429c354612e8524baf53b0a6ad178c2463baac8c207ee45707fb362c3feeff1d1b8216d603acbf44244e7a7749073a06ba59c9ef96607dda"
 ledger_genesis_src: "/absolute/path/to/p2party-server/deploy/testnet/genesis.json"
-ledger_genesis_sha256: "38d42d50a5a6d5ceb43fd6f63235e542716b1df5ccff59161c5fd7810aed17c6"
+ledger_genesis_sha512: "a9443fab2e12ee5ab356836a96f554f87b958c6543314e1835150fa5fae8c9a1b8946228a1e6103c5dd32eb68deb59c2887d7b9c287eb5b8c52f85707b8f5f44"
 ```
 
 The native release workflow tests the shipped binary, including failure of its signature provider. The signaling CI runs its PostgreSQL, worker and wallet integration tests with both the production verifier and the previous v1 helper.
@@ -103,7 +103,7 @@ this order, and compares the staged binary afterwards:
 1. **On the control machine.** `playbooks/local-preflight.yml`, the first play
    of every playbook here, requires `bun --version` on `PATH` to equal the pin,
    because `bun build --compile` embeds the Bun that runs it, and refuses a pin
-   for which `bun.release_sha256` records no hashes. It also requires the
+   for which `bun.release_sha512` records no hashes. It also requires the
    ansible-core these playbooks were tested with: `ansible_core_tested`
    (2.22.0) or a later patch release of that minor line, below 2.23. Its tasks
    run once, on this machine only, without facts; the play also matches every
@@ -114,8 +114,8 @@ this order, and compares the staged binary afterwards:
    compiling so an older local installation cannot enter the binary. It then writes a record beside
    the binary, `builds/p2party_linux_x64.build.json`: the Bun that built it
    (the pre-flight has just required the pin), the commit, whether the tree
-   had changes (`dirty`), and the binary's SHA-256. Every deploy then requires
-   that the record exists and is valid JSON, matches the binary's SHA-256 and
+   had changes (`dirty`), and the binary's SHA-512. Every deploy then requires
+   that the record exists and is valid JSON, matches the binary's SHA-512 and
    names the pin; a binary built by hand, rebuilt after its record, or built
    with another Bun is refused, and so is a missing or damaged record. A
    `--skip-build` deploy also requires both the recorded and current worktrees
@@ -125,14 +125,14 @@ this order, and compares the staged binary afterwards:
    installed file and each systemd worker's live executable before checking
    its health response.
 3. **The signaling host runtime** comes from the pinned Linux release archive
-   for the host architecture. Preparation checks its SHA-256 against the table
+   for the host architecture. Preparation checks its SHA-512 against the table
    below and runs the installed binary as the worker to verify its version.
    The package installer has a separate unprivileged account and cache. It
    downloads dependencies from the npm registry, the pinned `@ondemos/core` tarball
    from GitHub Releases, and Prisma's engine from `binaries.prisma.sh`. It has no database environment or credentials.
 
 Then, in the deploy play's prepare block, after the binary is staged and before
-any worker is stopped, the staged file's SHA-256 (read with `stat`, symlinks not
+any worker is stopped, the staged file's SHA-512 (read with `stat`, symlinks not
 followed) must equal the built binary's. Root owns the staging directory and
 its parent. The service account can traverse the directory and execute the
 binary. systemd reads the root-only environment file before starting it.
@@ -141,18 +141,17 @@ authority, port and admission limits.
 The check exits before opening a connection or changing the schema.
 
 To install the pinned Bun on the signaling host, download the release zip for
-its architecture and check it before unpacking. The SHA-256 values for
-`bun-v1.4.5` come from that release's `SHASUMS256.txt.asc`, whose signature is
+its architecture from release `bun-v1.4.5` and check it before unpacking. The SHA-512 values below were recomputed from the two exact release archives after checking their SHA-256 values against `SHASUMS256.txt.asc`, whose signature is
 good for "Robobun <robobun@oven.sh>", key fingerprint
 `F3DCC08A8572C0749B3E18888EAB4D40A7B22B59` (checked on 2026-11-26 in an empty
 keyring, with the key from <https://github.com/robobun.gpg>; `robobun` is the
 account that publishes the Bun releases, and GitHub lists that key,
 `8EAB4D40A7B22B59`, for it):
 
-| Bun     | Zip                     | SHA-256                                                            |
-| ------- | ----------------------- | ------------------------------------------------------------------ |
-| `1.4.5` | `bun-linux-x64.zip`     | `94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb` |
-| `1.4.5` | `bun-linux-aarch64.zip` | `18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84` |
+| Bun     | Zip                     | SHA-512                                                                                                                            |
+| ------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `1.4.5` | `bun-linux-x64.zip`     | `c1973e0ad1aa564e174a878f717360f6b081ada9e146e87fa4b25ddefaa9075453953e251951fa9952392db25306ab343b6c45e9a46bce7ee4e840f2be3fe000` |
+| `1.4.5` | `bun-linux-aarch64.zip` | `8ae714c3e180c5a20adbf5d08ae3b323dcd69e2a1fa7689a3762bdaf573f5f9b6f50ecd3fc8b7222d1d9a307730a013a1a497805e8f3ce43feae37ecc2c7c88f` |
 
 Initial setup and deploy install the verified executable at
 `/opt/p2party-bun/1.4.5/bin/bun`. When changing Bun, update the two archive
@@ -300,10 +299,10 @@ recovery message. Inspect the affected units, fix the failed task, and rerun
 `./deploy/deploy.sh` to finish the cutover.
 
 **Returning to 0.1.4.** The migration failure marker records the history check,
-the previously running units and the original binary's SHA-256 when verified.
+the previously running units and the original binary's SHA-512 when verified.
 If both 0.1.4 migrations completed, **no re-key or later migration ever started**,
 and the previous 0.1.4 file is still installed, compare
-`sha256sum ~p2party/server/p2party-server` with that recorded digest. Run the
+`sha512sum ~p2party/server/p2party-server` with that recorded digest. Run the
 marker’s `sudo systemctl enable --now <previous-unit...>` command on each
 signaling host. Check every previous port with
 `curl -fsS http://127.0.0.1:<port>/health`. Remove the marker only once each

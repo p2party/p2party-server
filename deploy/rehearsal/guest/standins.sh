@@ -132,7 +132,7 @@ SOURCES
     [ -s "$root" ] || { echo "Caddy's local CA has not been created ($root)" >&2; exit 1; }
     install -m 0644 "$root" /usr/local/share/ca-certificates/p2party-rehearsal-caddy-local.crt
     update-ca-certificates >/dev/null
-    openssl x509 -in "$root" -noout -subject -fingerprint -sha256
+    openssl x509 -in "$root" -noout -subject -fingerprint -sha512
     ;;
 
   # setup-coturn.yml asks Let's Encrypt for a certificate (certbot
@@ -147,7 +147,7 @@ SOURCES
     # certbot creates its hook directories on its first run, which is skipped
     # here; the play writes its deploy hook into one of them.
     mkdir -p /etc/letsencrypt/renewal-hooks/deploy /etc/letsencrypt/renewal-hooks/pre /etc/letsencrypt/renewal-hooks/post
-    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$realm" \
+    openssl req -sha512 -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$realm" \
       -addext "subjectAltName=DNS:$realm,DNS:$stun" \
       -keyout "$live/privkey.pem" -out "$live/fullchain.pem" 2>/dev/null
     chmod 0600 "$live/privkey.pem"

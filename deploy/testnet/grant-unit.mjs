@@ -1,4 +1,5 @@
 // An operator selects one genesis unit. Retrying recovers its confirmed payment.
+import pilot from "../rendezvous/pilot.json" with { type: "json" };
 import { createHash, createPrivateKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -11,8 +12,13 @@ import { nodeSigner } from "../../clients/evm/dist/node.js";
 
 const genesisBytes = readFileSync(new URL("./genesis.json", import.meta.url));
 const genesis = JSON.parse(genesisBytes);
-const genesisFileHash =
-  "0x" + createHash("sha256").update(genesisBytes).digest("hex");
+// Existing signed payment requests carry the published testnet genesis ID.
+if (
+  createHash("sha512").update(genesisBytes).digest("hex") !==
+  "a9443fab2e12ee5ab356836a96f554f87b958c6543314e1835150fa5fae8c9a1b8946228a1e6103c5dd32eb68deb59c2887d7b9c287eb5b8c52f85707b8f5f44"
+)
+  throw Error("Local genesis differs from the published testnet file.");
+const genesisFileHash = pilot.genesisFileSha256;
 const fullId = /^0x[0-9a-f]{128}$/;
 
 export function readPaymentRequest(text) {

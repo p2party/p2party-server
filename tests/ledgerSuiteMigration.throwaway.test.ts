@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../tools/fixtures/ledgerGenesis.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -57,6 +58,7 @@ function fixtureGenesis(dir: string, expanded: boolean) {
     LEDGER_ENABLED: "true",
     LEDGER_VERIFIER: verifier,
     LEDGER_CHAIN_ID: data.chainId,
+    ...fixtureGenesisEnv(genesis),
     LEDGER_GENESIS_FILE: genesis,
   })!;
   return { data, settings };
@@ -83,15 +85,16 @@ databaseTest(
           LEDGER_ENABLED: "true",
           LEDGER_VERIFIER: verifier,
           LEDGER_CHAIN_ID: settings.chainId,
+          ...fixtureGenesisEnv(join(dir, "genesis.json")),
           LEDGER_GENESIS_FILE: join(dir, "genesis.json"),
           LEDGER_SUITE_POLICY_FILE: policyFile,
-          LEDGER_SUITE_POLICY_SHA256:
-            hash ?? createHash("sha256").update(raw).digest("hex"),
+          LEDGER_SUITE_POLICY_SHA512:
+            hash ?? createHash("sha512").update(raw).digest("hex"),
         })!;
       };
       expect(() =>
-        loadPolicy({ suite: 1, stopReceivingAt: "0x2" }, "0".repeat(64)),
-      ).toThrow("SHA-256");
+        loadPolicy({ suite: 1, stopReceivingAt: "0x2" }, "0".repeat(128)),
+      ).toThrow("SHA-512");
       expect(() =>
         loadPolicy({ suite: 1, stopReceivingAt: "0x2", stopSpendingAt: "0x1" }),
       ).toThrow();

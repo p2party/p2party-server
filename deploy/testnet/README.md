@@ -2,18 +2,18 @@
 
 This is a public development network for experimenting with native post-quantum transfers. The 128 genesis units have weight one and no monetary value. A single signaling validator orders transfers. Anyone can query units and receipts or submit a correctly signed transfer. The testnet has no public mint.
 
-| Setting                  | Value                                                                |
-| ------------------------ | -------------------------------------------------------------------- |
-| JSON-RPC                 | `https://signaling.p2party.com/rpc`                                  |
-| Health                   | `https://signaling.p2party.com/rpc/health`                           |
-| Native ledger ID         | `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760` |
-| Ethereum client chain ID | `1345474644` (`0x50325054`)                                          |
-| Genesis SHA-256          | `38d42d50a5a6d5ceb43fd6f63235e542716b1df5ccff59161c5fd7810aed17c6`   |
-| Signing suites           | 1 = ML-DSA-65, 2 = SLH-DSA-SHA2-192s                                 |
+| Setting                      | Value                                                                |
+| ---------------------------- | -------------------------------------------------------------------- |
+| JSON-RPC                     | `https://signaling.p2party.com/rpc`                                  |
+| Health                       | `https://signaling.p2party.com/rpc/health`                           |
+| Native ledger ID             | `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760` |
+| Ethereum client chain ID     | `1345474644` (`0x50325054`)                                          |
+| Published v1 genesis file ID | `38d42d50a5a6d5ceb43fd6f63235e542716b1df5ccff59161c5fd7810aed17c6`   |
+| Signing suites               | 1 = ML-DSA-65, 2 = SLH-DSA-SHA2-192s                                 |
 
-Every receive commitment is single-use. Generate a fresh wallet key and nonce locally. To request one test unit, open a public issue titled **Testnet unit request** on the public p2party-js issue tracker with the **public payment request** exported by the wallet. Keep the private key and nonce in your wallet. The operator pays the public request in one signed transfer and returns the output ID. Use that ID to verify the result and spend it. [Public testnet guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Request a test unit](https://github.com/p2party/p2party-js/issues/new) · [Public genesis](https://p2party.com/downloads/testnet-1/genesis.json) · [Genesis checksum](https://p2party.com/downloads/testnet-1/genesis.json.sha256)
+Every receive commitment is single-use. Generate a fresh wallet key and nonce locally. To request one test unit, open a public issue titled **Testnet unit request** on the public p2party-js issue tracker with the **public payment request** exported by the wallet. Keep the private key and nonce in your wallet. The operator pays the public request in one signed transfer and returns the output ID. Use that ID to verify the result and spend it. [Public testnet guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Request a test unit](https://github.com/p2party/p2party-js/issues/new) · [Public genesis](https://p2party.com/downloads/testnet-1/genesis.json) · [Genesis checksum](https://p2party.com/downloads/testnet-1/genesis.json.sha512)
 
-Download the npm package or its source archive from the P2Party website. Each file has a companion SHA-256 checksum. [Wallet package](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1.tgz) · [Package checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1.tgz.sha256) · [Client source](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1-source.tar.gz) · [Source checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1-source.tar.gz.sha256)
+Download the npm package or its source archive from the P2Party website. Each file has a companion SHA-512 checksum. [Wallet package](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1.tgz) · [Package checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1.tgz.sha512) · [Client source](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1-source.tar.gz) · [Source checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.5.0-testnet.1-source.tar.gz.sha512)
 
 ## Operator grants
 

@@ -1,3 +1,4 @@
+import { fixtureGenesisEnv } from "../fixtures/ledgerGenesis.ts";
 // Time one growing history against cold replay of the identical signed wires.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -64,6 +65,7 @@ try {
   const config = ledgerConfig({
     LEDGER_ENABLED: "true",
     LEDGER_CHAIN_ID: chainId,
+    ...fixtureGenesisEnv(genesis),
     LEDGER_GENESIS_FILE: genesis,
     LEDGER_VERIFIER: join(bin, "demos-ledger-verify"),
   });

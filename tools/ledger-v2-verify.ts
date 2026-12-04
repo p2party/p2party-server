@@ -1,10 +1,10 @@
 import { createVerifierPool } from "../src/ledger/v2/verifierPool";
 
 async function main() {
-  const [executable, sha256, rulesDigest] = process.argv.slice(2);
-  if (process.argv.length !== 5 || !executable || !sha256 || !rulesDigest)
+  const [executable, sha512, rulesDigest] = process.argv.slice(2);
+  if (process.argv.length !== 5 || !executable || !sha512 || !rulesDigest)
     throw new Error(
-      "Usage: bun run ledger:v2:verify /absolute/path/worker SHA256 RULES_DIGEST < public-move.json",
+      "Usage: bun run ledger:v2:verify /absolute/path/worker SHA512 RULES_DIGEST < public-move.json",
     );
   const chunks: Buffer[] = [];
   let size = 0;
@@ -17,7 +17,7 @@ async function main() {
   const check = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   const pool = await createVerifierPool({
     executable,
-    sha256,
+    sha512,
     rulesDigest,
     size: 1,
   });

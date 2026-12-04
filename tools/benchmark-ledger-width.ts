@@ -7,10 +7,10 @@ import type { MoveCheck } from "../src/ledger/v2/frames";
 import { createVerifierPool } from "../src/ledger/v2/verifierPool";
 import { exerciseTransferTrees } from "./ledger-width-tree";
 
-const [worker, sha256, vectors] = process.argv.slice(2);
-if (!worker || !sha256 || !vectors || process.argv.length !== 5)
+const [worker, sha512, vectors] = process.argv.slice(2);
+if (!worker || !sha512 || !vectors || process.argv.length !== 5)
   throw Error(
-    "Usage: bun tools/benchmark-ledger-width.ts WORKER SHA256 VECTORS",
+    "Usage: bun tools/benchmark-ledger-width.ts WORKER SHA512 VECTORS",
   );
 type Vector = MoveCheck & { name: string; code: number; wire: string };
 const corpus: { vectors: Vector[] } = JSON.parse(
@@ -18,7 +18,7 @@ const corpus: { vectors: Vector[] } = JSON.parse(
 );
 const pool = await createVerifierPool({
   executable: worker,
-  sha256,
+  sha512,
   rulesDigest: testnet1Upgrade.rulesDigest.slice(2),
   size: 1,
 });

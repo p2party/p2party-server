@@ -22,16 +22,16 @@ export const isSigningIdentity = (value: unknown) =>
 
 export function signalingIdentityConfig(env: NodeJS.ProcessEnv) {
   const executable = env.LEDGER_V2_WORKER;
-  const sha256 = env.LEDGER_V2_SHA256;
+  const sha512 = env.LEDGER_V2_SHA512;
   if (
-    (executable !== undefined || sha256 !== undefined) &&
+    (executable !== undefined || sha512 !== undefined) &&
     (!executable ||
       !isAbsolute(executable) ||
-      !sha256 ||
-      !/^[0-9a-f]{64}$/.test(sha256))
+      !sha512 ||
+      !/^[0-9a-f]{128}$/.test(sha512))
   )
     throw new Error(
-      "Identity verification needs an absolute LEDGER_V2_WORKER and its LEDGER_V2_SHA256 digest",
+      "Identity verification needs an absolute LEDGER_V2_WORKER and its LEDGER_V2_SHA512 digest",
     );
 
   const available = ["Ed25519", ...Object.keys(contactSuites)];
@@ -49,17 +49,17 @@ export function signalingIdentityConfig(env: NodeJS.ProcessEnv) {
       "SIGNALING_IDENTITY_SUITES must list distinct supported signing suites",
     );
   const requiresWorker = names.some((name) => name !== "Ed25519");
-  if (requiresWorker && (!executable || !sha256))
+  if (requiresWorker && (!executable || !sha512))
     throw new Error(
       "Post-quantum signaling identities require a pinned native verifier",
     );
   return {
     suites: new Set(names as IdentitySigningSuite[]),
     worker:
-      requiresWorker && executable && sha256
+      requiresWorker && executable && sha512
         ? {
             executable,
-            sha256,
+            sha512,
             rulesDigest: testnet1Upgrade.rulesDigest.slice(2),
             size: 2,
           }
