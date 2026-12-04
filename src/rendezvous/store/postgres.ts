@@ -16,6 +16,7 @@ export class PostgresStore implements Persistence {
   constructor(
     private session: StoreSession,
     readonly chain: string,
+    private epochStart = 0n,
   ) {}
   private query(sql: string, params: unknown[] = []) {
     return this.session.run((c) => c.query(sql, [this.chain, ...params]));
@@ -30,6 +31,7 @@ export class PostgresStore implements Persistence {
     );
   }
   async loadWindow(win: bigint) {
+    if (win < this.epochStart) return null;
     return this.transaction(async (q) => {
       const row = (
         await q(
@@ -58,6 +60,8 @@ export class PostgresStore implements Persistence {
     });
   }
   async saveWindow(state: StoreWindow, addedSlot?: string) {
+    if (state.window < this.epochStart)
+      throw Error("Window predates store epoch");
     await this.transaction(async (q) => {
       if (addedSlot !== undefined) {
         const slot = state.slots.get(addedSlot);
@@ -83,12 +87,14 @@ export class PostgresStore implements Persistence {
   async lastFinalizedWindow() {
     const latest = (
       await this.query(
-        "SELECT MAX(win) AS latest FROM p2party_store.window WHERE chain=$1 AND finalized",
+        "SELECT MAX(win) AS latest FROM p2party_store.window WHERE chain=$1 AND finalized AND win >= $2",
+        [this.epochStart],
       )
     ).rows[0].latest;
     return latest === null ? null : BigInt(latest);
   }
   async saveFinalizedResponses(r: Responses) {
+    if (r.window < this.epochStart) throw Error("Window predates store epoch");
     await this.transaction(async (q) => {
       const parent = (
         await q(
@@ -114,6 +120,7 @@ export class PostgresStore implements Persistence {
     sizeClass: number,
     index: bigint,
   ): Promise<Uint8Array | null> {
+    if (win < this.epochStart) return null;
     return (
       (
         await this.query(
@@ -127,6 +134,7 @@ export class PostgresStore implements Persistence {
     win: bigint,
     hash: Uint8Array,
   ): Promise<Uint8Array | null> {
+    if (win < this.epochStart) return null;
     return (
       (
         await this.query(
@@ -157,6 +165,7 @@ export class PostgresStore implements Persistence {
     );
   }
   async loadWitnessRecords(win: bigint) {
+    if (win < this.epochStart) return [];
     return (
       await this.query(
         "SELECT record FROM p2party_store.witness WHERE chain=$1 AND win=$2 ORDER BY arrival",
@@ -165,6 +174,8 @@ export class PostgresStore implements Persistence {
     ).rows.map((r) => decodeWitness(r.record));
   }
   async addWitnessRecord(record: Witness, bounds: WitnessBounds) {
+    if (record.ingressWindow < this.epochStart)
+      throw Error("Witness predates store epoch");
     const win = record.ingressWindow,
       bytes = encodeWitness(record),
       key = bounds.quotaKey32;

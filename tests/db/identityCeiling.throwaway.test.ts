@@ -105,7 +105,7 @@ describeWithThrowawayPostgres("a full identity table", () => {
       fromPeerId: offlineId.peerId,
       roomLocator: locator,
       roomLeaveId: crypto.randomUUID(),
-      protocolVersion: 5,
+      protocolVersion: 6,
     });
     await offline.next("roomLeft");
     offline.close();

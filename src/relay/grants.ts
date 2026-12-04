@@ -12,7 +12,7 @@ import {
   type WorkSolution,
 } from "../admission/work";
 import { inTransaction } from "../db/transaction";
-import { validBearer, storedBearerId } from "../rendezvous/bearer";
+import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
 import { startPeriodicCleanup } from "../db/periodicCleanup";
 import { grantUsername, type RelayPermits } from "./permits";
@@ -195,7 +195,7 @@ export class RelayGrants {
          JOIN p2party_rendezvous.bookings b ON b.id=s.booking
          WHERE s.id=$1 AND s.ends_at>clock_timestamp()
            AND b.split_role IS DISTINCT FROM 'secondary' FOR SHARE OF s`,
-        [await storedBearerId(db, "seats", principal.id, true)],
+        [bookingBearerDigest(principal.id)],
       );
       if (!live.rowCount) throw new RelayRefusal(401, "invalid_seat");
     }

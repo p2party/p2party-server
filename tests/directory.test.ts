@@ -40,7 +40,7 @@ test("verify the signed descriptor, issuer origin, clock and protocol", () => {
     v: 2,
     origin: beta,
     operator: { ...fixture.operator, name: "changed" },
-    software: { ...fixture.software, protocol: 6 },
+    software: { ...fixture.software, protocol: 5 },
     roles: {},
     peers: [],
     issuedAt: fixture.issuedAt + 1,

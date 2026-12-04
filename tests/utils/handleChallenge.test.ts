@@ -68,7 +68,7 @@ const fakeSocket = () => {
 describe("named room identity signing policy", () => {
   const pinnedWorker = {
     LEDGER_V2_WORKER: "/test/pinned-native-worker",
-    LEDGER_V2_SHA256: "00".repeat(32),
+    LEDGER_V2_SHA512: "00".repeat(64),
   };
 
   test("invalid policies refuse startup and selected PQ suites require the native verifier", () => {
@@ -134,7 +134,7 @@ describe("named room identity signing policy", () => {
           (await openSignalingIdentityPolicy(
             signalingIdentityConfig({
               LEDGER_V2_WORKER: process.env.P2PARTY_TEST_V2_WORKER,
-              LEDGER_V2_SHA256: process.env.P2PARTY_TEST_V2_SHA256,
+              LEDGER_V2_SHA512: process.env.P2PARTY_TEST_V2_SHA512,
             }),
           ));
         let attempts = 0;

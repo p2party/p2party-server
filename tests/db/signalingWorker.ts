@@ -144,7 +144,7 @@ const challengeResponse = (host: string, id: Identity, nonce: string) => ({
   signature: crypto
     .sign(null, loginProof(host, nonce), id.privateKey)
     .toString("hex"),
-  protocolVersion: 5,
+  protocolVersion: 6,
 });
 
 /** A random room locator: 64 bytes as 128 hex digits. */
@@ -269,7 +269,7 @@ export const roomRequest = (session: Pick<Session, "id">, locator: string) => ({
   fromPeerId: session.id.peerId,
   roomLocator: locator,
   roomRequestId: crypto.randomUUID(),
-  protocolVersion: 5,
+  protocolVersion: 6,
 });
 
 /** A relayed ICE candidate from `from` to `to`, told apart by `marker`. */
@@ -284,7 +284,7 @@ export const candidateFrame = (
   toPeerId: to.id.peerId,
   roomId,
   candidate: { candidate: `candidate:${marker}`, sdpMid: "0" },
-  protocolVersion: 5,
+  protocolVersion: 6,
 });
 
 /** Whether `frame` is the candidate `candidateFrame` sent with `marker`. */

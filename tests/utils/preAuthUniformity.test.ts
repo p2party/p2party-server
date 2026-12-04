@@ -60,7 +60,7 @@ describe("pre-authentication responses", () => {
     expect(observed.legacyClose).toEqual({
       code: 1003,
       reason:
-        "Unsupported signaling protocol version; this server speaks version 5",
+        "Unsupported signaling protocol version; this server speaks version 6",
     });
     const states = [
       "registered",
@@ -79,7 +79,7 @@ describe("pre-authentication responses", () => {
     expect(observed.connectedSessionUntouched).toBe(true);
     expect(observed.registered).toEqual({
       frames: [
-        '{"type":"authChallenge","challenge":"<nonce>","protocolVersion":5}',
+        '{"type":"authChallenge","challenge":"<nonce>","protocolVersion":6}',
         '{"type":"error","fromAction":"sendChallengeResponse","error":{"message":"Challenge response signature cannot be verified"}}',
       ],
       close: {

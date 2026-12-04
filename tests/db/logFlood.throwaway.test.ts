@@ -68,7 +68,7 @@ const flood = async (worker: SignalingWorker, sockets = 200) => {
               headers: { "x-real-ip": `192.0.${batch}.${100 + i}` },
             } as unknown as string[]);
             ws.onmessage = () => {
-              ws.send('{"type":"room","protocolVersion":5}');
+              ws.send('{"type":"room","protocolVersion":6}');
             };
             ws.onclose = () => {
               closed++;

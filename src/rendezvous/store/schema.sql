@@ -9,6 +9,23 @@ CREATE TABLE IF NOT EXISTS p2party_store.chain (
   source_digest bytea CHECK(octet_length(source_digest) = 64),
   UNIQUE(origin,generation)
 );
+-- Rows created by the original schema belong to epoch 1. New writers always specify 2.
+ALTER TABLE p2party_store.chain ADD COLUMN IF NOT EXISTS protocol_epoch smallint NOT NULL DEFAULT 1 CHECK(protocol_epoch IN (1,2));
+-- This archive contains only public signed checkpoint bytes. It has no reference
+-- to private window bodies and survives the routine change of signing generation.
+CREATE TABLE IF NOT EXISTS p2party_store.epoch_checkpoint (
+  origin text, generation date, win numeric(20,0),
+  checkpoint bytea NOT NULL CHECK(octet_length(checkpoint)=245),
+  PRIMARY KEY(origin,generation,win)
+);
+CREATE TABLE IF NOT EXISTS p2party_store.epoch_transition (
+  origin text, generation date, previous_window numeric(20,0) NOT NULL,
+  statement bytea NOT NULL CHECK(octet_length(statement)=233),
+  next_descriptor bytea NOT NULL,
+  PRIMARY KEY(origin,generation),
+  FOREIGN KEY(origin,generation,previous_window)
+    REFERENCES p2party_store.epoch_checkpoint(origin,generation,win)
+);
 CREATE TABLE IF NOT EXISTS p2party_store.window (
   chain bigint REFERENCES p2party_store.chain ON DELETE CASCADE,
   win numeric(20,0) CHECK(win BETWEEN 0 AND 18446744073709551615),

@@ -84,7 +84,7 @@ describe("handleMessage malformed-shape closes carry 1003", () => {
     }
 
     expect(ws.closeArgs).toEqual([{ code: 1003, reason: expect.any(String) }]);
-    expect(ws.closeArgs[0]!.reason).toContain("Malformed protocol-v5");
+    expect(ws.closeArgs[0]!.reason).toContain("Malformed protocol-v6");
   });
 
   test("a structurally malformed room request closes with 1003", async () => {
@@ -99,7 +99,7 @@ describe("handleMessage malformed-shape closes carry 1003", () => {
           fromPeerId: PEER_ID,
           roomLocator: "ab".repeat(64),
           roomRequestId: "00000000-0000-4000-8000-000000000004",
-          protocolVersion: 5,
+          protocolVersion: 6,
           extraField: "not part of the wire shape",
         }),
         noopEvents,
@@ -117,14 +117,14 @@ describe("handleMessage malformed-shape closes carry 1003", () => {
       ws,
       JSON.stringify({
         type: "extension",
-        protocolVersion: 5,
+        protocolVersion: 6,
         fromPeerId: PEER_ID,
         roomUrl: "ab".repeat(32),
       }),
       noopEvents,
     );
     expect(ws.closeArgs).toEqual([
-      { code: 1003, reason: "Malformed protocol-v5 room locator" },
+      { code: 1003, reason: "Malformed protocol-v6 room locator" },
     ]);
   });
 
@@ -141,7 +141,7 @@ describe("handleMessage malformed-shape closes carry 1003", () => {
           fromPeerPublicKey: "ab".repeat(32),
           toPeerId: OTHER_PEER_ID,
           roomId: ROOM_ID,
-          protocolVersion: 5,
+          protocolVersion: 6,
           description: { type: "not-a-real-sdp-type", sdp: "v=0" },
         }),
         noopEvents,

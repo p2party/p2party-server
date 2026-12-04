@@ -5,7 +5,7 @@ repo=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
 sdk=${1:?Supply the local p2party-js repository}
 wasm=${2:?Supply libcrypto.wasm from the pinned SDK}
 : "${P2PARTY_TEST_POSTGRES_URL:?Supply a disposable loopback PostgreSQL URL}"
-pin=$(jq -er .commit "$repo/deploy/rendezvous/sdk.json")
+pin=f223e3efc299e2cadede06286a7c9c853198024a # last signed SQLite prototype
 expected=$(jq -er .wasmSha512 "$repo/deploy/rendezvous/sdk.json")
 [[ $(shasum -ba 512 "$wasm" | cut -d' ' -f1) == "$expected" ]]
 scratch=$(mktemp -d)

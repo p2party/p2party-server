@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+import { PROTOTYPE_DESCRIPTOR_PATH } from "../../../vendor/p2party-store/store.mjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostedGatewayConfig } from "../gateway";
 import { storeDirectories, storeKeyPath } from "./hosted";
-import { storeProfile } from "./identity";
+import { openCore, storeProfile } from "./identity";
 import { importPrototypeStore } from "./importSqlite";
 import { StoreSession } from "./session";
 
@@ -28,18 +30,30 @@ export async function importStoreCommand(
   if (!session)
     throw Error("Stop this origin’s PostgreSQL owner before importing");
   try {
+    const profile = await storeProfile();
+    const id = {
+      origin,
+      generation,
+      seed: readFileSync(storeKeyPath(root, generation)),
+    };
     const result = await importPrototypeStore(
       session,
-      await storeProfile(),
-      {
-        origin,
-        generation,
-        seed: readFileSync(storeKeyPath(root, generation)),
-      },
+      profile,
+      id,
       join(root, "chain-" + generation, "store.sqlite"),
       readFileSync(descriptorPath),
     );
-    console.log(JSON.stringify({ origin, generation, ...result }));
+    const core = await openCore(session, profile, id);
+    const descriptor = await core.fetch(
+      new Request(origin + PROTOTYPE_DESCRIPTOR_PATH),
+    );
+    if (!descriptor.ok) throw Error("Imported epoch descriptor is unavailable");
+    const descriptorSha512 = createHash("sha512")
+      .update(Buffer.from(await descriptor.arrayBuffer()))
+      .digest("hex");
+    console.log(
+      JSON.stringify({ origin, generation, ...result, descriptorSha512 }),
+    );
   } finally {
     await session.close();
   }

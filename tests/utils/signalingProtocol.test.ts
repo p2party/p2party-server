@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   areBoundedLabels,
-  isProtocolV5,
+  isSupportedProtocol,
   MAX_DATA_CHANNEL_LABEL_CHARS,
   MAX_DATA_CHANNEL_LABELS,
   MAX_ICE_FIELD_CHARS,
@@ -17,13 +17,14 @@ const isBoundedDescription = (value: unknown) =>
 const isBoundedCandidate = (value: unknown) =>
   relayedCandidate(value) !== undefined;
 
-describe("protocol-v5 signaling boundary", () => {
-  test("accepts only exact version 5", () => {
-    expect(isProtocolV5(5)).toBe(true);
-    expect(isProtocolV5(4)).toBe(false);
-    expect(isProtocolV5(2)).toBe(false);
-    expect(isProtocolV5("4")).toBe(false);
-    expect(isProtocolV5(undefined)).toBe(false);
+describe("protocol-v6 signaling boundary", () => {
+  test("accepts only exact version 6", () => {
+    expect(isSupportedProtocol(6)).toBe(true);
+    expect(isSupportedProtocol(5)).toBe(false);
+    expect(isSupportedProtocol(4)).toBe(false);
+    expect(isSupportedProtocol(2)).toBe(false);
+    expect(isSupportedProtocol("4")).toBe(false);
+    expect(isSupportedProtocol(undefined)).toBe(false);
   });
 
   test("bounds descriptions, candidates, and labels", () => {

@@ -10,7 +10,7 @@ expected=$(jq -er .wasmSha512 "$repo/deploy/rendezvous/sdk.json")
 [[ $(bun --version) == $(jq -r '.packageManager | sub("bun@"; "")' "$repo/package.json") ]]
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-git -C "$sdk" archive "$pin" src | tar -xf - -C "$scratch"
+git -C "$sdk" archive "$pin" src package.json | tar -xf - -C "$scratch"
 # These two existing private document codecs are also needed for SQLite import.
 # Only this temporary build module gains exports. The adapter is tree-shaken.
 printf '\nexport { fromDocument, toDocument };\n' >> "$scratch/src/blindRendezvous/prototype/store/storeSqlite.ts"

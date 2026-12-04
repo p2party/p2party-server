@@ -40,8 +40,8 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.admission_key (
   secret bytea NOT NULL CHECK(octet_length(secret)=64)
 );
 
--- SHA-512 is the new lookup and derivation version. Existing 32-byte IDs
--- continue to identify their original checkout, seat, claim and ticket.
+-- Historical 32-byte rows retain their database references. Only 64-byte
+-- identifiers can be looked up by active workers.
 DO $$
 DECLARE rule record;
 BEGIN

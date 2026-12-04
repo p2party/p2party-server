@@ -3,6 +3,7 @@ import type pg from "pg";
 import { prepareStore } from "../../../vendor/p2party-store/store.mjs";
 import pilot from "../../../deploy/rendezvous/pilot.json";
 import sdk from "../../../deploy/rendezvous/sdk.json";
+import { advanceEpoch, withPublicHistory } from "./epoch";
 import { PostgresStore } from "./postgres";
 import type { StoreSession } from "./session";
 
@@ -49,7 +50,7 @@ export async function identityCore(
     ...id,
     chainStart: start,
     nowMs,
-    persistence: new PostgresStore(session, chain),
+    persistence: new PostgresStore(session, chain, start),
   });
 }
 export async function insertChain(
@@ -58,10 +59,11 @@ export async function insertChain(
   start: bigint,
   hash: string,
   descriptorHash: Buffer,
+  epoch = 2,
 ) {
   return (
     await c.query(
-      "INSERT INTO p2party_store.chain(origin,generation,seed_fingerprint,start_window,profile_hash,descriptor_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+      "INSERT INTO p2party_store.chain(origin,generation,seed_fingerprint,start_window,profile_hash,descriptor_hash,protocol_epoch) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
       [
         id.origin,
         id.generation,
@@ -69,6 +71,7 @@ export async function insertChain(
         start,
         hash,
         descriptorHash,
+        epoch,
       ],
     )
   ).rows[0].id as string;
@@ -83,19 +86,17 @@ export async function openCore(
     async (c) =>
       (
         await c.query(
-          "SELECT id,seed_fingerprint,start_window,profile_hash,descriptor_hash FROM p2party_store.chain WHERE origin=$1 AND generation=$2",
+          "SELECT id,seed_fingerprint,start_window,profile_hash,descriptor_hash,protocol_epoch FROM p2party_store.chain WHERE origin=$1 AND generation=$2",
           [id.origin, id.generation],
         )
       ).rows[0],
   );
-  if (
-    held &&
-    (!held.seed_fingerprint.equals(fingerprint(id.seed)) ||
-      held.profile_hash !== profile.profileHash)
-  )
-    throw Error(
-      "Store identity or delivery profile differs from its stored chain",
-    );
+  if (held && !held.seed_fingerprint.equals(fingerprint(id.seed)))
+    throw Error("Store identity differs from its stored chain");
+  if (held?.protocol_epoch === 1)
+    return advanceEpoch(session, profile, id, nowMs, held.id);
+  if (held && held.profile_hash !== profile.profileHash)
+    throw Error("Store delivery profile differs from its stored chain");
   const start = held
     ? BigInt(held.start_window)
     : nowMs() / BigInt(pilot.windowMs);
@@ -110,11 +111,18 @@ export async function openCore(
     );
     if (!core.descriptorHash.equals(held.descriptor_hash))
       throw Error("Stored descriptor differs from the configured store");
-    return core;
+    return withPublicHistory(session, id, core, held.id, start, nowMs);
   }
   const initial = await identityCore(session, profile, id, start, nowMs);
   const chain = await session.transaction((c) =>
     insertChain(c, id, start, profile.profileHash, initial.descriptorHash),
   );
-  return identityCore(session, profile, id, start, nowMs, chain);
+  return withPublicHistory(
+    session,
+    id,
+    await identityCore(session, profile, id, start, nowMs, chain),
+    chain,
+    start,
+    nowMs,
+  );
 }

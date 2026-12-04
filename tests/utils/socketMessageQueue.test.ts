@@ -39,14 +39,14 @@ const roomFrame = JSON.stringify({
   fromPeerId: PEER_ID,
   roomLocator: ROOM_LOCATOR,
   roomRequestId: ROOM_REQUEST_ID,
-  protocolVersion: 5,
+  protocolVersion: 6,
 });
 const leaveFrame = JSON.stringify({
   type: "leaveRoom",
   fromPeerId: PEER_ID,
   roomLocator: ROOM_LOCATOR,
   roomLeaveId: ROOM_LEAVE_ID,
-  protocolVersion: 5,
+  protocolVersion: 6,
 });
 
 const membershipFixture = (

@@ -60,7 +60,7 @@ describeWithThrowawayPostgres("introductions", () => {
           type: "peers",
           fromPeerId: sender.id.peerId,
           roomId,
-          protocolVersion: 5,
+          protocolVersion: 6,
         });
         if (i % 30 === 29) await Bun.sleep(800);
       }
@@ -87,7 +87,7 @@ describeWithThrowawayPostgres("introductions", () => {
         fromPeerId: honest.id.peerId,
         roomId,
         rosterRequestId,
-        protocolVersion: 5,
+        protocolVersion: 6,
       });
       await eventually(
         () =>

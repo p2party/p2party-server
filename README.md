@@ -18,7 +18,7 @@ Community voting is a separate ledger application under design. A cooperative co
 
 Hazel, originally Testnet 1, uses its existing genesis and switches payment rules automatically at height 4. The first ordinary payment from an older unit proves ownership and pays the recipient. Wallets may stay offline throughout. [Wire format, replay and prior art](src/ledger/v2/TESTNET1.md) · [Wallet](https://p2party.com/wallet/)
 
-The protocol-v5 signaling server for p2party WebRTC room meshes. It
+The protocol-v6 signaling server for p2party WebRTC room meshes. It
 authenticates each WebSocket with a fresh signing challenge, coordinates room
 membership, and forwards bounded WebRTC descriptions and ICE candidates only
 between authenticated peers in the same room.
@@ -85,7 +85,7 @@ authority: the row remains authoritative if a notification is missed. A row
 and its `pg_notify` are one statement on the Prisma pool, so a send never
 waits on the worker's dedicated LISTEN connection, which only receives. The same
 path carries session fencing between workers: a login on one worker closes the
-identity's older socket on another (see "Protocol-v5 authentication"). Joins
+identity's older socket on another (see "Protocol-v6 authentication"). Joins
 and leaves lock the authenticated peer's database claim and then the shared
 room, so a worker can change membership only while its socket owns the claim.
 
@@ -193,7 +193,7 @@ open to any origin, so third-party sites that use the SDK keep working.
 
 ## Admission and database security
 
-This build speaks signaling protocol 5.
+This build speaks signaling protocol 6.
 Unproved sockets do no database work and cannot create durable peer records:
 the peer id a socket is bound to is derived from its public key alone, so the
 answer before the signature verdict is the same whether or not the key has an
@@ -378,7 +378,7 @@ cost: 2,048 idle authenticated sockets added 61 MiB to the worker's resident
 set, about 30 KiB each (18.6 KiB each at 4,096), so 32 KiB a socket. On top
 of that each socket may hold `MAX_SOCKET_BACKLOG_BYTES` (1 MiB) of unsent
 frames and 768 KiB of queued inbound frames (the per-socket FIFO under
-"Protocol-v5 authentication"): 1,824 KiB a socket. A full table of 1,700 sockets and the
+"Protocol-v6 authentication"): 1,824 KiB a socket. A full table of 1,700 sockets and the
 lingering share's 34, which hold unsent bytes only, is 3,062 MiB, inside 3 GiB
 of a 4 GB worker. A larger host can raise `MAX_CONNECTIONS` by the same
 arithmetic.
@@ -701,7 +701,7 @@ curl -s https://signaling.p2party.com/health | jq
 ```json
 {
   "status": "ok",
-  "protocolVersion": 5,
+  "protocolVersion": 6,
   "version": "0.2.0",
   "serverId": "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 }
@@ -749,13 +749,13 @@ code 1003 and the version refusal. Both reference Caddy loggers drop request URI
 
 ### Signing identities
 
-The same challenge accepts Ed25519, ML-DSA-65 and SLH-DSA-SHA2-192s. An Ed25519 identity sends its 32-byte public key and a 64-byte signature. A post-quantum identity sends a one-byte suite identifier and a SHA-256 commitment to its public key. Its proof supplies the suite, full public key and signature. The verifier checks the commitment and authenticates a SHA-512 digest of the host and socket nonce with the signing context `p2party/signaling/login-proof/v1`. Reconnecting requires a fresh proof. Changing the signing algorithm creates a different peer identity.
+The same challenge accepts Ed25519, ML-DSA-65 and SLH-DSA-SHA2-192s. An Ed25519 identity sends its 32-byte public key and a 64-byte signature. A post-quantum identity sends a one-byte suite identifier and a 64-byte SHA-512 commitment to its suite and public key. Its proof supplies the suite, full public key and signature. The verifier checks the commitment and authenticates a SHA-512 digest of the host and socket nonce with the signing context `p2party/signaling/login-proof/v1`. Reconnecting requires a fresh proof. Changing the signing algorithm creates a different peer identity.
 
-Set `SIGNALING_IDENTITY_SUITES` to a comma-separated list such as `ML-DSA-65,SLH-DSA-SHA2-192s` to refuse Ed25519 at login. With no override, a signaling worker offers Ed25519 and enables both post-quantum suites when its native worker is pinned through `LEDGER_V2_WORKER` and `LEDGER_V2_SHA256`. A signaling-only host can use those same two settings. Each signaling process opens two bounded native verification processes independently of Hazel’s payments. A busy verifier asks the client to retry. An unsupported or disabled suite cannot authenticate.
+Set `SIGNALING_IDENTITY_SUITES` to a comma-separated list such as `ML-DSA-65,SLH-DSA-SHA2-192s` to refuse Ed25519 at login. With no override, a signaling worker offers Ed25519 and enables both post-quantum suites when its native worker is pinned through `LEDGER_V2_WORKER` and `LEDGER_V2_SHA512`. A signaling-only host can use those same two settings. Each signaling process opens two bounded native verification processes independently of Hazel’s payments. A busy verifier asks the client to retry. An unsupported or disabled suite cannot authenticate.
 
-The SDK owns the canonical encoding, fingerprint domain and proof parser. To update the standalone verifier, run `tools/sync-contact-verifier.sh <sdk.tgz> <release-sha256>` with the published SDK archive and its verified checksum. The server bundles the resulting ESM entry and uses its public declarations for type checking.
+The SDK owns the canonical encoding, fingerprint domain and proof parser. To update the standalone verifier, run `tools/sync-contact-verifier.sh <sdk.tgz> <release-sha512>` with the published SDK archive and its verified checksum. The server bundles the resulting ESM entry and uses its public declarations for type checking.
 
-Every client frame except `pong` carries `protocolVersion: 5`.
+Every client frame except `pong` carries `protocolVersion: 6`.
 Authenticated requests carry the socket-bound `fromPeerId`.
 
 | Client message   | Purpose                                                                |
@@ -772,7 +772,7 @@ Authenticated requests carry the socket-bound `fromPeerId`.
 
 ### Server messages
 
-The server emits these. Every one except `ping` and `error` carries `protocolVersion: 5`.
+The server emits these. Every one except `ping` and `error` carries `protocolVersion: 6`.
 
 | Server message   | Sent when                                                            |
 | ---------------- | -------------------------------------------------------------------- |
@@ -855,7 +855,7 @@ to anyone:
   "roomId": "<joined room UUID>",
   "rosterRequestId": "<fresh UUIDv4>",
   "targetPeerIds": [],
-  "protocolVersion": 5
+  "protocolVersion": 6
 }
 ```
 
@@ -910,7 +910,7 @@ offline, in one frame per room:
   "peerId": "<the departing member's peer UUID>",
   "reason": "left",
   "socketGeneration": "<UUIDv4 of the socket that left or closed>",
-  "protocolVersion": 5
+  "protocolVersion": 6
 }
 ```
 
@@ -1086,8 +1086,8 @@ are:
 
 | Code   | Reason sent                                                            | Meaning                                                                                                                                                                            | Client retries |
 | ------ | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `1003` | `Unsupported signaling protocol version; this server speaks version 5` | The frame declares another `protocolVersion`, or none (only `pong` carries none)                                                                                                   | no             |
-| `1003` | `Malformed protocol-v5 <message>`                                      | The frame breaks the exact protocol-v5 shape for its `type`                                                                                                                        | no             |
+| `1003` | `Unsupported signaling protocol version; this server speaks version 6` | The frame declares another `protocolVersion`, or none (only `pong` carries none)                                                                                                   | no             |
+| `1003` | `Malformed protocol-v6 <message>`                                      | The frame breaks the exact protocol-v6 shape for its `type`                                                                                                                        | no             |
 | `1008` | `Challenge response signature cannot be verified`                      | The signature does not verify for the socket's key                                                                                                                                 | no             |
 | `1008` | `Replaced by a newer session for this identity`                        | A newer socket of the same identity committed its authentication                                                                                                                   | no             |
 | `1008` | `Peer identity does not match this socket`                             | A proved socket's identity row no longer matches its key                                                                                                                           | no             |
@@ -1111,17 +1111,17 @@ shape or server-generated fallback. This nonce provides response correlation,
 not room privacy: the server still sees the locator and membership
 described in the privacy boundary below.
 
-A protocol-v5 room leave is an exact-shape request with `type` equal to
+A protocol-v6 room leave is an exact-shape request with `type` equal to
 `"leaveRoom"`, the socket-bound `fromPeerId`, the same 128-hex `roomLocator` used
 to join, a fresh UUIDv4
-`roomLeaveId`, and `protocolVersion: 5`. The server removes the authenticated
+`roomLeaveId`, and `protocolVersion: 6`. The server removes the authenticated
 peer's membership before returning the same `roomLocator` and `roomLeaveId` in an
 exact `roomLeft` acknowledgement. This works even before the client has
 received a server-assigned `roomId`. Leaving a room that is already absent or
 does not exist returns the same acknowledgement, so the operation is
 retry-safe and does not expose room existence.
 
-## Protocol-v5 authentication
+## Protocol-v6 authentication
 
 The server sends a fresh 32-byte nonce on each admitted socket.
 
@@ -1129,7 +1129,7 @@ The server sends a fresh 32-byte nonce on each admitted socket.
 {
   "type": "authChallenge",
   "challenge": "<64 lowercase hex>",
-  "protocolVersion": 5
+  "protocolVersion": 6
 }
 ```
 
@@ -1144,7 +1144,7 @@ An Ed25519 key signs them directly.
   "publicKey": "<signing identity in lowercase hex>",
   "challenge": "<same 64 lowercase hex>",
   "signature": "<socket proof in lowercase hex>",
-  "protocolVersion": 5
+  "protocolVersion": 6
 }
 ```
 
@@ -1156,7 +1156,7 @@ budget, commits the routing claim and registers the socket. It replies with
   "type": "challenge",
   "peerId": "<derived uuid>",
   "challengeId": "<fresh uuid>",
-  "protocolVersion": 5
+  "protocolVersion": 6
 }
 ```
 
@@ -1295,18 +1295,18 @@ bypasses that FIFO; malformed, unproved, or replaced-socket pongs do not.
 
 ## Client compatibility
 
-This build speaks protocol version 5 only, in the exact shapes above. There is
+This build speaks protocol version 6 only, in the exact shapes above. There is
 no negotiation and no fallback for an older or newer client. A frame carrying
 any other `protocolVersion`, or none, closes the socket with code
-`1003` and the reason `Unsupported signaling protocol version; this server speaks version 5`,
+`1003` and the reason `Unsupported signaling protocol version; this server speaks version 6`,
 before the frame's identity is checked, so a client of another version learns
 that is the cause whatever else it sends. The reason names only the server's
 version. A `room`/`leaveRoom` request whose key set is not exactly the one
-documented closes the socket with `1003` and a `Malformed protocol-v5` reason.
+documented closes the socket with `1003` and a `Malformed protocol-v6` reason.
 
 Deploy server 0.2.0 before SDK 0.15.0. The previous server returns HTTP
 403 for a keyless upgrade, which browsers expose as an abnormal closure.
-The v5 server returns the explicit version refusal to earlier clients.
+The v6 server returns the explicit version refusal to earlier clients.
 
 ## What the server stores
 

@@ -52,7 +52,7 @@ describeWithThrowawayPostgres("relay projection", () => {
       ) =>
         from.ws.send(
           // Raw text, so "__proto__" reaches the server as an own key.
-          `{"type":"${type}","fromPeerId":"${from.id.peerId}","toPeerId":"${b.id.peerId}","roomId":"${roomId}","${type}":${JSON.stringify(inner).replace('"__proto_":', '"__proto__":')},"protocolVersion":5}`,
+          `{"type":"${type}","fromPeerId":"${from.id.peerId}","toPeerId":"${b.id.peerId}","roomId":"${roomId}","${type}":${JSON.stringify(inner).replace('"__proto_":', '"__proto__":')},"protocolVersion":6}`,
         );
 
       // The probe's frames, each refused and its sender closed with 1003.

@@ -61,3 +61,7 @@
       - "{{ store_state_root }}/{{ store_number }}/original-descriptor.bin"
   register: store_import
   changed_when: not (store_import.stdout | from_json).alreadyImported
+
+- name: Keep the new public descriptor fingerprint for the listener check
+  ansible.builtin.set_fact:
+    resumed_descriptor_sha512: "{{ (resumed_descriptor_sha512 | default({})) | combine({(store_number | string): (store_import.stdout | from_json).descriptorSha512}) }}"

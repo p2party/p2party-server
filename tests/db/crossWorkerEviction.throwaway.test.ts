@@ -120,7 +120,7 @@ const login = (
               loginProof(`127.0.0.1:${port}`, frame.challenge!),
               id.privateKey,
             ).toString("hex"),
-            protocolVersion: 5,
+            protocolVersion: 6,
           }),
         );
       if (frame.type === "challenge")
@@ -228,7 +228,7 @@ const roomRequest = (
         fromPeerId: provisionalPeerId(peer.key),
         roomLocator: locator,
         [leave ? "roomLeaveId" : "roomRequestId"]: id,
-        protocolVersion: 5,
+        protocolVersion: 6,
       }),
     );
   });
@@ -365,7 +365,7 @@ describeWithThrowawayPostgres("a stale tab's room request", () => {
         fromPeerId: id.peerId,
         roomLocator: locator,
         roomRequestId: crypto.randomUUID(),
-        protocolVersion: 5,
+        protocolVersion: 6,
       });
       expect((await older.next(["roomId", "error"])).type).toBe("roomId");
 
@@ -382,7 +382,7 @@ describeWithThrowawayPostgres("a stale tab's room request", () => {
         fromPeerId: id.peerId,
         roomLocator: locator,
         roomLeaveId: crypto.randomUUID(),
-        protocolVersion: 5,
+        protocolVersion: 6,
       });
       const closed = await older.closedAt;
       // What the SDK does with a close: retry it unless it is permanent

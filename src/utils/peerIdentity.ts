@@ -29,8 +29,8 @@ const IDENTITY_ADMISSION_REFUSED = "Identity admission capacity reached";
 export const provisionalPeerId = (publicKey: string): string => {
   if (!isSigningIdentity(publicKey))
     throw new Error("Invalid identity public key");
-  const bytes = createHash("sha256")
-    .update("p2party/signaling/peer-id/v1\0")
+  const bytes = createHash("sha512")
+    .update("p2party/signaling/peer-id/v2\0")
     .update(publicKey, "hex")
     .digest();
   // UUIDv4 wire shape, with 122 domain-separated hash bits. Not an authenticator.

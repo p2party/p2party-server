@@ -17,7 +17,7 @@ export type ContactPqSuite = keyof typeof contactSuites;
 export declare function isContactPqSuite(name: unknown): name is ContactPqSuite;
 export interface ContactCredential {
     readonly suite: ContactPqSuite;
-    /** SHA-256 commitment to the suite and its complete public signing key. */
+    /** Version 2 SHA-512 commitment to the suite and its complete public signing key. */
     readonly fingerprint: string;
 }
 export interface ContactSigningKey extends ContactCredential {

@@ -18,7 +18,7 @@ import handlePeerAcceptsConnection from "./handlePeerAcceptsConnection";
 import {
   areBoundedLabels,
   SIGNALING_PROTOCOL_VERSION,
-  isProtocolV5,
+  isSupportedProtocol,
   MAX_SIGNALING_MESSAGE_CHARS,
   PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION_MISMATCH_REASON,
@@ -56,7 +56,7 @@ import type {
 } from "../utils/interfaces";
 
 /**
- * Marks exactly the nine "Malformed protocol-v5 <thing>" throws below, so the
+ * Marks exactly the nine "Malformed protocol-v6 <thing>" throws below, so the
  * catch at the bottom of handleMessage can close with
  * MALFORMED_PROTOCOL_CLOSE_CODE for those alone. Everything else the same
  * catch can see -- the identity check, the oversized-frame guard,
@@ -64,7 +64,7 @@ import type {
  * still closes bare, because none of those are provably a client-build
  * mismatch that retrying cannot fix.
  */
-class MalformedProtocolV5Message extends Error {}
+class MalformedProtocolMessage extends Error {}
 
 /**
  * A frame that declares another protocol version, or none. Closed with the
@@ -154,7 +154,7 @@ export const isExactRoomRequest = (
       "protocolVersion",
     ]) &&
     candidate.type === "room" &&
-    isProtocolV5(candidate.protocolVersion) &&
+    isSupportedProtocol(candidate.protocolVersion) &&
     typeof candidate.fromPeerId === "string" &&
     isUUID(candidate.fromPeerId) &&
     isRoomLocator(candidate.roomLocator) &&
@@ -178,7 +178,7 @@ export const isExactLeaveRoomRequest = (
       "roomLeaveId",
     ]) &&
     candidate.type === "leaveRoom" &&
-    isProtocolV5(candidate.protocolVersion) &&
+    isSupportedProtocol(candidate.protocolVersion) &&
     typeof candidate.fromPeerId === "string" &&
     isUUID(candidate.fromPeerId) &&
     isRoomLocator(candidate.roomLocator) &&
@@ -200,7 +200,7 @@ export const isBoundedPeersRequest = (
       ids.every((id) => typeof id === "string" && isUUID(id)));
   return (
     msg.type === "peers" &&
-    isProtocolV5(msg.protocolVersion) &&
+    isSupportedProtocol(msg.protocolVersion) &&
     typeof msg.fromPeerId === "string" &&
     isUUID(msg.fromPeerId) &&
     typeof msg.roomId === "string" &&
@@ -224,7 +224,7 @@ const handleMessage = async (
   try {
     const serialized = message.toString();
     if (serialized.length > MAX_SIGNALING_MESSAGE_CHARS)
-      throw new Error("Signaling message exceeds the protocol-v5 limit");
+      throw new Error("Signaling message exceeds the protocol-v6 limit");
 
     const msg:
       | WebSocketMessagePong
@@ -244,15 +244,13 @@ const handleMessage = async (
     // told so whatever else it gets wrong, authenticated or not.
     if (
       (msg.type !== "pong" || "protocolVersion" in msg) &&
-      !isProtocolV5(msg.protocolVersion)
+      !isSupportedProtocol(msg.protocolVersion)
     )
       throw new UnsupportedProtocolVersion(
         "Unsupported signaling protocol version",
       );
     if ("roomUrl" in msg)
-      throw new MalformedProtocolV5Message(
-        "Malformed protocol-v5 room locator",
-      );
+      throw new MalformedProtocolMessage("Malformed protocol-v6 room locator");
     if (
       msg.type !== "challenge" &&
       (!("fromPeerId" in msg) ||
@@ -282,7 +280,7 @@ const handleMessage = async (
           typeof msg.requestId !== "string" ||
           !isUUID(msg.requestId, 4)
         )
-          throw new MalformedProtocolV5Message("Malformed relay request");
+          throw new MalformedProtocolMessage("Malformed relay request");
         const result = await signalingRelayGrant(
           relay,
           msg,
@@ -305,7 +303,7 @@ const handleMessage = async (
       }
       case "pong": {
         if (!isExactPongMessage(msg))
-          throw new MalformedProtocolV5Message("Malformed protocol-v5 pong");
+          throw new MalformedProtocolMessage("Malformed protocol-v6 pong");
         ws.data.isAlive = true;
         clearTimeout(ws.data.pongTimeout); // Clear the pong timeout
         ws.data.pongTimeout = undefined;
@@ -322,7 +320,7 @@ const handleMessage = async (
             "signature",
             "protocolVersion",
           ]) &&
-          isProtocolV5(msg.protocolVersion) &&
+          isSupportedProtocol(msg.protocolVersion) &&
           typeof msg.publicKey === "string" &&
           typeof msg.challenge === "string" &&
           typeof msg.signature === "string" &&
@@ -369,8 +367,8 @@ const handleMessage = async (
             await evictReplacedClaim(ws.data.peerId, committed.replaced);
           }
         } else {
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 challenge response",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 challenge response",
           );
         }
         break;
@@ -385,8 +383,8 @@ const handleMessage = async (
             msg.roomLeaveId,
           );
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 room leave",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 room leave",
           );
         break;
       }
@@ -400,8 +398,8 @@ const handleMessage = async (
             msg.roomRequestId,
           );
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 room request",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 room request",
           );
         break;
       }
@@ -409,7 +407,7 @@ const handleMessage = async (
       case "peerConnection": {
         if (
           msg.type === "peerConnection" &&
-          isProtocolV5(msg.protocolVersion) &&
+          isSupportedProtocol(msg.protocolVersion) &&
           isUUID(msg.fromPeerId) &&
           isUUID(msg.toPeerId) &&
           isUUID(msg.roomId)
@@ -421,8 +419,8 @@ const handleMessage = async (
             ws,
           );
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 peer-connection response",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 peer-connection response",
           );
         break;
       }
@@ -437,8 +435,8 @@ const handleMessage = async (
             msg.targetPeerIds,
           );
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 peers request",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 peers request",
           );
         break;
       }
@@ -447,7 +445,7 @@ const handleMessage = async (
         // Forwarded as rebuilt from its validated fields, nothing else.
         const candidate = relayedCandidate(msg.candidate);
         if (
-          isProtocolV5(msg.protocolVersion) &&
+          isSupportedProtocol(msg.protocolVersion) &&
           isUUID(msg.fromPeerId) &&
           isUUID(msg.roomId) &&
           isUUID(msg.toPeerId) &&
@@ -455,8 +453,8 @@ const handleMessage = async (
         ) {
           await handleCandidate(ws, { ...msg, candidate });
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 ICE candidate",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 ICE candidate",
           );
 
         break;
@@ -466,7 +464,7 @@ const handleMessage = async (
         // Forwarded as rebuilt from its validated fields, nothing else.
         const description = relayedDescription(msg.description);
         if (
-          isProtocolV5(msg.protocolVersion) &&
+          isSupportedProtocol(msg.protocolVersion) &&
           isUUID(msg.fromPeerId) &&
           isUUID(msg.roomId) &&
           isUUID(msg.toPeerId) &&
@@ -474,8 +472,8 @@ const handleMessage = async (
         ) {
           await handleDescription(ws, { ...msg, description });
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 description",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 description",
           );
 
         break;
@@ -483,7 +481,7 @@ const handleMessage = async (
 
       case "connection": {
         if (
-          isProtocolV5(msg.protocolVersion) &&
+          isSupportedProtocol(msg.protocolVersion) &&
           isUUID(msg.roomId) &&
           isUUID(msg.fromPeerId) &&
           isUUID(msg.toPeerId) &&
@@ -491,8 +489,8 @@ const handleMessage = async (
         ) {
           await handlePeerConnection(ws, msg);
         } else
-          throw new MalformedProtocolV5Message(
-            "Malformed protocol-v5 connection request",
+          throw new MalformedProtocolMessage(
+            "Malformed protocol-v6 connection request",
           );
 
         break;
@@ -516,7 +514,7 @@ const handleMessage = async (
         PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
         PROTOCOL_VERSION_MISMATCH_REASON,
       );
-    else if (error instanceof MalformedProtocolV5Message)
+    else if (error instanceof MalformedProtocolMessage)
       ws.close(MALFORMED_PROTOCOL_CLOSE_CODE, error.message);
     else ws.close();
   }

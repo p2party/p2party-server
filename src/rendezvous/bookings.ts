@@ -10,9 +10,6 @@ import {
   validBearer,
   bookingBearerDigest as digest,
   bookingAccess as derive,
-  bookingVersion,
-  storedBearerId,
-  type BookingVersion,
 } from "./bearer";
 export { bearerPattern, validBearer } from "./bearer";
 import { Pool, type PoolClient } from "pg";
@@ -62,8 +59,7 @@ export function rotationPause(now: Date) {
   );
 }
 const roles = ["host", "guest"] as const;
-const ticket = (seat: string, index: number, version: BookingVersion) =>
-  derive(seat, "store/" + index, version);
+const ticket = (seat: string, index: number) => derive(seat, "store/" + index);
 export class ServiceError extends Error {
   constructor(
     readonly status: number,
@@ -105,7 +101,6 @@ export class Bookings {
   readonly paidEnabled: boolean;
   private readonly baseBits: number;
   private readonly schemaOwner?: string;
-  private legacyBookings = false;
   private stopCleanup?: () => Promise<void>;
   constructor(
     url: string,
@@ -165,11 +160,17 @@ export class Bookings {
       if (this.schemaOwner)
         await db.query("SELECT set_config('role',$1,true)", [this.schemaOwner]);
       await db.query(schema);
-      this.legacyBookings = (
-        await db.query(
-          "SELECT EXISTS(SELECT 1 FROM p2party_rendezvous.bookings WHERE octet_length(id)=32) AS legacy",
-        )
-      ).rows[0].legacy;
+      if (this.paidEnabled) {
+        const outstanding =
+          await db.query(`SELECT 1 FROM p2party_rendezvous.bookings b
+          WHERE b.price>0 AND octet_length(b.id)=32 AND (NOT b.used OR EXISTS (
+            SELECT 1 FROM p2party_rendezvous.seats s WHERE s.booking=b.id
+            AND COALESCE(s.ends_at,s.start_by)>statement_timestamp())) LIMIT 1`);
+        if (outstanding.rowCount)
+          throw Error(
+            "Settle outstanding v1 paid checkouts before enabling paid introductions with this release.",
+          );
+      }
       await db.query(
         "INSERT INTO p2party_rendezvous.admission_key(singleton,secret) VALUES(true,$1) ON CONFLICT DO NOTHING",
         [randomBytes(64)],
@@ -230,11 +231,7 @@ export class Bookings {
     });
   }
 
-  private participants(
-    key: string,
-    version: BookingVersion,
-    split?: SplitRole | null,
-  ): Grant {
+  private participants(key: string, split?: SplitRole | null): Grant {
     // Separate operators cannot derive one another’s credentials, even when a
     // caller accidentally presents the same checkout bearer at both origins.
     const local = split
@@ -246,8 +243,8 @@ export class Bookings {
           .toString("base64url")
       : key;
     return {
-      host: derive(local, "host", version),
-      guest: derive(local, "guest", version),
+      host: derive(local, "host"),
+      guest: derive(local, "guest"),
     };
   }
   private async requirePaymentLedger(db: PoolClient) {
@@ -338,15 +335,14 @@ export class Bookings {
     await db.query(
       "DELETE FROM p2party_rendezvous.seats WHERE COALESCE(ends_at,start_by)<=statement_timestamp()",
     );
-    const version = bookingVersion(id);
-    const passes = this.participants(key, version, split);
+    const passes = this.participants(key, split);
     const seats = roles.map((role) => passes[role]);
     const stores = split ? [0] : [0, 1];
     const credits = seats.flatMap((seat) =>
       stores.map((store) => ({
-        seat: digest(seat, version),
+        seat: digest(seat),
         store,
-        id: digest(ticket(seat, store, version), version),
+        id: digest(ticket(seat, store)),
       })),
     );
     // Insert both seats and the credits for the stores this operator will serve.
@@ -362,7 +358,7 @@ export class Bookings {
       [
         id,
         pilot.startWithinSeconds,
-        seats.map((seat) => digest(seat, version)),
+        seats.map((seat) => digest(seat)),
         credits.map((t) => t.id),
         credits.map((t) => t.seat),
         credits.map((t) => t.store),
@@ -404,12 +400,7 @@ export class Bookings {
         503,
         "The stores are rotating their keys. Retry this checkout in a few minutes.",
       );
-    const id = await storedBearerId(
-      this.pool,
-      "bookings",
-      key,
-      this.legacyBookings,
-    );
+    const id = digest(key);
     const binding = createHash("sha512")
       .update(
         JSON.stringify([
@@ -442,8 +433,7 @@ export class Bookings {
       if (
         offer &&
         (claim
-          ? !offer.group_claim?.equals(digest(claim, bookingVersion(id))) ||
-            offer.group_done
+          ? !offer.group_claim?.equals(digest(claim)) || offer.group_done
           : !!offer.group_claim)
       )
         throw new ServiceError(409, "This introduction is already claimed.");
@@ -486,7 +476,7 @@ export class Bookings {
             id,
             price,
             recipient,
-            claim ? digest(claim, bookingVersion(id)) : null,
+            claim ? digest(claim) : null,
             splitRole ?? null,
           ],
         );
@@ -540,7 +530,7 @@ export class Bookings {
       }
       return {
         price,
-        participants: this.participants(key, bookingVersion(id), splitRole),
+        participants: this.participants(key, splitRole),
       };
     });
   }
@@ -549,19 +539,14 @@ export class Bookings {
    * this free reservation. No room identifier or participant list is accepted. */
   async findSponsored(key: string, signal?: AbortSignal, wait = false) {
     if (!validBearer(key)) throw new ServiceError(401, "Invalid checkout key.");
-    const id = await storedBearerId(
-      this.pool,
-      "bookings",
-      key,
-      this.legacyBookings,
-    );
+    const id = digest(key);
     const lookup = async () => {
       const active = await this.pool.query<{ split_role: SplitRole | null }>(
         "SELECT b.split_role FROM p2party_rendezvous.seats s JOIN p2party_rendezvous.bookings b ON b.id=s.booking WHERE s.booking=$1 AND b.price=0 AND COALESCE(s.ends_at,s.start_by)>now() LIMIT 1",
         [id],
       );
       return active.rowCount
-        ? this.participants(key, bookingVersion(id), active.rows[0].split_role)
+        ? this.participants(key, active.rows[0].split_role)
         : { waiting: true as const };
     };
     if (!signal) return lookup();
@@ -569,12 +554,7 @@ export class Bookings {
   }
   async findGroupOpening(key: string, signal: AbortSignal, wait: boolean) {
     if (!validBearer(key)) throw new ServiceError(401, "Invalid opening.");
-    const id = await storedBearerId(
-      this.pool,
-      "bookings",
-      key,
-      this.legacyBookings,
-    );
+    const id = digest(key);
     return this.waitForPair(
       id,
       async () => {
@@ -592,15 +572,10 @@ export class Bookings {
   async finishGroupOpening(key: string, claim: unknown) {
     if (!validBearer(key) || typeof claim !== "string" || !validBearer(claim))
       throw new ServiceError(400, "Invalid opening.");
-    const id = await storedBearerId(
-      this.pool,
-      "bookings",
-      key,
-      this.legacyBookings,
-    );
+    const id = digest(key);
     await this.pool.query(
       "WITH finished AS (UPDATE p2party_rendezvous.bookings SET group_done=true WHERE id=$1 AND group_claim=$2 AND NOT group_done RETURNING id) DELETE FROM p2party_rendezvous.seats AS seat USING finished WHERE seat.booking=finished.id",
-      [id, digest(claim, bookingVersion(id))],
+      [id, digest(claim)],
     );
   }
   async close() {
@@ -611,7 +586,7 @@ export class Bookings {
 
   async meet(seat: string, signal: AbortSignal, wait: boolean) {
     return this.waitForPair(
-      await storedBearerId(this.pool, "seats", seat, this.legacyBookings),
+      digest(seat),
       () => this.activate(seat, true),
       signal,
       wait,
@@ -663,12 +638,7 @@ export class Bookings {
   ): Promise<StoreAccess | Waiting> {
     if (!validBearer(seat))
       throw new ServiceError(401, "Invalid invitation pass.");
-    const id = await storedBearerId(
-      this.pool,
-      "seats",
-      seat,
-      this.legacyBookings,
-    );
+    const id = digest(seat);
     const expired = () =>
       new ServiceError(
         410,
@@ -740,7 +710,7 @@ export class Bookings {
       return {
         endsAt: ends.getTime(),
         tickets: (booking.rows[0].split_role ? [0] : [0, 1]).map((store) =>
-          ticket(seat, store, bookingVersion(bookingId)),
+          ticket(seat, store),
         ),
       };
     });
@@ -756,12 +726,7 @@ export class Bookings {
       FROM p2party_rendezvous.tickets t JOIN p2party_rendezvous.seats s ON s.id=t.seat
       WHERE t.id=$1 AND t.store=$2 AND s.ends_at>now() AND t.remaining >= $3 AND t.requests >= $4 FOR UPDATE OF t)
       UPDATE p2party_rendezvous.tickets t SET remaining=t.remaining-a.bytes, requests=t.requests-a.calls FROM active a WHERE t.id=a.id RETURNING a.bytes,a.calls,a.ends_at`,
-      [
-        await storedBearerId(this.pool, "tickets", raw, this.legacyBookings),
-        store,
-        minBytes,
-        minCalls,
-      ],
+      [digest(raw), store, minBytes, minCalls],
     );
     if (!q.rowCount)
       throw new ServiceError(

@@ -17,7 +17,7 @@ import { importPrototypeStore } from "../src/rendezvous/store/importSqlite";
 import { openHostedStores } from "../src/rendezvous/store/hosted";
 import { encodeWitness } from "../vendor/p2party-store/store.mjs";
 const origin = "https://store-one.test",
-  descriptorPath = "/.well-known/p2party-store/prototype-v1";
+  descriptorPath = "/.well-known/p2party-store/prototype-v2";
 const req = (path: string) => new Request(origin + path);
 const bytes = async (response: Response) => {
   expect(response.status).toBe(200);
@@ -88,7 +88,7 @@ local(
       ).toEqual([record.checkpointHash, second.checkpointHash]);
       clock += 2000n;
       await core.finalize();
-      const prefix = "/p2party/prototype-v1/",
+      const prefix = "/p2party/prototype-v2/",
         tail = profile.profileHash + "/" + win;
       const checkpoint = await bytes(
           await core.fetch(req(prefix + "checkpoint/" + tail)),
@@ -239,19 +239,19 @@ test.skipIf(!throwawayServerUrl || !legacyEntry)(
       const descriptor = await until(async () => {
         if (old.exitCode !== null) throw Error("Historical server failed");
         try {
-          return await bytes(await fetch(loop + descriptorPath));
+          return await bytes(
+            await fetch(loop + "/.well-known/p2party-store/prototype-v1"),
+          );
         } catch {
           return undefined;
         }
       });
+      const originalProfile =
+        "5adec4e8a966ebbd319de0978daf2f511b6ec844a6e19ec53711516ef6e36d70";
       const checkpointPath =
-        "/p2party/prototype-v1/checkpoint/" + profile.profileHash + "/" + start;
+        "/p2party/prototype-v1/checkpoint/" + originalProfile + "/" + start;
       const chunkPath =
-        "/p2party/prototype-v1/chunk/" +
-        profile.profileHash +
-        "/" +
-        start +
-        "/0/0";
+        "/p2party/prototype-v1/chunk/" + originalProfile + "/" + start + "/0/0";
       const cached = await until(async () => {
         const db = new Database(source, { readonly: true });
         try {
@@ -266,7 +266,11 @@ test.skipIf(!throwawayServerUrl || !legacyEntry)(
       old.kill("SIGTERM");
       await old.exited;
       // Include a valid open snapshot and binary slot, plus two arrival-ordered witnesses and a quota count.
-      const win = start + 1000n,
+      const sourceDb = new Database(source, { readwrite: true });
+      const latest = sourceDb
+        .query<{ win: number }, []>("SELECT max(window) AS win FROM window")
+        .get()!;
+      const win = BigInt(latest.win) + 1n,
         witness = () => ({
           version: 1 as const,
           witnessedStoreId: randomBytes(32),
@@ -278,7 +282,18 @@ test.skipIf(!throwawayServerUrl || !legacyEntry)(
         key = randomBytes(32),
         hash = randomBytes(32),
         body = randomBytes(117);
-      const sourceDb = new Database(source, { readwrite: true });
+      const signed = Buffer.from(
+        JSON.parse(
+          Buffer.from(
+            sourceDb
+              .query<{ state: Uint8Array }, []>(
+                'SELECT state FROM "window" WHERE finalized=1 ORDER BY "window" DESC LIMIT 1',
+              )
+              .get()!.state as Uint8Array,
+          ).toString(),
+        ).finalized.checkpoint,
+        "hex",
+      );
       sourceDb.query('INSERT INTO "window" VALUES(?,0,?)').run(
         win,
         Buffer.from(
@@ -319,13 +334,35 @@ test.skipIf(!throwawayServerUrl || !legacyEntry)(
       const imported = await run(descriptor);
       expect(imported.alreadyImported).toBe(false);
       const resumed = await openCore(session!, profile, id);
-      expect(await bytes(await resumed.fetch(req(descriptorPath)))).toEqual(
+      expect(await bytes(await resumed.fetch(req(descriptorPath)))).not.toEqual(
         descriptor,
       );
-      expect(await bytes(await resumed.fetch(req(checkpointPath)))).toEqual(
-        cached,
+      const prefix = "/p2party/prototype-v2/";
+      expect(
+        await bytes(
+          await resumed.fetch(req(prefix + "previous-epoch-checkpoint")),
+        ),
+      ).toEqual(signed);
+      const bridge = await bytes(
+        await resumed.fetch(req(prefix + "epoch-transition")),
       );
-      expect(await bytes(await resumed.fetch(req(chunkPath)))).toEqual(chunk);
+      expect(await resumed.verifyTransition(bridge, signed)).toBe(true);
+      expect((await resumed.fetch(req(checkpointPath))).ok).toBe(false);
+      expect((await resumed.fetch(req(chunkPath))).ok).toBe(false);
+      // The import copied opaque v1 rows exactly. The new signer cannot serve them.
+      const stored = await db.client.query(
+        "SELECT body FROM p2party_store.checkpoint_response WHERE win=$1",
+        [start],
+      );
+      expect(stored.rows[0].body).toEqual(cached);
+      expect(
+        (
+          await db.client.query(
+            "SELECT body FROM p2party_store.chunk_response WHERE win=$1 AND size_class=0 AND chunk_index=0",
+            [start],
+          )
+        ).rows[0].body,
+      ).toEqual(chunk);
       const store = new PostgresStore(session!, imported.chain);
       expect((await store.loadWindow(win))!.slots.get("0:0:0")).toEqual({
         objectHash: hash,

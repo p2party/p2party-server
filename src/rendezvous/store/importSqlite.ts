@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import {
+  decodeCapturedDescriptor,
   decodeWindow,
   decodeWitness,
 } from "../../../vendor/p2party-store/store.mjs";
@@ -87,22 +88,59 @@ export async function importPrototypeStore(
       "SELECT value FROM meta WHERE key=?",
     );
     const startText = meta.get("chainStartIngressWindow")?.value;
+    const legacyProfile = meta.get("deliveryProfileHash")?.value;
     if (
       !startText ||
       !/^(0|[1-9][0-9]*)$/.test(startText) ||
-      meta.get("deliveryProfileHash")?.value !== profile.profileHash
+      !legacyProfile ||
+      !/^[0-9a-f]{64}$/.test(legacyProfile)
     )
-      throw Error("Missing chain anchor or unexpected source profile");
+      throw Error("Missing source chain anchor or delivery profile");
     const start = BigInt(startText);
-    const core = await identityCore(session, profile, id, start, nowMs);
-    const descriptor = await core.fetch(
-      new Request(id.origin + "/.well-known/p2party-store/prototype-v1"),
-    );
-    if (
-      !descriptor.ok ||
-      !Buffer.from(await descriptor.arrayBuffer()).equals(expectedDescriptor)
-    )
-      throw Error("Source identity does not reproduce the captured descriptor");
+    const key = (await identityCore(session, profile, id, start, nowMs))
+      .publicKey;
+    // The operator captured this document on the stopped local v1 listener.
+    // Its route contains the original signed descriptor digest. We can check
+    // the signature over that recorded value without recomputing a retired hash.
+    let descriptorHash: Buffer;
+    try {
+      const { descriptor, routes } =
+        decodeCapturedDescriptor(expectedDescriptor);
+      const route = routes[0];
+      if (
+        routes.length !== 1 ||
+        !route ||
+        !key.equals(descriptor.storeIdentityEd25519Key) ||
+        Buffer.from(route.opaqueLocator).toString() !== id.origin ||
+        descriptor.checkpointChainStarts.length !== 1 ||
+        descriptor.checkpointChainStarts[0]?.chainStartIngressWindow !==
+          start ||
+        Buffer.from(
+          descriptor.checkpointChainStarts[0].deliveryProfileHash,
+        ).toString("hex") !== legacyProfile
+      )
+        throw Error();
+      descriptorHash = Buffer.from(route.descriptorHash);
+      if (
+        !verify(
+          null,
+          Buffer.concat([
+            Buffer.from("p2party/store-descriptor-signature/v1"),
+            descriptorHash,
+          ]),
+          createPublicKey({
+            key: { kty: "OKP", crv: "Ed25519", x: key.toString("base64url") },
+            format: "jwk",
+          }),
+          descriptor.descriptorSignature,
+        )
+      )
+        throw Error();
+    } catch {
+      throw Error(
+        "Source identity or chain differs from the captured descriptor",
+      );
+    }
     const existingTables = new Set(
       sqlite
         .query<{ name: string }, []>(
@@ -114,7 +152,7 @@ export async function importPrototypeStore(
     return await session.transaction(async (c) => {
       const existing = (
         await c.query(
-          "SELECT id,source_digest,seed_fingerprint,descriptor_hash FROM p2party_store.chain WHERE origin=$1 AND generation=$2",
+          "SELECT id,source_digest,seed_fingerprint,descriptor_hash,protocol_epoch FROM p2party_store.chain WHERE origin=$1 AND generation=$2",
           [id.origin, id.generation],
         )
       ).rows[0];
@@ -122,18 +160,13 @@ export async function importPrototypeStore(
         existing &&
         (!existing.source_digest ||
           !existing.seed_fingerprint.equals(fingerprint(id.seed)) ||
-          !existing.descriptor_hash.equals(core.descriptorHash))
+          (existing.protocol_epoch === 1 &&
+            !existing.descriptor_hash.equals(descriptorHash)))
       )
         throw Error("Target already has a different chain");
       const chain =
         existing?.id ??
-        (await insertChain(
-          c,
-          id,
-          start,
-          profile.profileHash,
-          core.descriptorHash,
-        ));
+        (await insertChain(c, id, start, legacyProfile, descriptorHash, 1));
       const hash = createHash("sha512").update("p2party/store-import/v1\0");
       const addField = (bytes: Uint8Array | string) => {
         const body = typeof bytes === "string" ? Buffer.from(bytes) : bytes;
@@ -143,7 +176,7 @@ export async function importPrototypeStore(
       };
       addField(id.origin);
       addField(id.generation);
-      addField(core.descriptorHash);
+      addField(descriptorHash);
       addField(String(version));
       let rows = 0;
       for (const table of tables) {
@@ -191,7 +224,7 @@ export async function importPrototypeStore(
               (state.finalized !== null) !== (row.finalized === 1n) ||
               (state.finalized &&
                 (!Buffer.from(state.finalized.checkpoint.descriptorHash).equals(
-                  core.descriptorHash,
+                  descriptorHash,
                 ) ||
                   state.finalized.checkpoint.chainStartIngressWindow !== start))
             )
@@ -204,7 +237,7 @@ export async function importPrototypeStore(
             throw Error("Source witness names another window");
           if (
             table.name === "checkpoint_response" &&
-            !core.descriptorHash.equals(row.descriptor_hash as Uint8Array)
+            !descriptorHash.equals(row.descriptor_hash as Uint8Array)
           )
             throw Error("Source checkpoint response names another descriptor");
           if (table.name === "window")

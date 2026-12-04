@@ -219,7 +219,7 @@ for (const {
             "http://127.0.0.1:" + port + "/health",
           ).catch(() => undefined);
           return (
-            health?.ok === true && (await health.json()).protocolVersion === 5
+            health?.ok === true && (await health.json()).protocolVersion === 6
           );
         });
         const n = entry === "named" ? 1 : 0;

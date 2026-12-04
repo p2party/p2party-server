@@ -118,7 +118,7 @@ describeWithThrowawayPostgres("membership retention", () => {
         peerId: idle.id,
         reason: "left",
         socketGeneration: idle.generation,
-        protocolVersion: 5,
+        protocolVersion: 6,
       },
     ]);
     // A second run finds nothing more to do.

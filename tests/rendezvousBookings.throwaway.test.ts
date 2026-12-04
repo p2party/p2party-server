@@ -1,3 +1,4 @@
+import { fixtureGenesis } from "../tools/fixtures/ledgerGenesis.ts";
 import { localPaidRole } from "../src/rendezvous/paidRole";
 import {
   solve,
@@ -17,7 +18,6 @@ import { gateway } from "../src/rendezvous/gateway";
 import { freshDatabase, throwawayServerUrl } from "./db/throwawayPostgres";
 import ledgerSchema from "../src/ledger/schema.sql" with { type: "text" };
 import { LedgerStore } from "../src/ledger/store";
-import { genesisFingerprint } from "../src/ledger/config";
 import { openNativeKey } from "../clients/evm/native/wallet.mjs";
 import {
   receiveOwnerV2,
@@ -305,7 +305,7 @@ local(
       try {
         for (const origin of pilot.stores) {
           const descriptor = new Request(
-            origin + "/.well-known/p2party-store/prototype-v1",
+            origin + "/.well-known/p2party-store/prototype-v2",
           );
           upstream.mockResolvedValueOnce(
             new Response("descriptor", { headers: { [timeHeader]: "0" } }),
@@ -331,7 +331,7 @@ local(
       expect(
         (
           await proxy(
-            new Request(pilot.stores[0] + "/p2party/prototype-v1/head"),
+            new Request(pilot.stores[0] + "/p2party/prototype-v2/head"),
           )
         ).status,
       ).toBe(401);
@@ -483,7 +483,7 @@ local("only paid checkouts require the pinned Hazel ledger", async () => {
 
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
   worker = process.env.P2PARTY_TEST_V2_WORKER,
-  sha = process.env.P2PARTY_TEST_V2_SHA256;
+  sha = process.env.P2PARTY_TEST_V2_SHA512;
 test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
   "a native-verified one-unit payment releases one recoverable two-person reservation",
   async () => {
@@ -512,7 +512,8 @@ test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
       receiveMask: 3,
       units: [source],
     };
-    const genesisHash = genesisFingerprint(base),
+    const publishedGenesis = fixtureGenesis(base),
+      genesisHash = publishedGenesis.id,
       network = {
         ...testnet1Upgrade,
         chainId,
@@ -523,10 +524,11 @@ test.skipIf(!throwawayServerUrl || !verifier || !worker || !sha)(
     const ledger = new LedgerStore(
       {
         ...base,
+        publishedGenesis,
         genesisHash,
         verifier: verifier!,
         corsOrigins: [],
-        upgrade: { ...network, executable: worker!, sha256: sha! },
+        upgrade: { ...network, executable: worker!, sha512: sha! },
       },
       db.url,
     );
@@ -753,23 +755,27 @@ local(
 );
 
 local(
-  "a migrated v1 booking reissues its original seats and tickets while new bookings use full SHA-512 identifiers",
+  "v1 seats and tickets stop working and unpaid v1 obligations prevent a paid cutover",
   async () => {
     const db = await freshDatabase([]),
       initial = new Bookings(db.url, { baseBits: 4 }),
       reopened = new Bookings(db.url, { baseBits: 4 });
-    const checkout = key(),
-      claim = key();
-    const oldDigest = (value: string) =>
-      createHash("sha256").update(Buffer.from(value, "base64url")).digest();
-    const oldAccess = (value: string, purpose: string) =>
-      createHmac("sha256", Buffer.from(value, "base64url"))
-        .update("p2party/rendezvous/access/v1/" + purpose)
-        .digest("base64url");
-    const oldSeats = {
-      host: oldAccess(checkout, "host"),
-      guest: oldAccess(checkout, "guest"),
-    };
+    // Fixed credentials and database values created by the original v1 derivation.
+    const checkout = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      seat = "G-kM_O78gsGK20zdDa4pxLb5Py-NZmbtuVRoAYfIv3A",
+      ticket = "jaXLgYWAs2DT0EIvc3RZ5fxSbMjkrtmmnvR5EwlqBsY";
+    const oldBookingId = Buffer.from(
+        "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+        "hex",
+      ),
+      oldSeatId = Buffer.from(
+        "990cf2b2f77e3cc8c96be5f90297179bde0b31c54bb1e49923d72754bbe7e2c0",
+        "hex",
+      ),
+      oldTicketId = Buffer.from(
+        "c897c92465ed6ea523089f962a964de5ec5cc2b95bdeb8dbfa6b091e1f8b728d",
+        "hex",
+      );
     try {
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
       await initial.initialize();
@@ -786,45 +792,25 @@ local(
         );
       }
       await db.client.query(
-        "INSERT INTO p2party_rendezvous.bookings(id,price,group_claim,admitted_at) VALUES($1,0,$2,now())",
-        [oldDigest(checkout), oldDigest(claim)],
+        "INSERT INTO p2party_rendezvous.bookings(id,price,admitted_at) VALUES($1,0,now())",
+        [oldBookingId],
       );
-      for (const seat of Object.values(oldSeats)) {
-        await db.client.query(
-          "INSERT INTO p2party_rendezvous.seats(id,booking,start_by) VALUES($1,$2,now()+interval '3 minutes')",
-          [oldDigest(seat), oldDigest(checkout)],
-        );
-        for (const store of [0, 1])
-          await db.client.query(
-            "INSERT INTO p2party_rendezvous.tickets(id,seat,store,remaining,requests) VALUES($1,$2,$3,2048,12)",
-            [
-              oldDigest(oldAccess(seat, "store/" + store)),
-              oldDigest(seat),
-              store,
-            ],
-          );
-      }
+      await db.client.query(
+        "INSERT INTO p2party_rendezvous.seats(id,booking,start_by) VALUES($1,$2,now()+interval '3 minutes')",
+        [oldSeatId, oldBookingId],
+      );
+      await db.client.query(
+        "INSERT INTO p2party_rendezvous.tickets(id,seat,store,remaining,requests) VALUES($1,$2,1,2048,12)",
+        [oldTicketId, oldSeatId],
+      );
       await reopened.initialize();
-      expect(
-        (await reopened.reserve(checkout, 0, 0, claim)).participants,
-      ).toEqual(oldSeats);
-      expect(await reopened.findSponsored(checkout)).toEqual(oldSeats);
-      const opened = await reopened.activate(oldSeats.guest);
-      expect(opened.tickets).toEqual([
-        oldAccess(oldSeats.guest, "store/0"),
-        oldAccess(oldSeats.guest, "store/1"),
-      ]);
-      expect(
-        (await reopened.allot(opened.tickets[1], 1, 1, 1)).calls,
-      ).toBeGreaterThan(0);
-      await reopened.finishGroupOpening(checkout, claim);
-      expect(
-        await reopened.findGroupOpening(
-          checkout,
-          new AbortController().signal,
-          false,
-        ),
-      ).toEqual({ available: false });
+      expect(await reopened.findSponsored(checkout)).toEqual({ waiting: true });
+      await expect(reopened.activate(seat)).rejects.toMatchObject({
+        status: 410,
+      });
+      await expect(reopened.allot(ticket, 1, 1, 1)).rejects.toMatchObject({
+        status: 403,
+      });
       const modern = key(),
         seats = (await reserveSponsored(reopened, modern)).participants!;
       const modernHost = createHmac("sha512", Buffer.from(modern, "base64url"))
@@ -841,13 +827,30 @@ local(
       expect(stored).toEqual([
         createHash("sha512").update(Buffer.from(modern, "base64url")).digest(),
       ]);
-      expect(
-        (
-          await db.client.query(
-            "SELECT DISTINCT octet_length(id) AS width FROM p2party_rendezvous.tickets",
-          )
-        ).rows,
-      ).toEqual([{ width: 64 }]);
+      const recipient = randomBytes(64);
+      await db.client.query(
+        "INSERT INTO p2party_rendezvous.receivers(commitment,suite) VALUES($1,1)",
+        [recipient],
+      );
+      await db.client.query(
+        "INSERT INTO p2party_rendezvous.bookings(id,price,recipient) VALUES($1,1,$2)",
+        [randomBytes(32), recipient],
+      );
+      const paid = new Bookings(db.url);
+      try {
+        await expect(paid.initialize()).rejects.toThrow(
+          "Settle outstanding v1 paid checkouts",
+        );
+        expect(
+          (
+            await db.client.query(
+              "SELECT recipient FROM p2party_rendezvous.bookings WHERE price=1",
+            )
+          ).rows,
+        ).toEqual([{ recipient }]);
+      } finally {
+        await paid.close();
+      }
     } finally {
       await initial.close();
       await reopened.close();

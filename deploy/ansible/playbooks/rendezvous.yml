@@ -219,6 +219,14 @@
     - name: Drain and import an existing installation before the new workers can sign
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/rendezvous-store-cutover.yml"
       when: migrating_stores
+    - name: Stop every existing introduction owner before the store wire protocol changes
+      ansible.builtin.systemd_service:
+        name: "p2party-server@{{ item }}.service"
+        state: stopped
+      loop: "{{ rendezvous_gateway_ports }}"
+      when:
+        - server_build_changed
+        - "'p2party-server@' ~ item ~ '.service' in ansible_facts.services"
     - name: Select the tested integrated server build
       ansible.builtin.file:
         src: "{{ release_dir }}"
@@ -272,7 +280,7 @@
       when: with_hazel
     - name: Require a signed descriptor from each private store
       ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v1"
+        url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v2"
         status_code: 200
       register: ready_store
       until: ready_store.status == 200
@@ -281,7 +289,7 @@
       loop: [1, 2]
     - name: Save each resumed descriptor from the migrated private listener
       ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v1"
+        url: "http://127.0.0.1:{{ 5910 + item }}/.well-known/p2party-store/prototype-v2"
         dest: "{{ migration_dir }}/resumed-{{ item }}.bin"
         force: true
         follow_redirects: none
@@ -289,17 +297,17 @@
         mode: "0600"
       loop: [1, 2]
       when: migrating_stores
-    - name: Require exact signed descriptor continuity before opening admissions
-      ansible.builtin.command:
-        argv:
-          [
-            cmp,
-            "--",
-            "{{ migration_dir }}/descriptor-{{ item }}.bin",
-            "{{ migration_dir }}/resumed-{{ item }}.bin",
-          ]
+    - name: Read the public descriptor fingerprint from each running signer
+      ansible.builtin.stat:
+        path: "{{ migration_dir }}/resumed-{{ item }}.bin"
+        checksum_algorithm: sha512
       loop: [1, 2]
-      changed_when: false
+      register: resumed_descriptors
+      when: migrating_stores
+    - name: Require the listener to serve the exact descriptor checked during signed epoch import
+      ansible.builtin.assert:
+        that: item.stat.checksum == resumed_descriptor_sha512[item.item | string]
+      loop: "{{ resumed_descriptors.results }}"
       when: migrating_stores
     - name: Record verified PostgreSQL ownership before reopening the public route
       ansible.builtin.copy:

@@ -1,11 +1,18 @@
 // Compiled against the pinned p2party SDK by tools/rendezvous/store/sync.sh.
 import libcrypto from "./src/cryptography/libcrypto";
+import { keyPairFromSeed } from "./src/cryptography/ed25519";
+import { signStoreEpochTransition, verifyStoreEpochTransition } from "./src/blindRendezvous/storeEpoch";
+export { decodePrototypeStoreDescriptorDocumentV1 as decodeCapturedDescriptor } from "./src/blindRendezvous/prototype/storeWire";
+import { decodeCanonicalStrict } from "./src/blindRendezvous/canonicalSchema";
+import { publicStoreCheckpointV1Schema } from "./src/blindRendezvous/schemas";
+export const decodePublicCheckpoint = (bytes) => decodeCanonicalStrict(publicStoreCheckpointV1Schema, bytes);
 import { secureRandomUint32 } from "./src/cryptography/random";
 import { deliveryProfileHash } from "./src/blindRendezvous/derivations";
 import {
   selectPrototypeDeliveryProfile,
   storeFinalizationIntervalMs,
 } from "./src/blindRendezvous/prototype/profile";
+export { PROTOTYPE_ROUTE_PREFIX, PROTOTYPE_STORE_PROTOCOL, PROTOTYPE_DESCRIPTOR_PATH } from "./src/blindRendezvous/prototype/profile";
 import { PrototypeStoreCore } from "./src/blindRendezvous/prototype/store/storeCore";
 import { createPrototypeStoreHandler } from "./src/blindRendezvous/prototype/store/storeHttp";
 import {
@@ -34,10 +41,9 @@ export async function prepareStore(profileName, windowMs) {
     wasmMemory: new WebAssembly.Memory({ initial: 1024, maximum: 1024 }),
     getRandomValue: secureRandomUint32,
   });
+  const profileHash = await deliveryProfileHash(profile);
   return {
-    profileHash: Buffer.from(await deliveryProfileHash(profile)).toString(
-      "hex",
-    ),
+    profileHash: Buffer.from(profileHash).toString("hex"),
     async create({
       seed,
       origin,
@@ -60,6 +66,23 @@ export async function prepareStore(profileName, windowMs) {
       });
       return {
         descriptorHash: Buffer.from(core.descriptorHash),
+        publicKey: Buffer.from(core.descriptor.storeIdentityEd25519Key),
+        retentionWindows: core.descriptor.retentionWindows,
+        async signTransition(checkpoint) {
+          const key = await keyPairFromSeed(seed, module);
+          try {
+            return Buffer.from(await signStoreEpochTransition(
+              { checkpoint, storePublicKey: key.publicKey }, core.descriptor, profileHash, key.secretKey, module
+            ));
+          } finally {
+            key.secretKey.fill(0);
+          }
+        },
+        verifyTransition(statement, checkpoint) {
+          return verifyStoreEpochTransition(statement,
+            { checkpoint, storePublicKey: core.descriptor.storeIdentityEd25519Key },
+            core.descriptor, profileHash, module);
+        },
         fetch: createPrototypeStoreHandler({
           core,
           wholeWindowReads: profile.carrierEnvelopeCodec === 2,

@@ -23,7 +23,7 @@ const rekeySql = readFileSync(
     repositoryRoot,
     "prisma",
     "migrations",
-    REKEY_MIGRATION,
+    "20261204000000_sha512_peer_route_ids",
     "migration.sql",
   ),
   "utf8",
@@ -128,14 +128,14 @@ describeWithThrowawayPostgres("one-time re-key of stored identities", () => {
     const { rows } = await database.client.query<{ k: string; id: string }>(
       `SELECT k, encode(set_byte(set_byte(d, 6, (get_byte(d, 6) & 15) | 64), 8,
               (get_byte(d, 8) & 63) | 128), 'hex')::uuid::text AS id
-       FROM (SELECT k, substring(sha256(convert_to('p2party/signaling/peer-id/v1', 'UTF8')
+       FROM (SELECT k, substring(sha512(convert_to('p2party/signaling/peer-id/v2', 'UTF8')
               || decode('00', 'hex') || decode(k, 'hex')) FROM 1 FOR 16) AS d
              FROM unnest($1::text[]) AS k) AS s`,
       [keys],
     );
     // The expression above is the migration's, verbatim.
     expect(rekeySql).toContain(
-      "convert_to('p2party/signaling/peer-id/v1', 'UTF8')",
+      "convert_to('p2party/signaling/peer-id/v2', 'UTF8')",
     );
     expect(rekeySql).toContain('(get_byte("digest", 6) & 15) | 64');
     expect(rekeySql).toContain('(get_byte("digest", 8) & 63) | 128');
@@ -198,17 +198,11 @@ describeWithThrowawayPostgres("one-time re-key of stored identities", () => {
         .sort((a, b) => (a[1]! < b[1]! ? -1 : 1)),
     );
     const newId = provisionalPeerId(old[0]!.key);
-    // Memberships, challenges and queued rows followed in the same statement;
-    // the routing claim is a column of the row and moved with it.
-    expect(after.memberships).toEqual(
-      [
-        { A: newId, B: ROOM_A },
-        { A: newId, B: ROOM_B },
-        { A: derived.id, B: ROOM_A },
-      ].sort((a, b) => (a.A + a.B < b.A + b.B ? -1 : 1)),
-    );
+    // The later v6 cutover retires the old rooms and queued frames. The Ed25519
+    // account, signed challenges and owner data remain on their re-keyed row.
+    expect(after.memberships).toEqual([]);
     expect(after.challenges).toEqual([{ peerId: newId }]);
-    expect(after.signals).toEqual([{ targetPeerId: newId }]);
+    expect(after.signals).toEqual([]);
     expect(after.peers.find(({ id }) => id === newId)?.serverId).toBe(
       DEAD_SERVER,
     );

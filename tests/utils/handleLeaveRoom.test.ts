@@ -50,7 +50,7 @@ const registryFor = (ws: P2PartyWSClient) =>
 
 const acknowledgement = {
   type: "roomLeft",
-  protocolVersion: 5,
+  protocolVersion: 6,
   roomLocator: ROOM_LOCATOR,
   roomLeaveId: ROOM_LEAVE_ID,
 };

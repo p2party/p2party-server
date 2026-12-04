@@ -122,7 +122,7 @@ local(
           )
         ).rows[0];
         const path =
-          "/p2party/prototype-v1/checkpoint/" +
+          "/p2party/prototype-v2/checkpoint/" +
           row.profile_hash +
           "/" +
           row.start_window;

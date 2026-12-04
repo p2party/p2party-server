@@ -45,7 +45,7 @@ export function httpRoles(
       if (hosted?.accepts(url)) return hosted.fetch(req);
       if (
         url.pathname.startsWith("/service/") ||
-        url.pathname.startsWith("/p2party/prototype-v1/") ||
+        url.pathname.startsWith("/p2party/prototype-") ||
         url.pathname.startsWith("/.well-known/p2party-store/")
       )
         return new Response(null, { status: 404 });

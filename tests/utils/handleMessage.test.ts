@@ -24,7 +24,7 @@ describe("additive bounded roster discovery", () => {
     type: "peers",
     fromPeerId: PEER_ID,
     roomId: "00000000-0000-4000-8000-000000000002",
-    protocolVersion: 5,
+    protocolVersion: 6,
   };
   test("legacy and correlated snapshot requests coexist without changing the challenge", () => {
     expect(isBoundedPeersRequest(base)).toBe(true);
@@ -56,7 +56,7 @@ describe("additive bounded roster discovery", () => {
   });
 });
 
-describe("protocol-v5 authentication boundary", () => {
+describe("protocol-v6 authentication boundary", () => {
   test("a versionless or downgraded challenge cannot enter the verified registry", async () => {
     let closed = false;
     const data: P2PartyWSData = {
@@ -140,7 +140,7 @@ describe("protocol-v5 authentication boundary", () => {
           fromPeerId: PEER_ID,
           challenge: data.challengeNonce,
           signature: "ef".repeat(64),
-          protocolVersion: 5,
+          protocolVersion: 6,
           challengeId: data.challengeId,
         }),
         events,
@@ -155,13 +155,13 @@ describe("protocol-v5 authentication boundary", () => {
   });
 });
 
-describe("exact protocol-v5 room request", () => {
+describe("exact protocol-v6 room request", () => {
   const base = {
     type: "room",
     fromPeerId: PEER_ID,
     roomLocator: "ab".repeat(64),
     roomRequestId: "00000000-0000-4000-8000-000000000003",
-    protocolVersion: 5,
+    protocolVersion: 6,
   };
 
   test("accepts the one closed nonce-bound shape", () => {
@@ -182,10 +182,10 @@ describe("exact protocol-v5 room request", () => {
   });
 });
 
-describe("protocol-v5 room leave wire", () => {
+describe("protocol-v6 room leave wire", () => {
   const base = {
     type: "leaveRoom",
-    protocolVersion: 5,
+    protocolVersion: 6,
     fromPeerId: PEER_ID,
     roomLocator: "cd".repeat(64),
     roomLeaveId: "00000000-0000-4000-8000-000000000003",

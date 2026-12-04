@@ -17,9 +17,13 @@ import {
   validBearer,
 } from "./bookings";
 
-const descriptorPath = "/.well-known/p2party-store/prototype-v1";
+import {
+  PROTOTYPE_DESCRIPTOR_PATH as descriptorPath,
+  PROTOTYPE_ROUTE_PREFIX,
+} from "../../vendor/p2party-store/store.mjs";
+import { publicHistoryPath } from "./store/epoch";
 const timeHeader = "x-p2party-server-time-ms";
-const storePrefix = "/p2party/prototype-v1/";
+const storePrefix = PROTOTYPE_ROUTE_PREFIX + "/";
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -259,6 +263,16 @@ export function gateway(
             : access,
         );
       }
+      if (
+        url.pathname === "/.well-known/p2party-store/prototype-v1" ||
+        url.pathname.startsWith("/p2party/prototype-v1/")
+      )
+        return json(
+          {
+            error: "This store requires prototype-v2. Create a new invitation.",
+          },
+          426,
+        );
       const descriptor =
         request.method === "GET" && url.pathname === descriptorPath;
       if (
@@ -268,7 +282,10 @@ export function gateway(
       )
         return json({ error: "Unknown endpoint." }, 404);
       const raw = getBearer(request);
-      if (!descriptor) await budget.take(raw, store, 0, 1);
+      const publicRead =
+        descriptor ||
+        (request.method === "GET" && publicHistoryPath(url.pathname));
+      if (!publicRead) await budget.take(raw, store, 0, 1);
       const headers = new Headers();
       for (const field of ["content-type", "accept"]) {
         const value = request.headers.get(field);
@@ -307,7 +324,7 @@ export function gateway(
       if (count > 1048576)
         throw new ServiceError(502, "Unexpected store response size.");
       if (buffer) body = buffer;
-      if (!descriptor) {
+      if (!publicRead) {
         try {
           await budget.take(raw, store, count, 0);
         } catch (error) {

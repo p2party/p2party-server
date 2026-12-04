@@ -125,7 +125,7 @@ describe("per-socket generation", () => {
       peers: { id: string; publicKey: string; socketGeneration?: string }[];
       protocolVersion: number;
     };
-    expect(frame.protocolVersion).toBe(5);
+    expect(frame.protocolVersion).toBe(6);
     expect(frame.peers[0]!.socketGeneration).toBe(
       "11111111-1111-4111-8111-111111111111",
     );
@@ -168,7 +168,7 @@ describe("per-socket generation", () => {
         fromPeerId: PEER_A_ID,
         toPeerId: PEER_B_ID,
         labels: ["main"],
-        protocolVersion: 5,
+        protocolVersion: 6,
       } as never,
     );
 
@@ -234,7 +234,7 @@ describe("per-socket generation", () => {
         fromPeerId: PEER_A_ID,
         toPeerId: PEER_B_ID,
         labels: ["main"],
-        protocolVersion: 5,
+        protocolVersion: 6,
       } as never,
     );
 
@@ -347,7 +347,7 @@ describe("per-socket generation", () => {
         fromPeerId: PEER_A_ID,
         toPeerId: PEER_B_ID,
         labels: ["main"],
-        protocolVersion: 5,
+        protocolVersion: 6,
       } as never,
     );
 
@@ -365,9 +365,9 @@ describe("per-socket generation", () => {
     );
   });
 
-  test("the protocol version is not bumped by the new field", async () => {
+  test("the socket generation uses the release signaling protocol", async () => {
     const { SIGNALING_PROTOCOL_VERSION } =
       await import("../../src/utils/signalingProtocol");
-    expect(SIGNALING_PROTOCOL_VERSION).toBe(5);
+    expect(SIGNALING_PROTOCOL_VERSION).toBe(6);
   });
 });

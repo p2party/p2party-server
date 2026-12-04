@@ -1,5 +1,5 @@
 /** The one signaling protocol version this server speaks; there is no negotiation. */
-export const SIGNALING_PROTOCOL_VERSION = 5;
+export const SIGNALING_PROTOCOL_VERSION = 6;
 /**
  * The close-code contract's code for a build mismatch, which retrying on a
  * new socket cannot fix: the SDK's 1003 ("unsupported data"), which its
@@ -23,7 +23,9 @@ export const MAX_ICE_FIELD_CHARS = 256;
 export const MAX_DATA_CHANNEL_LABELS = 64;
 export const MAX_DATA_CHANNEL_LABEL_CHARS = 193;
 
-export const isProtocolV5 = (value: unknown): value is 5 =>
+export const isSupportedProtocol = (
+  value: unknown,
+): value is typeof SIGNALING_PROTOCOL_VERSION =>
   value === SIGNALING_PROTOCOL_VERSION;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -59,7 +61,7 @@ const isBoundedField = (value: unknown): value is string | null | undefined =>
  * The description a relay forwards, rebuilt from its validated fields: an
  * RTCSessionDescription's JSON, `{type, sdp}`, and nothing else. Undefined for
  * an object with any other own key (`__proto__` included, which JSON.parse
- * makes an own key) or a value outside the SDK's protocol-v5 bounds, so the
+ * makes an own key) or a value outside the SDK's protocol-v6 bounds, so the
  * server never forwards a value it did not check or the receiving SDK cannot
  * admit, and MAX_SDP_CHARS bounds what is forwarded.
  */

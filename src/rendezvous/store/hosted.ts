@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { archiveCheckpoints } from "./epoch";
 import { openCore, storeGeneration, storeProfile } from "./identity";
 import { StoreSession } from "./session";
 
@@ -136,12 +137,13 @@ async function startStore(
       tick(core.sweep, core.sweepMs);
       // Earlier generations use unrelated signing keys and the previous prototype
       // discarded their windows on the 1st and 15th. Keep the offline source copy.
-      await active.run((c) =>
-        c.query(
+      await active.transaction(async (c) => {
+        await archiveCheckpoints(c, origin, next, true);
+        await c.query(
           "DELETE FROM p2party_store.chain WHERE origin=$1 AND generation<$2",
           [origin, next],
-        ),
-      );
+        );
+      });
     } catch (error) {
       await stopOwner();
       throw error;

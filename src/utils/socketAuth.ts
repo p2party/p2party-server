@@ -85,7 +85,7 @@ export const REPLACED_SESSION_CLOSE_REASON =
 
 /**
  * Close code for a message that is well-formed JSON, declares a protocol
- * version the server matches, but violates the exact protocol-v5 wire shape
+ * version the server matches, but violates the exact protocol-v6 wire shape
  * for its `type` -- an extra/missing field, a wrong field type, or a value
  * outside the bounds an `isExact*`/`isBounded*` guard checks (handleMessage.ts,
  * signalingProtocol.ts). Retrying changes nothing: the same bytes fail the same

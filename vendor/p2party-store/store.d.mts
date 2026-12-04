@@ -1,3 +1,6 @@
+export const PROTOTYPE_ROUTE_PREFIX: string;
+export const PROTOTYPE_STORE_PROTOCOL: string;
+export const PROTOTYPE_DESCRIPTOR_PATH: string;
 export interface StoreWindow {
   window: bigint;
   allocations: Map<number, unknown>;
@@ -50,6 +53,24 @@ export interface Persistence {
     hash: Uint8Array,
   ): Promise<Uint8Array | null>;
 }
+export function decodePublicCheckpoint(bytes: Uint8Array): {
+  version: number;
+  descriptorHash: Uint8Array;
+  deliveryProfileHash: Uint8Array;
+  ingressWindow: bigint;
+  chainStartIngressWindow: bigint;
+};
+export function decodeCapturedDescriptor(bytes: Uint8Array): {
+  descriptor: {
+    storeIdentityEd25519Key: Uint8Array;
+    descriptorSignature: Uint8Array;
+    checkpointChainStarts: {
+      deliveryProfileHash: Uint8Array;
+      chainStartIngressWindow: bigint;
+    }[];
+  };
+  routes: { descriptorHash: Uint8Array; opaqueLocator: Uint8Array }[];
+};
 export function encodeWindow(state: StoreWindow): Uint8Array;
 export function decodeWindow(bytes: Uint8Array): StoreWindow;
 export function encodeWitness(witness: Witness): Uint8Array;
@@ -68,6 +89,13 @@ export function prepareStore(
     nowMs: () => bigint;
   }): Promise<{
     descriptorHash: Buffer;
+    publicKey: Buffer;
+    retentionWindows: number;
+    signTransition(checkpoint: Uint8Array): Promise<Buffer>;
+    verifyTransition(
+      statement: Uint8Array,
+      checkpoint: Uint8Array,
+    ): Promise<boolean>;
     fetch: (request: Request) => Promise<Response>;
     finalize: () => Promise<readonly bigint[]>;
     sweep: () => Promise<unknown>;

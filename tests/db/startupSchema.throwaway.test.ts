@@ -276,8 +276,8 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
     // id after the migration: the start re-keys it before the listener opens.
     const keys = [
       "ab".repeat(32),
-      "01" + "ab".repeat(32),
-      "02" + "ab".repeat(32),
+      "01" + "ab".repeat(64),
+      "02" + "ab".repeat(64),
     ];
     for (const key of keys) {
       await database.client.query(
