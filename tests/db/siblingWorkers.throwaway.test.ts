@@ -138,6 +138,33 @@ describeWithThrowawayPostgres("sibling signaling processes", () => {
     ).toBeDefined();
   }, 60_000);
 
+  test("a room filled through two siblings at once admits exactly its capacity", async () => {
+    database = await freshDatabase();
+    const dir = siblingDir();
+    const settings = { SIGNALING_SIBLING_DIR: dir, MAX_PEERS_PER_ROOM: "5" };
+    const a = await startSignalingWorker(database.url, settings);
+    workers.push(a);
+    const b = await startSignalingWorker(database.url, settings);
+    workers.push(b);
+    const members = await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        login(i % 2 ? b : a, { ip: `198.51.${String(110 + i)}.1` }),
+      ),
+    );
+    sessions.push(...members);
+    const room = roomLocator();
+    const answers = await Promise.all(
+      members.map((member) => joinRoom(member, room)),
+    );
+    expect(answers.filter((answer) => answer.type === "roomId")).toHaveLength(
+      5,
+    );
+    const { rows } = await database.client.query(
+      'SELECT count(*)::int AS n FROM "_PeerRooms"',
+    );
+    expect(rows[0].n).toBe(5);
+  }, 60_000);
+
   test("SIGNALING_WORKERS=2 runs two processes on one port that answer as one service", async () => {
     database = await freshDatabase();
     const service = await startSignalingWorker(database.url, {
