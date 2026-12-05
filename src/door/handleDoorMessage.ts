@@ -271,6 +271,13 @@ const handleDoorMessage = async (
           msg.locator,
           msg.requestId,
         );
+        // libsodium's crypto_sign_verify_detached on the process's cached
+        // instance (signalingProof.ts), as for the login proof, not Bun's
+        // native Ed25519: on 5 December 2026 Bun's accepted a forged
+        // signature under a small-order key that libsodium rejects. The
+        // door proof guards who may hold a door, so it keeps the verifier
+        // that refuses small-order keys and R and a non-canonical S
+        // (tests/door/doorMode.throwaway.test.ts, "small-order").
         const verified = await verifyEd25519(
           proof,
           new Uint8Array(decodeFixed(msg.proof, 64)!),

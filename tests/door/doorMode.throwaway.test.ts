@@ -34,6 +34,7 @@ import {
   serveDoor,
   type DoorSession,
 } from "./doorClient";
+import { nonCanonicalS, SMALL_ORDER } from "../utils/ed25519Vectors";
 
 let database: ThrowawayDatabase | undefined;
 let worker: SignalingWorker | undefined;
@@ -246,6 +247,58 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
         )
       ).reason,
     ).toBe("proof");
+  });
+
+  test("the doorOpen proof refuses small-order keys, small-order or non-canonical R and a non-canonical S", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    const refused = async (frame: Record<string, unknown>) => {
+      holder.send(frame);
+      return (
+        (
+          await holder.next(
+            (f) =>
+              ["doorOpened", "doorRefused"].includes(f.type) &&
+              f.requestId === frame.requestId,
+          )
+        ).type === "doorRefused"
+      );
+    };
+    const honest = newDoorKey();
+    const frame = doorOpenFrame(holder, locator, honest);
+    const proof = Buffer.from(frame.proof, "base64url");
+    const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+    for (const point of SMALL_ORDER) {
+      const pointBytes = Uint8Array.fromHex(point);
+      // R = the point, S = 0, under the point as the door key: a check
+      // without libsodium's key and point rejection accepts it for any
+      // message.
+      const forged = new Uint8Array(64);
+      forged.set(pointBytes);
+      const keyed = doorOpenFrame(holder, locator, honest);
+      expect(
+        await refused({
+          ...keyed,
+          doorKey: b64(pointBytes),
+          proof: b64(forged),
+        }),
+      ).toBe(true);
+      // The point as R of the honest key's signature.
+      const swapped = doorOpenFrame(holder, locator, honest);
+      const signature = Buffer.from(swapped.proof, "base64url");
+      signature.set(pointBytes);
+      expect(await refused({ ...swapped, proof: b64(signature) })).toBe(true);
+    }
+    // S + L: the same scalar, not canonically encoded.
+    const late = doorOpenFrame(holder, locator, honest);
+    expect(
+      await refused({
+        ...late,
+        proof: b64(nonCanonicalS(Buffer.from(late.proof, "base64url"))),
+      }),
+    ).toBe(true);
+    // The honest proof itself opens the door.
+    expect(await refused({ ...frame, proof: b64(proof) })).toBe(false);
   });
 
   test("a socket holds at most 16 doors", async () => {
