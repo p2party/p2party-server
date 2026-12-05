@@ -11,7 +11,7 @@ import sys
 
 PHASE = "http_request_dynamic_redirect"
 ADDRESS = "cloudflare_ruleset.frontend_redirects[0]"
-REFS = {"p2party_frontend_directory_to_https", "p2party_frontend_www_to_https_apex"}
+REFS = {"p2party_frontend_directory_to_https", "p2party_frontend_index_url", "p2party_frontend_www_to_https_apex"}
 
 
 class PreflightError(Exception):

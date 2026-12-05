@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,6 +20,11 @@ DETAIL = {**VERSION, "name": "p2party frontend redirects", "rules": [{"ref": ref
 
 
 class RedirectPreflight(unittest.TestCase):
+    def test_allowed_rules_are_the_rules_terraform_manages(self):
+        terraform = (Path(__file__).resolve().parents[1] / "terraform" / "p2party_frontend_tls.tf").read_text()
+        managed = set(re.findall(r'^\s*frontend_\w+_ref\s*=\s*"([a-z0-9_]+)"', terraform, re.M))
+        self.assertEqual(guard.REFS, managed)
+
     def test_empty_phase_needs_no_state_owner(self):
         with patch.object(guard, "phase_read", return_value=[]) as read:
             guard.verify_phase(ZONE, "test", None)
