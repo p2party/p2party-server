@@ -24,6 +24,7 @@ import {
   DOOR_PROTOCOL_VERSION,
   doorOpenProof,
   frameDataBytes,
+  isDoorAcceptFrame,
   isDoorCloseFrame,
   isDoorDataFrame,
   isDoorEndFrame,
@@ -44,11 +45,6 @@ export interface DoorSocketState {
   source: KnockSource;
   /** Its handle in the registry, once it has logged in. */
   end?: DoorSocket;
-  /**
-   * The locator of the door it last opened or knocked at: the relay-grant
-   * principal of its door session (spec section 2.3), never stored as such.
-   */
-  relayLocator?: string;
 }
 
 export const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
@@ -156,6 +152,7 @@ const relay = async (
   signalingHost: string,
   identityPolicy: SignalingIdentityPolicy | undefined,
   grants: RelayGrants | undefined,
+  registry: DoorRegistry,
 ): Promise<void> => {
   const keys = ["type", "protocolVersion", "fromPeerId", "requestId"];
   if (msg.type === "relay-grant") keys.push("challenge", "nonce", "signature");
@@ -169,7 +166,11 @@ const relay = async (
     throw new MalformedDoorMessage("Malformed relay request");
   // A door session's grants are counted per door, under an HMAC of its
   // locator, not per signing key: an arrival's key is new at every visit.
-  const locator = state.relayLocator;
+  // Only a socket holding the door, or an arrival its holder accepted, may
+  // draw on them (registry.relayLocator), asked again before a grant is
+  // issued: a pending, refused or abandoned arrival gets nothing.
+  const end = state.end!;
+  const locator = registry.relayLocator(end);
   const result =
     msg.type !== "relay-return" && locator === undefined
       ? { code: "invalid_account" as const }
@@ -179,7 +180,9 @@ const relay = async (
           signalingHost,
           ws.data.socketGeneration,
           ws.data.publicKey,
-          () => isVerifiedDoorSocket(ws),
+          () =>
+            isVerifiedDoorSocket(ws) &&
+            (locator === undefined || registry.relayLocator(end) === locator),
           state.source,
           identityPolicy,
           locator === undefined
@@ -251,6 +254,7 @@ const handleDoorMessage = async (
           requireSignalingHost(signalingHost),
           identityPolicy,
           grants,
+          registry,
         );
         return;
       case "doorOpen": {
@@ -276,7 +280,6 @@ const handleDoorMessage = async (
               msg.replace === true,
             )
           : ({ kind: "refused", reason: "proof" } as const);
-        if (outcome.kind === "opened") state.relayLocator = msg.locator;
         sendBounded(
           ws,
           JSON.stringify(
@@ -323,10 +326,14 @@ const handleDoorMessage = async (
       case "doorKnock":
         if (!isDoorKnockFrame(msg))
           throw new MalformedDoorMessage("Malformed protocol-8 doorKnock");
-        if (
-          registry.knock(state.end!, msg.knockId, msg.locator) === "forwarded"
-        )
-          state.relayLocator = msg.locator;
+        // A knock earns nothing by itself: relay eligibility comes only from
+        // the holder's acceptance (registry.relayLocator).
+        registry.knock(state.end!, msg.knockId, msg.locator);
+        return;
+      case "doorAccept":
+        if (!isDoorAcceptFrame(msg))
+          throw new MalformedDoorMessage("Malformed protocol-8 doorAccept");
+        registry.accept(state.end!, msg.knockId);
         return;
       case "doorFrame":
         if (!isDoorDataFrame(msg))

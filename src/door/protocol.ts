@@ -189,6 +189,11 @@ export interface DoorKnockFrame {
   knockId: string;
   locator: string;
 }
+export interface DoorAcceptFrame {
+  type: "doorAccept";
+  protocolVersion: 8;
+  knockId: string;
+}
 export interface DoorDataFrame {
   type: "doorFrame";
   protocolVersion: 8;
@@ -233,6 +238,13 @@ export const isDoorKnockFrame = (value: unknown): value is DoorKnockFrame =>
   isVersion(value.protocolVersion) &&
   isKnockId(value.knockId) &&
   isLocator(value.locator);
+
+export const isDoorAcceptFrame = (value: unknown): value is DoorAcceptFrame =>
+  isRecord(value) &&
+  hasExactKeys(value, ["type", "protocolVersion", "knockId"]) &&
+  value.type === "doorAccept" &&
+  isVersion(value.protocolVersion) &&
+  isKnockId(value.knockId);
 
 export const isDoorDataFrame = (value: unknown): value is DoorDataFrame =>
   isRecord(value) &&
