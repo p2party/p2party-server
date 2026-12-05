@@ -79,8 +79,18 @@ sudo -u postgres psql -X -q -A -F ' | ' -d "$DB" -c \
 
 section "serving"
 printf 'worker 127.0.0.1:3001/health: %s\n' "$(curl -s -m 5 http://127.0.0.1:3001/health 2>&1 || echo 'no answer')"
-printf 'Caddy https://%s/health: %s\n' "$SIGNALING_NAME" \
-  "$(curl -s -m 5 "https://$SIGNALING_NAME/health" 2>&1 || echo 'no answer')"
+# The public sites accept only the post-quantum hybrid key exchange, which this
+# Ubuntu's curl (OpenSSL 3.0) cannot offer. They are read with the release's
+# pinned Bun and deploy.yml's reader, installed beside this script; a release
+# without the pinned Bun is read with curl.
+bun_bin=$(ls -1 /opt/p2party-bun/*/bin/bun 2>/dev/null | tail -1)
+if [ -n "$bun_bin" ]; then
+  caddy_health=$(NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt NO_PROXY='*' \
+    "$bun_bin" --no-env-file "$(dirname "$0")/read-json.mjs" "https://$SIGNALING_NAME/health" 2>&1) || caddy_health='no answer'
+else
+  caddy_health=$(curl -s -m 5 "https://$SIGNALING_NAME/health" 2>&1) || caddy_health='no answer'
+fi
+printf 'Caddy https://%s/health: %s\n' "$SIGNALING_NAME" "$caddy_health"
 printf 'signaling processes: %s\n' "$(pgrep -a -f "$SERVER/p2party-server" | grep -v pgrep | cut -c1-120 || true)"
 printf 'caddy: %s\n' "$(systemctl is-active caddy 2>&1)"
 printf 'postgresql: %s\n' "$(systemctl is-active postgresql 2>&1)"

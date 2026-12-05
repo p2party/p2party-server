@@ -1,0 +1,38 @@
+# ============================================================================
+# Require the pinned Caddy on the signaling host
+# ============================================================================
+# Imported wherever a Caddy configuration is about to be rendered: by
+# playbooks/initial-setup.yml after it installs the package and before the
+# Caddyfile, by playbooks/deploy.yml before the candidate Caddyfile, and by
+# playbooks/rendezvous.yml before the introduction sites. These tasks only
+# read. The public sites' TLS policy (templates/Caddyfile.j2) was verified
+# on caddy_version, the one place the pin is written
+# (group_vars/all/vars.yml); another release may not know its options or may
+# treat them differently.
+# ============================================================================
+---
+- name: Read the Caddy version of the signaling host
+  command:
+    argv: [caddy, version]
+  register: pinned_caddy_found
+  changed_when: false
+  failed_when: false
+
+- name: Require Caddy {{ caddy_version }} on the signaling host
+  assert:
+    that:
+      - pinned_caddy_found.rc == 0
+      - (pinned_caddy_found.stdout | trim).split(' ') | first == 'v' ~ caddy_version
+    fail_msg: >-
+      group_vars/all/vars.yml pins Caddy {{ caddy_version }}, on which the
+      public sites' TLS policy was verified, but the signaling host runs
+      {{ pinned_caddy_seen }}. This check has changed nothing. Install and
+      hold the pinned release, which restarts Caddy and so closes every open
+      socket once, then run this again:
+      ansible-playbook -i inventory/production.yml playbooks/initial-setup.yml
+      --limit signaling_production --tags caddy_package
+      (deploy/README.md, "Public TLS").
+  vars:
+    pinned_caddy_seen: >-
+      {{ ('Caddy ' ~ ((pinned_caddy_found.stdout | trim).split(' ') | first)) if pinned_caddy_found.rc == 0
+         else ('no Caddy (' ~ ((pinned_caddy_found.msg | default('')) ~ ' ' ~ (pinned_caddy_found.stderr | default(''))) | trim ~ ')') }}

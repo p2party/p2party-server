@@ -1,5 +1,6 @@
 {% for origin in rendezvous_public.stores %}
 {{ origin | regex_replace('^https://', '') }} {
+    import p2party_tls
 {% if loop.first and hosted_relay_enabled | default(false) | bool %}
     handle /service/relay-grant {
 {% include 'proxied-relay.caddy.j2' %}

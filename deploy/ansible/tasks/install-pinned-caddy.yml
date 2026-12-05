@@ -1,0 +1,45 @@
+# ============================================================================
+# Install the pinned Caddy on the signaling host
+# ============================================================================
+# Imported by playbooks/initial-setup.yml, which then checks the result with
+# tasks/require-pinned-caddy.yml. Installs exactly caddy_version
+# (group_vars/all/vars.yml) from Caddy's Cloudsmith `stable` repository and
+# holds the package there, so an `apt upgrade` or
+# playbooks/fleet-apt-maintenance.yml leaves in place the release on which the
+# public sites' TLS policy was verified (deploy/README.md, "Public TLS").
+# Moving the pin is the one way to change Caddy; installing another version
+# restarts it, which closes every open socket once.
+# ============================================================================
+---
+- name: Install Caddy dependencies
+  apt:
+    name:
+      - debian-keyring
+      - debian-archive-keyring
+      - apt-transport-https
+      - curl
+    state: present
+    update_cache: yes
+
+- name: Add Caddy GPG key
+  shell: curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  args:
+    creates: /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+
+- name: Add Caddy repository
+  shell: curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
+  args:
+    creates: /etc/apt/sources.list.d/caddy-stable.list
+
+- name: Install the pinned Caddy release
+  apt:
+    name: "caddy={{ caddy_version }}"
+    state: present
+    update_cache: yes
+    allow_downgrade: true
+    allow_change_held_packages: true
+
+- name: Hold Caddy at the pinned release
+  dpkg_selections:
+    name: caddy
+    selection: hold

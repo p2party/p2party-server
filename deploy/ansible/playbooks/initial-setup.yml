@@ -56,31 +56,16 @@
     - "{{ playbook_dir }}/../group_vars/production/vars.yml"
 
   tasks:
-    - name: Install Caddy dependencies
-      apt:
-        name:
-          - debian-keyring
-          - debian-archive-keyring
-          - apt-transport-https
-          - curl
-        state: present
-        update_cache: yes
+    # `--tags caddy_package` installs and holds the pinned package;
+    # `--tags caddy_config` renders, validates and reloads the Caddyfile. Each
+    # checks the pin first (deploy/README.md, "Public TLS").
+    - name: Install the pinned release of Caddy
+      import_tasks: "{{ playbook_dir }}/../tasks/install-pinned-caddy.yml"
+      tags: [caddy_package]
 
-    - name: Add Caddy GPG key
-      shell: curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-      args:
-        creates: /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-
-    - name: Add Caddy repository
-      shell: curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
-      args:
-        creates: /etc/apt/sources.list.d/caddy-stable.list
-
-    - name: Install Caddy
-      apt:
-        name: caddy
-        state: present
-        update_cache: yes
+    - name: Require the pinned Caddy before its configuration
+      import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-caddy.yml"
+      tags: [caddy_package, caddy_config]
 
     # caddy validate runs as root and opens every log file the Caddyfile names,
     # creating a missing one as root with mode 0600, which the caddy user then

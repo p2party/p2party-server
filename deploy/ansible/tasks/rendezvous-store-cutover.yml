@@ -11,7 +11,8 @@
   ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
   changed_when: false
 
-- name: Apply the pause without interrupting existing room sockets
+# A reload closes every WebSocket Caddy proxies (code 1001); clients reconnect.
+- name: Apply the pause to the introduction sites
   ansible.builtin.systemd_service:
     name: caddy
     state: reloaded

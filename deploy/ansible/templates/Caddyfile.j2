@@ -4,6 +4,11 @@
 # Managed by Ansible - do not edit manually
 # ============================================================================
 {
+	# Certificates use ECDSA P-384: the strongest key Let's Encrypt issues that
+	# browsers accept. No browser engine accepts an Ed25519 certificate
+	# (deploy/README.md, "Public TLS").
+	key_type p384
+
 	# Caddy's default logger records upstream failures (every restart answers
 	# 502 for a moment) with the full request: the ?publickey= query, headers
 	# and the unmasked client address. Filter it like the access log below.
@@ -24,7 +29,21 @@
 	}
 }
 
+# The one TLS policy of every public site on this host: the signaling site below
+# and each introduction site rendezvous.caddy.j2 renders import it. TLS 1.3
+# only. The key exchange is the post-quantum hybrid X25519MLKEM768 alone while
+# tls_require_post_quantum_key_exchange is true (group_vars/all/vars.yml);
+# false also accepts classical X25519.
+(p2party_tls) {
+	tls {
+		protocols tls1.3
+		curves {{ 'x25519mlkem768' if tls_require_post_quantum_key_exchange | bool else 'x25519mlkem768 x25519' }}
+	}
+}
+
 {{ domains.signaling }} {
+	import p2party_tls
+
 	# Let the public changelog read the credential-free signaling health report.
 	header /health Access-Control-Allow-Origin "https://{{ domains.main }}"
 

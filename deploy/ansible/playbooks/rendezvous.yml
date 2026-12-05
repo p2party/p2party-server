@@ -42,6 +42,32 @@
           - rendezvous_gateway_ports | min >= 1024 and rendezvous_gateway_ports | max <= 65535
           # Every signaling worker's port: p .. p + signaling_workers - 1 with a port per worker.
           - rendezvous_gateway_ports | intersect([5911,5912,5920] + ([replica_port] if with_hazel else []) + (signaling_ports | product(range((signaling_workers | default(1) | int) if (signaling_port_per_worker | default(false) | bool) else 1)) | map('sum') | list)) | length == 0
+    # The introduction sites import the TLS policy that Caddyfile.j2 defines
+    # (templates/rendezvous.caddy.j2), so the installed Caddyfile must already
+    # be the current one. Checked here, before this run changes anything.
+    # `--tags caddy_config` runs these checks and the four Caddy tasks below
+    # alone: the Caddy-only rollout of the two sites.
+    - name: Require the pinned Caddy before its configuration
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-caddy.yml"
+      tags: [caddy_config]
+    - name: Count the shared TLS policy in the installed Caddyfile
+      ansible.builtin.command:
+        argv: [grep, -Fxc, "(p2party_tls) {", /etc/caddy/Caddyfile]
+      register: installed_tls_policy
+      changed_when: false
+      failed_when: false
+      tags: [caddy_config]
+    - name: Require the shared TLS policy before a site imports it
+      ansible.builtin.assert:
+        that:
+          - installed_tls_policy.stdout | trim == '1'
+        fail_msg: >-
+          /etc/caddy/Caddyfile does not define the (p2party_tls) policy that the
+          introduction sites import. This run has changed nothing. Install the
+          current Caddyfile first, with deploy/deploy.sh or with
+          playbooks/initial-setup.yml --tags caddy_config, then run this again
+          (deploy/README.md, "Public TLS").
+      tags: [caddy_config]
     - name: Require the public inventory to contain only Hazel payment requests
       ansible.builtin.assert:
         that:
@@ -327,18 +353,24 @@
         src: "{{ playbook_dir }}/../templates/rendezvous.caddy.j2"
         dest: /etc/caddy/p2party-sites/rendezvous.caddy
         mode: "0644"
+      tags: [caddy_config]
     - name: Import the managed services on the running host
       ansible.builtin.lineinfile:
         path: /etc/caddy/Caddyfile
         line: "import /etc/caddy/p2party-sites/*.caddy"
         validate: "caddy validate --config %s --adapter caddyfile"
+      tags: [caddy_config]
     - name: Validate the complete Caddy configuration including any updated import
       ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       changed_when: false
-    - name: Reload Caddy without interrupting existing room sockets
+      tags: [caddy_config]
+    # A reload closes every WebSocket Caddy proxies (code 1001); clients
+    # reconnect (deploy/README.md, "Public TLS").
+    - name: Reload Caddy onto the introduction sites
       ansible.builtin.systemd_service:
         name: caddy
         state: reloaded
+      tags: [caddy_config]
     - name: Inspect gateway units after Caddy is serving the new workers
       ansible.builtin.service_facts:
     - name: Stop the managed Hazel replica when its role is disabled

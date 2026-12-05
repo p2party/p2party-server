@@ -169,13 +169,18 @@ Host distribution packages keep receiving vendor security updates.
 - **Bun** is installed by the pinned, checksum-verified archive task shared
   by signaling setup and deployment.
 - **Caddy** (signaling host): the `caddy` package from Caddy's Cloudsmith
-  `stable` repository. Caddy 2.11.9, the latest release on 2026-11-26
-  (checksum-verified), accepts the rendered `templates/Caddyfile.j2`
-  (`caddy validate`), and a silent WebSocket through its `reverse_proxy` block
-  stayed open for 75 seconds on 2.11.9; 2.11.6 introduced one-minute stall
-  timeouts. Since 2.11.6 Caddy also answers 431 to request headers over 16 KiB.
+  `stable` repository, pinned to `caddy_version` in `group_vars/all/vars.yml`
+  and held there (see [Public TLS](#public-tls)). Caddy 2.11.9, the latest
+  release on 2026-11-26 and still on 2026-12-05 (checksum-verified), accepts the
+  rendered `templates/Caddyfile.j2` (`caddy validate`), and a silent WebSocket
+  through its `reverse_proxy` block stayed open for 75 seconds on 2.11.9; 2.11.6
+  introduced one-minute stall timeouts. Since 2.11.6 Caddy also answers 431 to
+  request headers over 16 KiB.
 - **coturn** starts with Ubuntu's package at first boot. The setup playbook builds
-  upstream 4.19.2 as a native Noble package. The builder verifies the pinned
+  upstream 4.19.2 as a native package for the host's Ubuntu release, from that
+  release's own coturn packaging: `deploy/coturn/build-deb.sh` pins the
+  packaging of Ubuntu 24.04 (Noble) and 26.04 (Resolute) and refuses any other.
+  The builder verifies the pinned
   upstream source and Ubuntu packaging hashes, compiles in a temporary chroot
   and runs the upstream protocol tests while the address service continues serving.
   On existing hosts, run `playbooks/upgrade-coturn.yml` with the production
@@ -224,6 +229,201 @@ only locally as described:
 7. The next `./deploy/tf init -upgrade` and plan against the real state, with
    hcloud 1.70.2 and Cloudflare 5.29.0. Local tests use isolated provider mocks and synthetic state. See
    [Terraform after this release](#terraform-after-this-release) first.
+
+## Public TLS
+
+Every public site on the signaling host imports one TLS policy, `(p2party_tls)`
+in `templates/Caddyfile.j2`: the signaling site and the two introduction sites
+that `templates/rendezvous.caddy.j2` renders (`validator-1` and `validator-2`
+in production). It accepts TLS 1.3 only and, by default, one key exchange: the
+post-quantum hybrid X25519MLKEM768. A client that cannot offer it cannot
+connect. One variable, `tls_require_post_quantum_key_exchange` in
+`group_vars/all/vars.yml` (`true`), selects it. `false` also accepts classical
+X25519, still over TLS 1.3 only; it is the rollback and changes nothing else.
+Caddy 2.11.9 knows one hybrid group, X25519MLKEM768, which is also the one
+browsers offer.
+
+### What a client needs
+
+TLS 1.3 and X25519MLKEM768. On 5 December 2026 these clients were run against a
+local Caddy 2.11.9 rendered from these templates with `tls internal`, serving
+the three site names:
+
+| Client                                                                                                                    | Result                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Chromium 159.0.8154.6, Firefox 159.0, WebKit 27.2 (headless, Playwright)                                                  | Page load on all three sites and a WebSocket on `/ws`; an upgrade on any other path refused. Chromium reported X25519MLKEM768 |
+| Safari 27.2 on iOS 18.7 (iPhone 15 Pro, 5G)                                                                               | Offers X25519MLKEM768: measured against Cloudflare, not against these hosts                                                   |
+| Bun 1.4.5: `fetch`, `WebSocket`, `node:tls` and the server's directory descriptor fetch on macOS; `fetch` on Ubuntu 24.04 | Accepted                                                                                                                      |
+| Node 24.8.0 (OpenSSL 3.5.2), 24.11.1 and 25.2.1 (OpenSSL 3.5.4) and 26.14.0 (OpenSSL 4.1.1)                               | Accepted                                                                                                                      |
+| curl 8.23.0 (OpenSSL 4.1.1); OpenSSL 3.5 `s_client`                                                                       | Accepted                                                                                                                      |
+| Go 1.26 `crypto/tls` with its default settings (Caddy 2.11.9 as a proxy client)                                           | Accepted                                                                                                                      |
+| Ubuntu 24.04's Python 3.12 and curl 8.5.0 (OpenSSL 3.0.13), and so Ansible's `uri` on the hosts                           | Refused                                                                                                                       |
+| Node 22.19.0 (OpenSSL 3.0.17) and 20.11.1 (OpenSSL 3.0.13)                                                                | Refused                                                                                                                       |
+| macOS's `curl` 8.7.1 and `openssl` (LibreSSL 3.3.6)                                                                       | Refused                                                                                                                       |
+
+So SDK consumers on Node 22 or older, and any tool on OpenSSL before 3.5, cannot
+reach the hosted servers while the hybrid is required. Every check the playbooks
+make of a public site runs `files/read-json.mjs` under the host's pinned Bun,
+as the service account, instead of `uri`: it verifies the certificate against
+the host's store and Bun's own, uses no proxy and fails on any answer but 200.
+The server's own outbound HTTPS is Bun's `fetch`.
+
+**Let's Encrypt.** HTTP-01 uses port 80 and is not affected. A TLS-ALPN-01
+validation is answered through the site's TLS policy, so the validator must
+offer the hybrid. Boulder's validation client uses Go's `crypto/tls` without
+naming curves (`va/tlsalpn.go`), and Go offers X25519MLKEM768 by default since
+1.24; a Go 1.26 client with default settings was accepted above. Caddy also
+falls back to the other challenge type when one fails. A real issuance and
+renewal against Let's Encrypt with the strict policy has not been run.
+
+### Certificates: P-384, not Ed25519
+
+`key_type p384` makes every certificate key ECDSA P-384. Ed25519 was asked for
+and cannot serve a public site: Chromium 159, Firefox 159, WebKit 27.2 and
+curl 8.7.1 each refused a local site with an Ed25519 certificate and loaded the
+same site with P-384 (measurement record `2026-12-05-tls-posture` in the
+research reports). Let's Encrypt issues ECDSA P-256 and P-384 and RSA
+subscriber certificates only, and recommends that clients requesting ECDSA
+default to 384 bits ([Let's Encrypt, 3 December 2026](https://letsencrypt.org/2026/12/03/crypto-algorithms)).
+Post-quantum certificates are planned there with ML-DSA through Merkle Tree
+Certificates, aiming at general availability in early February 2027
+([Let's Encrypt, 3 June 2026](https://letsencrypt.org/2026/06/03/pq-certs));
+they are planned here too and not built.
+
+Caddy does not re-key a certificate it already holds when `key_type` changes,
+on reload or restart. It requests the new key type at the next renewal (tested
+with Caddy 2.11.9's internal issuer). On 2026-12-05 the production certificates
+were P-256: signaling expires on 2027-01-19 and both introduction sites on
+2027-02-28, so they renew around 2026-12-20 and 2027-01-29. Until then the
+check script's P-384 line fails. To re-key sooner, on the signaling host, for
+each name: move `/var/lib/caddy/.local/share/caddy/certificates/*/<name>` out
+of Caddy's storage and run `systemctl restart caddy` (a reload keeps the cached
+certificate). The restart closes every open WebSocket, and handshakes for those
+names fail for the few seconds Let's Encrypt takes to issue.
+
+### The pinned Caddy
+
+`caddy_version` (2.11.9) is the release the policy was verified on.
+`tasks/install-pinned-caddy.yml` installs exactly that release from Caddy's
+repository and holds the package, so `apt upgrade` and
+`playbooks/fleet-apt-maintenance.yml` leave it alone. `tasks/require-pinned-caddy.yml`
+refuses to render any Caddy configuration on another release: in
+`initial-setup.yml` before the Caddyfile, in `deploy.yml` before the candidate,
+and in `rendezvous.yml` before the introduction sites. `rendezvous.yml` also
+refuses to install the introduction sites until the installed Caddyfile defines
+the shared policy, since a site file that imports a missing policy would stop
+Caddy at its next start. To move the pin, run the new release locally with
+the rendered templates against the clients in the table above and
+`tools/check-public-tls.sh`, change `caddy_version`, then run the
+`caddy_package` step below; installing another version restarts Caddy.
+
+### Rollout
+
+From `deploy/ansible`, with the production inventory and vault. Each Caddy
+reload or restart closes every WebSocket Caddy proxies (code 1001), as every
+deploy already does; clients reconnect. Check a host with OpenSSL 3.5 from the
+control machine after each step:
+
+```bash
+export OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
+../../tools/check-public-tls.sh strict signaling.p2party.com
+```
+
+1. Pin Caddy: `ansible-playbook playbooks/initial-setup.yml --limit signaling_production --tags caddy_package`.
+2. The Caddyfile with the policy, which makes the signaling site strict:
+   `ansible-playbook playbooks/initial-setup.yml --limit signaling_production --tags caddy_config`.
+   Check `signaling.p2party.com`, then open a room on the site from a desktop
+   browser and from the iPhone.
+3. The introduction sites: `ansible-playbook playbooks/rendezvous.yml --tags caddy_config`.
+   Check `validator-1.p2party.com` and `validator-2.p2party.com`.
+4. The release, since the server writes the relay's coturn configuration:
+   `../deploy.sh`, then `ansible-playbook playbooks/hosted-relay.yml`, which
+   refuses a build other than the one the signaling host now runs. Check the
+   relay with `../../tools/check-public-tls.sh relay turn.p2party.com 443`.
+5. The website: see [Frontend HTTPS and TLS](#frontend-https-and-tls).
+
+**Rollback.** One line accepts classical X25519 again on every site of the
+host, still TLS 1.3 only:
+
+```bash
+ansible-playbook playbooks/initial-setup.yml --limit signaling_production --tags caddy_config -e tls_require_post_quantum_key_exchange=false
+```
+
+Then set `tls_require_post_quantum_key_exchange: false` in
+`group_vars/all/vars.yml`, or the next deploy renders the strict policy again,
+and check the sites with `tools/check-public-tls.sh fallback <name>`.
+
+### TURN over TLS
+
+coturn accepts TLS 1.3 only, through `no-tlsv1_2`, in both configurations: the
+hosted relay's, which the server writes (`src/relay/supervisor.ts`), and the
+standalone address service's (`templates/turnserver.conf.j2`). Neither names a
+curve, so OpenSSL's default applies: on the relay host's OpenSSL 3.0, X25519;
+on OpenSSL 3.5, the hybrid first and X25519 for clients without it. The hybrid
+is not required there: whether browsers' TURN over TLS clients offer it is not
+established. `hosted-relay.yml` and `setup-coturn.yml` check that the running
+listener completes a TLS 1.3 handshake and refuses TLS 1.2; `hosted-relay.yml`
+restores the previous owner if it does not, and `setup-coturn.yml` stops with
+the new configuration in place. The coturn upgrade's activation requires a TLS
+1.3 handshake and restores the previous package otherwise.
+
+On 2026-12-05 coturn 4.19.2-p2party4 built for Ubuntu 26.04 by `build-deb.sh`,
+run in a disposable VM with the configuration the server writes, accepted a
+client offering only X25519MLKEM768, chose it for a client offering both,
+accepted X25519 alone and refused TLS 1.2 (OpenSSL 3.5.5). Once the relay host
+runs 26.04, check from a desktop browser forced onto TURN over TLS (an
+`RTCPeerConnection` with only the `turns:` URL and `iceTransportPolicy: "relay"`)
+while capturing the ClientHello on the relay, to learn whether browsers offer
+the hybrid there.
+
+### Moving the relay host to Ubuntu 26.04
+
+OpenSSL 3.5, which offers the hybrid, ships in Ubuntu 26.04 LTS (Resolute,
+openssl 3.5.5); 24.04 has 3.0.13. Ubuntu offers the in-place upgrade from 24.04
+to 26.04.1. Upgrading in place keeps the host's addresses, DNS records,
+private network address, certificates and configuration. Plan for the relay
+to be down from the reboot until step 4 has installed the package built for
+26.04. Not run yet.
+
+1. Release 0.12.1 runs on the relay (step 4 above), and
+   `tools/check-public-tls.sh relay turn.p2party.com 443` passes.
+2. Take a provider snapshot:
+   `hcloud server create-image --type snapshot --description "p2party-coturn before 26.04" p2party-coturn`.
+   Record its ID privately.
+3. On the relay host, over the management route, in `tmux`:
+   `sudo do-release-upgrade`. Keep the local versions of changed configuration
+   files (`/etc/turnserver.conf`, sshd, ufw). Remove no obsolete package when
+   asked: the running relay's coturn package is the project's own. Reboot.
+4. From `deploy/ansible`: `ansible-playbook playbooks/hosted-relay.yml --tags prepare`
+   builds `coturn_4.19.2-1p2party4~resolute1` for the new release, then
+   `ansible-playbook playbooks/hosted-relay.yml` installs it and starts the
+   relay; it restores the previous owner if the listener checks fail.
+5. Check: `tools/check-public-tls.sh relay turn.p2party.com 443` now reports the
+   hybrid accepted and chosen, and a room forced onto TURN connects.
+6. Terraform needs no change: the server's `image` is a creation attribute that
+   still reads `ubuntu-24.04`. Do not edit it; that replaces the server.
+
+**Rollback.** `hcloud server rebuild --image <snapshot-id> p2party-coturn`
+restores the disk and keeps the addresses. The server then reports the
+snapshot as its image: before the next Terraform apply, check that the plan
+does not replace `hcloud_server.p2party_coturn[0]`.
+
+### Not yet run on the hosts
+
+Locally, on 2026-12-05: the templates rendered by Ansible and validated by
+Caddy 2.11.9 in both worker modes and with the rollback value, a local Caddy
+serving them to the clients in the table, the pinned Caddy installed from
+Caddy's repository and held in an Ubuntu 24.04 VM, and the `deploy.yml` reads
+run there under the pinned Bun (arm64), against a loopback worker and a strict
+Caddy site. Not yet on the hosts:
+
+1. The `caddy_package` and `caddy_config` steps on the signaling host, and a
+   Let's Encrypt issuance or renewal under the strict policy.
+2. The `deploy.yml` reads on the x64 signaling host.
+3. The TLS 1.3 listener check against the live relay, and 0.12.1's relay
+   configuration there.
+4. The move of the relay host to Ubuntu 26.04.
+5. The Cloudflare minimum TLS version (`./deploy/tf plan`, then apply).
 
 ## A failed or interrupted migration
 
@@ -634,9 +834,12 @@ the header rule above declare the fix in three opt-ins, each defaulting to
   the request reaches the bucket. Browsers keep the URL fragment, so an
   invitation's capability survives the redirect. The rule is created disabled;
   the second flag activates it.
-- `manage_frontend_tls_settings`: Always Use HTTPS on and minimum TLS 1.2, as
+- `manage_frontend_tls_settings`: Always Use HTTPS on and minimum TLS 1.3, as
   zone settings, so they apply to every proxied record in the zone, including
   any added after 2026-09-09 (then: apex, www, dev, cdn). Takes effect on apply.
+  Cloudflare chooses the edge certificate (ECDSA P-256 on 2026-12-05) and offers
+  X25519MLKEM768 by default; it also accepts classical X25519, and this
+  setting does not make the hybrid mandatory.
 - `frontend_response_headers_all_app_hosts`: the existing header rule matches
   `p2party.com`, `www.p2party.com` and `dev.p2party.com` instead of the apex
   only. cdn is excluded: it serves SDK files to other sites.
@@ -706,18 +909,18 @@ must show only the change named, apart from drift you have reviewed:
    record and not only the four above. In the dashboard, list the DNS records
    whose proxy status is Proxied and confirm each one can serve HTTPS at the
    edge. In the zone's analytics, check which TLS versions clients of
-   `cdn.p2party.com` use: other sites load the SDK from there, and TLS 1.0 and
-   1.1 clients lose access in step 7. Write down the current Always Use HTTPS
+   `cdn.p2party.com` use: other sites load the SDK from there, and TLS 1.0,
+   1.1 and 1.2 clients lose access in step 7. Write down the current Always Use HTTPS
    and Minimum TLS Version values (SSL/TLS → Edge Certificates); confirm the
    HSTS setting there is off.
 7. In the same change, set `frontend_tls_previous_settings` to the two values
    just recorded and `manage_frontend_tls_settings = true`. Review the two
    `cloudflare_zone_setting` entries and apply the saved plan. Check that
    `http://p2party.com/`, `http://dev.p2party.com/` and `http://cdn.p2party.com/`
-   answer 301 to HTTPS; that a TLS 1.1 handshake to each of the four hostnames
-   is refused (allow legacy ciphers locally, for example
-   `openssl s_client -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0'`, so a local refusal
-   is not mistaken for the server's); and that HTTPS responses on the apex still
+   answer 301 to HTTPS; that a TLS 1.2 handshake to each of the four hostnames
+   is refused (`openssl s_client -tls1_2`, or
+   `tools/check-public-tls.sh fallback p2party.com`, whose P-384 line fails on
+   Cloudflare's certificate); and that HTTPS responses on the apex still
    carry exactly one
    `strict-transport-security: max-age=63072000; includeSubDomains; preload`.
 8. Set `frontend_response_headers_all_app_hosts = true`, plan, apply (the header

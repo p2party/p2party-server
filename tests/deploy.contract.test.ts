@@ -199,7 +199,9 @@ describe("production deployment contract", () => {
     const stop = deploy.indexOf(
       "- name: Stop and disable every signaling worker before migrating",
     );
-    const health = deploy.indexOf('url: "{{ item }}/rpc/health"');
+    const health = deploy.indexOf(
+      "argv: \"{{ read_json.argv + [item ~ '/rpc/health'] }}\"",
+    );
     expect(prepare).toBeGreaterThan(-1);
     expect(preflight).toBeGreaterThan(prepare);
     expect(stop).toBeGreaterThan(preflight);
@@ -640,11 +642,33 @@ describe("production deployment contract", () => {
   });
 
   test("public health is bound to a directly verified desired worker", () => {
-    expect(deploy).toContain(
-      "public_signaling_health.json.serverId in signaling_server_ids",
+    const play = playWithTask(
+      deploy,
+      "Verify Caddy exposes only the expected signaling build",
     );
-    expect(deploy).toContain("use_proxy: false");
-    expect(deploy).toContain("validate_certs: true");
+    expect(
+      task(play, "Verify Caddy exposes only the expected signaling build").vars,
+    ).toEqual({
+      public_health: "{{ public_signaling_health.stdout | from_json }}",
+    });
+    expect(deploy).toContain(
+      "- public_health.serverId in signaling_server_ids",
+    );
+    // The reader verifies the certificate against the host's store and Bun's
+    // own, and goes to the public name directly.
+    expect((play.vars as Raw | undefined)?.read_json).toEqual({
+      argv: ["{{ bun.install_dir }}/bin/bun", "--no-env-file", "run", "-"],
+      stdin:
+        "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../files/read-json.mjs') }}",
+      environment: {
+        NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+        NO_PROXY: "*",
+      },
+    });
+    expect(deploy).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+    expect(readAnsible("files/read-json.mjs")).not.toMatch(
+      /rejectUnauthorized|checkServerIdentity|\btls\s*:/,
+    );
   });
 
   test("the legacy unnumbered cloud-init service is retired and never recreated", () => {
@@ -1192,12 +1216,16 @@ const readAnsible = (path: string) =>
   readFileSync(join(ansibleDir, path), "utf8");
 
 /**
- * Tracked files under deploy/ansible/<prefix>, relative to deploy/ansible,
- * from `git ls-files`. No test lists a directory under deploy/: an ignored
- * vault, inventory or state file sits beside the tracked files in a working
- * tree and must never be read. Fails when git is unavailable.
+ * Tracked files under deploy/ansible/<prefix> with one of the given endings
+ * (YAML by default), relative to deploy/ansible, from `git ls-files`. No test
+ * lists a directory under deploy/: an ignored vault, inventory or state file
+ * sits beside the tracked files in a working tree and must never be read.
+ * Fails when git is unavailable.
  */
-const trackedAnsible = (prefix: string): string[] => {
+const trackedAnsible = (
+  prefix: string,
+  endings: string[] = [".yml", ".yaml"],
+): string[] => {
   const child = Bun.spawnSync(
     ["git", "ls-files", "-z", "--", `deploy/ansible/${prefix}`],
     { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
@@ -1209,11 +1237,11 @@ const trackedAnsible = (prefix: string): string[] => {
   const files = child.stdout
     .toString()
     .split("\0")
-    .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
+    .filter((f) => endings.some((ending) => f.endsWith(ending)))
     .map((f) => f.slice("deploy/ansible/".length));
   if (files.length === 0)
     throw new Error(
-      `git ls-files lists no YAML under deploy/ansible/${prefix}`,
+      `git ls-files lists no ${endings.join(" or ")} file under deploy/ansible/${prefix}`,
     );
   return files;
 };
@@ -1221,6 +1249,8 @@ const localPreflight = () => readAnsible("playbooks/local-preflight.yml");
 const pinnedBunTasks = () => readAnsible("tasks/install-pinned-bun.yml");
 const allVars = Bun.YAML.parse(readAnsible("group_vars/all/vars.yml")) as {
   ansible_core_tested: string;
+  caddy_version: string;
+  tls_require_post_quantum_key_exchange: unknown;
   bun: {
     version: string;
     release_sha512: Record<string, Record<string, string>>;
@@ -1816,5 +1846,247 @@ describe("toolchain pins", () => {
     expect(
       readFileSync(join(repoRoot, ".github", "workflows", "ci.yml"), "utf8"),
     ).not.toMatch(/bun-version:/);
+  });
+});
+
+describe("public TLS", () => {
+  /** The Caddy templates: the signaling host's Caddyfile and its site files. */
+  const caddyTemplates = () =>
+    trackedAnsible("templates/", [".j2"])
+      .filter(
+        (file) =>
+          file === "templates/Caddyfile.j2" || file.endsWith(".caddy.j2"),
+      )
+      .map((file) => ({ file, text: readAnsible(file) }));
+  const policy = [
+    "(p2party_tls) {",
+    "\ttls {",
+    "\t\tprotocols tls1.3",
+    "\t\tcurves {{ 'x25519mlkem768' if tls_require_post_quantum_key_exchange | bool else 'x25519mlkem768 x25519' }}",
+    "\t}",
+    "}",
+  ].join("\n");
+  /** Site addresses opened at the start of a line of a Caddy template. */
+  const siteAddresses = (text: string) =>
+    text.split("\n").filter((line) => /^(?![\s#(]).+ \{$/.test(line));
+  /** Every task of a tracked playbook or task file, blocks expanded. */
+  const tasksOf = (file: string): Raw[] => {
+    const expand = (tasks: Raw[]): Raw[] =>
+      tasks.flatMap((t) => [
+        t,
+        ...["block", "rescue", "always"].flatMap((key) =>
+          Array.isArray(t[key]) ? expand(t[key] as Raw[]) : [],
+        ),
+      ]);
+    return (Bun.YAML.parse(readAnsible(file)) as Raw[]).flatMap((entry) => {
+      const sections = ["pre_tasks", "tasks", "post_tasks", "handlers"].filter(
+        (key) => Array.isArray(entry[key]),
+      );
+      return sections.length > 0
+        ? sections.flatMap((key) => expand(entry[key] as Raw[]))
+        : expand([entry]);
+    });
+  };
+  const imported = (t: PlaybookTask) =>
+    t.import_tasks ?? (t as unknown as Raw)["ansible.builtin.import_tasks"];
+
+  test("one TLS policy is written once and every public site imports it first", () => {
+    const templates = caddyTemplates();
+    expect(templates.map((t) => t.file).sort()).toEqual([
+      "templates/Caddyfile.j2",
+      "templates/proxied-relay.caddy.j2",
+      "templates/rendezvous.caddy.j2",
+    ]);
+    for (const { file, text } of templates) {
+      const owner = file === "templates/Caddyfile.j2";
+      expect(text.split(policy).length - 1, file).toBe(owner ? 1 : 0);
+      expect(
+        text.match(/\btls\s*\{|\bprotocols\b|\bcurves\b/g)?.length ?? 0,
+        file,
+      ).toBe(owner ? 3 : 0);
+    }
+    expect(siteAddresses(caddyfile)).toEqual(["{{ domains.signaling }} {"]);
+    expect(caddyfile).toContain(
+      "{{ domains.signaling }} {\n\timport p2party_tls\n",
+    );
+    const sites = readAnsible("templates/rendezvous.caddy.j2");
+    expect(siteAddresses(sites)).toEqual([
+      "{{ origin | regex_replace('^https://', '') }} {",
+    ]);
+    expect(sites).toContain(
+      "{{ origin | regex_replace('^https://', '') }} {\n    import p2party_tls\n",
+    );
+    // The site file is imported after the policy is defined.
+    expect(
+      caddyfile.indexOf("import /etc/caddy/p2party-sites/*.caddy"),
+    ).toBeGreaterThan(caddyfile.indexOf(policy));
+  });
+
+  test("the policy accepts TLS 1.3 alone, and only the post-quantum hybrid by default", () => {
+    expect(allVars.tls_require_post_quantum_key_exchange).toBe(true);
+    expect(
+      trackedAnsible("").filter((file) =>
+        /^\s*tls_require_post_quantum_key_exchange\s*:/m.test(
+          readAnsible(file),
+        ),
+      ),
+    ).toEqual(["group_vars/all/vars.yml"]);
+    const uncommented = (text: string) =>
+      text
+        .split("\n")
+        .filter((line) => !/^\s*#/.test(line))
+        .join("\n");
+    for (const { file, text } of caddyTemplates())
+      expect(uncommented(text.replace(policy, "")), file).not.toMatch(
+        /tls1\.[012]\b|\bx25519\b|secp(?:256|384|521)r1|\bp(?:256|521)\b/i,
+      );
+  });
+
+  test("certificates use ECDSA P-384 keys", () => {
+    const start = caddyfile.indexOf("\n{\n");
+    const globalBlock = caddyfile.slice(
+      start,
+      caddyfile.indexOf("\n}\n", start),
+    );
+    expect(globalBlock).toContain("\n\tkey_type p384\n");
+    for (const { file, text } of caddyTemplates())
+      expect(text.match(/\bkey_type\b.*/g) ?? [], file).toEqual(
+        file === "templates/Caddyfile.j2" ? ["key_type p384"] : [],
+      );
+  });
+
+  test("no public site asks for an Ed25519 certificate, which every browser engine refuses", () => {
+    for (const { file, text } of caddyTemplates())
+      expect(text, file).not.toMatch(/key_type\s+ed25519/i);
+  });
+
+  test("Caddy is installed at the pinned release, held there, and required before any configuration is rendered", () => {
+    expect(allVars.caddy_version).toMatch(/^\d+\.\d+\.\d+$/);
+    const install = tasksOf("tasks/install-pinned-caddy.yml");
+    expect(
+      install.find((t) => t.name === "Install the pinned Caddy release")?.apt,
+    ).toMatchObject({ name: "caddy={{ caddy_version }}" });
+    expect(
+      install.find((t) => t.name === "Hold Caddy at the pinned release")
+        ?.dpkg_selections,
+    ).toEqual({ name: "caddy", selection: "hold" });
+    expect(readAnsible("tasks/require-pinned-caddy.yml")).toContain(
+      "== 'v' ~ caddy_version",
+    );
+    const required = "Require the pinned Caddy before its configuration";
+    const setup = playWithTask(initialSetup, required);
+    const release = playWithTask(deploy, required);
+    const front = playWithTask(
+      readAnsible("playbooks/rendezvous.yml"),
+      required,
+    );
+    for (const play of [setup, release, front])
+      expect(imported(task(play, required))).toBe(
+        "{{ playbook_dir }}/../tasks/require-pinned-caddy.yml",
+      );
+    expect(position(setup, "Install the pinned release of Caddy")).toBeLessThan(
+      position(setup, required),
+    );
+    expect(position(setup, required)).toBeLessThan(
+      position(setup, "Deploy Caddyfile"),
+    );
+    expect(position(release, required)).toBeLessThan(
+      position(release, "Render the candidate Caddy configuration"),
+    );
+    const policyFirst =
+      "Require the shared TLS policy before a site imports it";
+    expect(position(front, required)).toBeLessThan(
+      position(front, policyFirst),
+    );
+    expect(position(front, policyFirst)).toBeLessThan(
+      position(front, "Install the two Caddy virtual hosts"),
+    );
+    const section = deployReadme.slice(deployReadme.indexOf("## Public TLS"));
+    expect(section).toContain(`Caddy ${allVars.caddy_version}`);
+  });
+
+  test("the Caddy-only rollout tags select the Caddy tasks and nothing else", () => {
+    const tagged = (file: string, tag: string) =>
+      tasksOf(file)
+        .filter((t) => ((t.tags as string[] | undefined) ?? []).includes(tag))
+        .map((t) => t.name);
+    expect(tagged("playbooks/initial-setup.yml", "caddy_package")).toEqual([
+      "Install the pinned release of Caddy",
+      "Require the pinned Caddy before its configuration",
+    ]);
+    expect(tagged("playbooks/initial-setup.yml", "caddy_config")).toEqual([
+      "Require the pinned Caddy before its configuration",
+      "Ensure Caddy's log directory belongs to caddy",
+      "Ensure Caddy's log files exist and belong to caddy",
+      "Deploy Caddyfile",
+      "Keep Caddy's log files owned by caddy after validation",
+    ]);
+    expect(tagged("playbooks/rendezvous.yml", "caddy_config")).toEqual([
+      "Require the pinned Caddy before its configuration",
+      "Count the shared TLS policy in the installed Caddyfile",
+      "Require the shared TLS policy before a site imports it",
+      "Install the two Caddy virtual hosts",
+      "Import the managed services on the running host",
+      "Validate the complete Caddy configuration including any updated import",
+      "Reload Caddy onto the introduction sites",
+    ]);
+  });
+
+  test("Ansible reads the public sites only through the pinned Bun, whose TLS offers the hybrid", () => {
+    const files = [
+      ...trackedAnsible("playbooks/"),
+      ...trackedAnsible("tasks/"),
+    ];
+    // Ansible's `uri` runs on the host's Python (OpenSSL 3.0): loopback only.
+    const uriReads = files.flatMap((file) =>
+      tasksOf(file).flatMap((t) =>
+        Object.entries(t)
+          .filter(([key]) => /^(ansible\.builtin\.)?uri$/.test(key))
+          .map(([, args]) => `${file}: ${String((args as Raw).url)}`),
+      ),
+    );
+    expect(uriReads.length).toBeGreaterThan(0);
+    expect(
+      uriReads.filter((read) => !read.includes(": http://127.0.0.1:")),
+    ).toEqual([]);
+    const shellClients = files.filter((file) =>
+      /\b(curl|wget)\b[^\n]*(domains\.|p2party\.com)/.test(readAnsible(file)),
+    );
+    expect(shellClients).toEqual([]);
+    expect(deploy.match(/argv: "\{\{ read_json\.argv \+ \[/g)?.length).toBe(2);
+  });
+
+  test("TURN over TLS accepts TLS 1.3 only, and each relay playbook checks the running listener", () => {
+    expect(turnserverConfig).toMatch(/^no-tlsv1_2$/m);
+    expect(turnserverConfig).not.toMatch(/^(cipher-list|ec-curve-name)=/m);
+    const check = "Verify that the TLS listener accepts TLS 1.3 only";
+    for (const playbook of [
+      "playbooks/hosted-relay.yml",
+      "playbooks/setup-coturn.yml",
+    ]) {
+      const play = playWithTask(readAnsible(playbook), check);
+      expect(imported(task(play, check)), playbook).toBe(
+        "{{ playbook_dir }}/../tasks/require-coturn-tls13.yml",
+      );
+    }
+    const listener = readAnsible("tasks/require-coturn-tls13.yml");
+    expect(listener).toContain(
+      "handshake -tls1_3 | grep -F 'Protocol version: TLSv1.3'",
+    );
+    expect(listener).toContain(
+      "if handshake -tls1_2 | grep -F 'Protocol version:'; then",
+    );
+    expect(readAnsible("tasks/activate-upstream-coturn.yml")).toContain(
+      "grep -F 'Protocol version: TLSv1.3'",
+    );
+  });
+
+  test("the website's edge refuses TLS 1.2", () => {
+    const edge = readFileSync(
+      join(repoRoot, "deploy/terraform/p2party_frontend_tls.tf"),
+      "utf8",
+    );
+    expect(edge).toMatch(/^\s*min_tls_version\s+=\s+"1\.3"$/m);
+    expect(edge).not.toMatch(/min_tls_version\s+=\s+"1\.[0-2]"/);
   });
 });

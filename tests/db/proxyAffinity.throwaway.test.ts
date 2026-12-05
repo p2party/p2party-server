@@ -84,10 +84,18 @@ beforeAll(async () => {
   const proxyPort = base + WORKERS;
   proxyHost = `127.0.0.1:${String(proxyPort)}`;
 
-  // The production template, rendered for this service.
+  // The production template, rendered for this service, with the deployment's
+  // own TLS setting.
+  const { tls_require_post_quantum_key_exchange } = Bun.YAML.parse(
+    readFileSync(
+      join(repositoryRoot, "deploy/ansible/group_vars/all/vars.yml"),
+      "utf8",
+    ),
+  ) as { tls_require_post_quantum_key_exchange: boolean };
   writeFileSync(
     join(dir, "vars.json"),
     JSON.stringify({
+      tls_require_post_quantum_key_exchange,
       domains: { signaling: "signaling.test", main: "p2party.test" },
       logging: { log_max_size: "10mb", log_retention_days: 1 },
       signaling_instance_ports: [base],
@@ -122,14 +130,18 @@ beforeAll(async () => {
   );
   if (render.exitCode !== 0)
     throw new Error(`ansible template: ${render.stdout.toString()}`);
-  // Local only: plain HTTP on a loopback port, no admin endpoint, a log
-  // directory of its own, and X-Forwarded-For trusted from loopback.
+  // Local only: plain HTTP on a loopback port, so without the public sites'
+  // TLS policy, no admin endpoint, a log directory of its own, and
+  // X-Forwarded-For trusted from loopback.
   const rendered = readFileSync(join(dir, "Caddyfile"), "utf8")
     .replace(
       /^\{\n/m,
       "{\n\tadmin off\n\tauto_https off\n\tservers {\n\t\ttrusted_proxies static 127.0.0.1/32 ::1/128\n\t\tclient_ip_headers X-Forwarded-For\n\t}\n",
     )
-    .replace("signaling.test {", `http://${proxyHost} {`)
+    .replace(
+      "signaling.test {\n\timport p2party_tls\n",
+      `http://${proxyHost} {\n`,
+    )
     .replaceAll("/var/log/caddy/", `${dir}/`)
     .replace(/^import .*$/m, "");
   writeFileSync(join(dir, "Caddyfile"), rendered);

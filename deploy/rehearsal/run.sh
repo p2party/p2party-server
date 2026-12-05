@@ -845,7 +845,8 @@ guest_install_helpers() {
   guest_copy "$SCRIPT_DIR/guest/standins.sh" /tmp/standins.sh
   guest_copy "$SCRIPT_DIR/guest/state.sh" /tmp/state.sh
   guest_copy "$SCRIPT_DIR/guest/fingerprint.sh" /tmp/fingerprint.sh
-  guest_cmd "install -d $GUEST_LIB && install -m 0755 /tmp/standins.sh /tmp/state.sh /tmp/fingerprint.sh $GUEST_LIB/ && rm -f /tmp/standins.sh /tmp/state.sh /tmp/fingerprint.sh"
+  guest_copy "$SCRIPT_DIR/../ansible/files/read-json.mjs" /tmp/read-json.mjs
+  guest_cmd "install -d $GUEST_LIB && install -m 0755 /tmp/standins.sh /tmp/state.sh /tmp/fingerprint.sh $GUEST_LIB/ && install -m 0644 /tmp/read-json.mjs $GUEST_LIB/ && rm -f /tmp/standins.sh /tmp/state.sh /tmp/fingerprint.sh /tmp/read-json.mjs"
 }
 standin() {
   local out="$WORK/tmp/standin-$1.txt" rc=0
@@ -892,13 +893,21 @@ record_rows() {
 }
 
 # Health from the host, through the one forwarded port, with the guest's
-# Caddy CA: what Task Z1's end-to-end run would reach.
+# Caddy CA: what Task Z1's end-to-end run would reach. Read with Bun and the
+# reader deploy.yml uses, since the public sites accept only the post-quantum
+# hybrid key exchange, which macOS's curl does not offer. Bun resolves the
+# *.localhost name to this machine's loopback.
 record_host_health() {
-  local ca="$WORK/tmp/caddy-local-ca.crt" out="$WORK/tmp/host-health.txt"
+  local ca="$WORK/tmp/caddy-local-ca.crt" out="$WORK/tmp/host-health.txt" attempt rc
   guest_cmd "cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt" >"$ca" 2>/dev/null || true
-  curl -fsS --retry 4 --retry-connrefused -m 10 --cacert "$ca" --resolve "$SIGNALING_NAME:$SIGNALING_HOST_PORT:127.0.0.1" \
-    "https://$SIGNALING_NAME:$SIGNALING_HOST_PORT/health" >"$out" 2>&1 || echo "(no answer: curl exit $?)" >>"$out"
-  echo >>"$out"
+  for attempt in 1 2 3 4 5; do
+    rc=0
+    NODE_EXTRA_CA_CERTS="$ca" NO_PROXY='*' bun --no-env-file "$SCRIPT_DIR/../ansible/files/read-json.mjs" \
+      "https://$SIGNALING_NAME:$SIGNALING_HOST_PORT/health" >"$out" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ] || [ "$attempt" -eq 5 ]; then break; fi
+    sleep 2
+  done
+  [ "$rc" -eq 0 ] || echo "(no answer: exit $rc)" >>"$out"
   res_block "From the host, https://$SIGNALING_NAME:$SIGNALING_HOST_PORT/health (127.0.0.1, the guest's Caddy CA):" "$out"
   bun -e 'const [file, version, protocol] = process.argv.slice(1);
     const body = await Bun.file(file).json();
@@ -994,7 +1003,9 @@ apply_standins() {
   # Earlier releases rely on the Ubuntu stand-in. New releases install the
   # supported PostgreSQL major from the signed PGDG repository themselves.
   if [ ! -f "$1/deploy/ansible/files/install-postgresql.sh" ]; then standin postgresql-from-ubuntu; fi
-  standin caddy-from-ubuntu
+  # Likewise Caddy: newer releases install and hold their pinned release from
+  # Caddy's repository, whose TLS policy Ubuntu's older Caddy cannot load.
+  if [ ! -f "$1/deploy/ansible/tasks/install-pinned-caddy.yml" ]; then standin caddy-from-ubuntu; fi
 }
 
 
