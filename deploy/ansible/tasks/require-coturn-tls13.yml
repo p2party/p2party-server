@@ -1,0 +1,29 @@
+# ============================================================================
+# Require TLS 1.3 only on the TURN and STUN TLS listener
+# ============================================================================
+# Imported after the listener has been configured: by playbooks/setup-coturn.yml
+# for the standalone address service (templates/turnserver.conf.j2) and by
+# playbooks/hosted-relay.yml for the supervised relay (src/relay/supervisor.ts).
+# Both configurations carry no-tlsv1_2; this reads what the running listener
+# does. The key exchange is not checked here: the hybrid needs OpenSSL 3.5 on
+# this host and is not required of TURN clients (deploy/README.md, "Public TLS").
+# ============================================================================
+---
+- name: Require the TLS listener to accept TLS 1.3 and refuse TLS 1.2
+  ansible.builtin.shell: |
+    set -eu
+    handshake() {
+      timeout 8 openssl s_client -connect 127.0.0.1:{{ ports.coturn }} -servername {{ domains.turn | quote }} -brief "$@" </dev/null 2>&1 || true
+    }
+    handshake -tls1_3 | grep -F 'Protocol version: TLSv1.3'
+    if handshake -tls1_2 | grep -F 'Protocol version:'; then
+      echo 'The TLS listener accepted TLS 1.2' >&2
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  register: coturn_tls13
+  retries: 4
+  delay: 2
+  until: coturn_tls13.rc == 0
+  changed_when: false

@@ -104,7 +104,7 @@
     - name: Remove retired directives that are now secure defaults
       replace:
         path: /etc/turnserver.conf
-        regexp: '(?m)^[ \t]*(?:no-loopback-peers|no-tlsv1|no-tlsv1_1)[ \t]*(?:=[ \t]*(?:true|yes|on|1)[ \t]*)?(?:#[^\n]*)?(?:\n|$)'
+        regexp: '(?m)^[ \t]*(?:no-loopback-peers|no-tlsv1|no-tlsv1_1|no-dtls)[ \t]*(?:=[ \t]*(?:true|yes|on|1)[ \t]*)?(?:#[^\n]*)?(?:\n|$)'
         replace: ""
       no_log: true
       register: coturn_directives
@@ -123,7 +123,7 @@
         test "$pid" -gt 0
         cmp --silent "/proc/$pid/exe" /usr/bin/turnserver
         test "$(runuser -u turnserver -- /usr/bin/turnserver --version)" = 4.19.2-p2party4
-        timeout 8 openssl s_client -brief -connect 127.0.0.1:443 </dev/null 2>&1 | grep -E 'Protocol version: TLSv1\.[23]'
+        timeout 8 openssl s_client -brief -connect 127.0.0.1:443 </dev/null 2>&1 | grep -F 'Protocol version: TLSv1.3'
         timeout 12 turnutils_stunclient -p 3478 127.0.0.1 2>&1 | grep -F 'UDP reflexive addr'
       args:
         executable: /bin/bash

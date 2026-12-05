@@ -49,6 +49,32 @@ test("the relay role inherits the grant limits and restricted peer ranges", () =
   expect(lookup).not.toContain("static-auth-secret");
 });
 
+test("TURN over TLS accepts TLS 1.3 only and names no curve", () => {
+  const withTls = coturnConfig(
+    {
+      ...settings,
+      P2PARTY_TURN_CERT: "/etc/coturn/fullchain.pem",
+      P2PARTY_TURN_KEY: "/etc/coturn/privkey.pem",
+    },
+    relayConfig(settings),
+    true,
+    "/tmp/test-relay",
+  ).text.split("\n");
+  expect(withTls).toContain("tls-listening-port=58682");
+  expect(withTls).toContain("no-tlsv1_2");
+  expect(
+    withTls.filter((line) => /^(tlsv1|ec-curve-name|cipher-list)/.test(line)),
+  ).toEqual([]);
+  const withoutTls = coturnConfig(
+    settings,
+    relayConfig(settings),
+    true,
+    "/tmp/test-relay",
+  ).text.split("\n");
+  expect(withoutTls).toContain("no-tls");
+  expect(withoutTls).not.toContain("no-tlsv1_2");
+});
+
 const binary = process.env.P2PARTY_TEST_COTURN_BINARY;
 test.skipIf(!binary)(
   "only the supervised child owning this listener can issue grants",

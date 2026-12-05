@@ -53,11 +53,16 @@ export function coturnConfig(
     "alt-tls-listening-port=0",
     listen && "listening-ip=" + listen,
     relayIp && "relay-ip=" + relayIp,
+    // TURN over TLS accepts TLS 1.3 only. No curve is named, so the key
+    // exchange is OpenSSL's own preference: the post-quantum hybrid
+    // X25519MLKEM768 first where the host's OpenSSL is 3.5 or later, and
+    // classical X25519 for a client without it.
     cert && key
       ? [
           "tls-listening-port=" + tlsPort,
           "cert=" + configValue(cert),
           "pkey=" + configValue(key),
+          "no-tlsv1_2",
         ].join("\n")
       : "no-tls",
     "no-dtls",
