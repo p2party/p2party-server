@@ -633,6 +633,23 @@ starts, and run all workers under one database role. A 0.2.0 worker counts
 another as live only through its named PostgreSQL session, which 0.1.4 does not
 open, so it would clear a running 0.1.4 worker's routing claims.
 
+## Database backups
+
+Signaling protocol 8 keeps its doors in four UNLOGGED tables: `Door`, `DoorKnock`, `DoorAdmission` and `DoorSignal` (`prisma/migrations/20261206000000_door_tables`). PostgreSQL writes them to no WAL. A replica, a WAL archive and a physical base backup (`pg_basebackup`) therefore never hold them, and crash recovery empties them. A logical dump copies their rows unless it is told not to, so every dump of the signaling database passes `--no-unlogged-table-data`:
+
+```sh
+pg_dump --no-unlogged-table-data --format=custom \
+  --file="p2party-$(date -u +%F).dump" "$DATABASE_URL"
+```
+
+The dump still creates the four tables, empty. A restore needs nothing more: each holder's worker registers its doors again within five seconds (`src/door/registry.ts`). A dump made without the flag holds door tags, door keys, worker host names and socket session ids from the last two minutes. Treat it as a log and delete it.
+
+No door table names a locator. A door is keyed by an HMAC-SHA-512 of its locator under a key derived from `DOOR_TAG_SECRET` (`vault_door_tag_secret`) and the UTC day, and rows of an earlier day are swept. Keep that secret out of the backup storage: a dump together with the secret could test a guessed locator.
+
+### Before deploying 0.13.0
+
+Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. Without it the server derives the tags from `DATABASE_URL` and warns at start. The migration `20261206000000_door_tables` creates the four tables. Like every migration, it runs with every worker stopped.
+
 ## Database trust
 
 For a release on an already provisioned database, run `./deploy/deploy.sh --application-only` from the repository root. The signaling service authenticates the private database IP against its installed, root-owned CA and requires at least 30 days of validity on the CA and leaf. It checks the release's Prisma migration status with the service credentials before stopping any worker. Pending or failed Prisma migrations require the full deployment. The ledger still applies its own transactional, genesis-pinned schema at startup. Database host administration and certificate renewal use the full deployment or the provisioning playbook.

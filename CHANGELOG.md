@@ -2,14 +2,23 @@
 
 ## [0.13.0-pre] — unreleased
 
-Signaling protocol 8 adds door mode: the words-and-PIN door of a one room. One member's socket holds the door. Arrivals knock, and the server relays the PIN handshake between the two sockets. The server stores nothing beyond the holder's socket and the door's key in memory: no member list, no database row and no locator in any log. [Protocol 8](README.md#protocol-8-the-words-and-pin-door)
+**Breaking at the site's cutover.** This release adds signaling protocol 8, the words-and-PIN door of a one room. A final commit, marked for the cutover, removes protocol 7: from then on SDK 0.23.0 and every protocol-7 client are refused with the version close (1003), and the protocol-7 room tables are dropped. Until then a socket opened on `/ws?protocol=8` speaks protocol 8 and every other socket speaks protocol 7. [Protocol 8](README.md#protocol-8-the-words-and-pin-door)
 
-- A socket opened on `/ws?protocol=8` speaks protocol 8 until the site's cutover. Every other socket still speaks protocol 7 for SDK 0.23.0. Protocol-8 login is protocol 7's challenge and proof, and it writes nothing to PostgreSQL.
-- `doorOpen` registers a room's locator under an Ed25519 door key whose proof binds this socket's login. The rules: `doorHeld` for another key, a swap with `replace` for the same key, 120 s of grace after the holder's socket closes, and `doorClose` forgets the door at once. A socket holds at most 16 doors.
-- `doorKnock` reaches the holder, on this worker or on a sibling over the Unix-socket links of 0.12.0. `doorFrame` and `doorEnd` are relayed between the two sockets: 64 frames and 256 KiB each way, 16 KiB a frame, 60 s a knock.
-- Online-guess limits: 10 knocks a minute per source and 60 per /24 or /48. Every knock that reached a holder counts as a refusal unless the holder accepted it (`doorAccept`) and it ended with `done`, so leaving before the answer counts like a wrong PIN. After 3 refusals in 10 minutes a source waits 500 ms × 2^(n−3), up to 5 minutes. A door takes 4 knocks at once and 30 a minute.
-- A door session's relay grants are counted per door, under an HMAC of its locator. They are open only to the door's holder and to an arrival its holder accepted, checked at every request, while the door at that locator keeps the key the arrival was accepted under.
-- The protocol-7 room mesh is unchanged on protocol-7 sockets. The commit marked for the site's cutover removes it, so that release serves protocol 8 only.
+- One member's socket holds a room's door. `doorOpen` registers the room's locator under an Ed25519 door key whose proof binds this socket's login. Arrivals knock, and the server relays the PIN handshake between the two sockets: 64 frames and 256 KiB each way, 16 KiB a frame, 60 s a knock. The holder's `doorAccept` records a successful PIN handshake.
+- Door state lives in four new UNLOGGED tables, `Door`, `DoorKnock`, `DoorAdmission` and `DoorSignal`: no WAL, no replica, no base backup, emptied by crash recovery. A door's row is keyed by HMAC-SHA-512 of its locator under a key derived daily from the new `DOOR_TAG_SECRET`. No table and no log names a locator, and the server keeps no member list. The unique key settles registration races. Every registration gets a new instance id, so a close, a handoff or a takeover after a crash voids the knocks and admissions of the instance before. A worker that dies stops renewing its doors, which then enter the 120-s grace that only their keys can reclaim.
+- A knock reaches the holder's worker over the sibling link on one host, or through a `DoorSignal` row and a `NOTIFY` on `door_<SERVER_ID>` across hosts. Two signaling hosts sharing one database now serve one set of doors.
+- Online-guess limits, counted in worker memory: 10 knocks a minute per source and 60 per /24 or /48. Every knock that reached a holder counts as a refusal unless the holder accepted it and it ended with `done`, so leaving before the answer counts like a wrong PIN. After 3 refusals in 10 minutes a source waits 500 ms × 2^(n−3), up to 5 minutes. A door takes 4 knocks at once and 30 a minute.
+- A door session's relay grants are counted under the door's day tag. Only the door's holder and an arrival its holder accepted may draw on them, checked against the door's current instance at every request.
+
+### Migration
+
+`20261206000000_door_tables` creates the four UNLOGGED tables. It can run again after an interruption.
+
+### Deployment
+
+- Set `vault_door_tag_secret` (at least 32 bytes, the same for every host sharing the database). `signaling.env.j2` writes it as `DOOR_TAG_SECRET`.
+- Every logical dump passes `pg_dump --no-unlogged-table-data`. [Database backups](deploy/README.md#database-backups)
+- Each worker opens one more PostgreSQL connection, for its door channel.
 
 ## [0.12.2] — unreleased
 
