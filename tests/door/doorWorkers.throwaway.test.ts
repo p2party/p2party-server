@@ -54,40 +54,24 @@ const on = async (i: number, address = ip()) => {
 };
 
 interface Counts {
-  doors: number;
-  grace: number;
-  remote: number;
-  remoteGrace: number;
+  holdings: number;
   knocks: number;
+  sockets: number;
 }
 const counts = async (i: number): Promise<Counts> =>
   (await (
     await fetch(`http://127.0.0.1:${String(service!.port + i)}/test/doors`)
   ).json()) as Counts;
 
-/**
- * Run `action`, then wait until worker `i` has heard of one more door held
- * on another worker (`held`) or one more grace (`grace`).
- */
-const announced = async <T>(
-  i: number,
-  kind: "held" | "grace",
-  action: () => Promise<T>,
-  ms = 5_000,
-): Promise<T> => {
-  const read = async () => {
-    const c = await counts(i);
-    return kind === "held" ? c.remote - c.remoteGrace : c.remoteGrace;
-  };
-  const before = await read();
-  const result = await action();
-  const deadline = Date.now() + ms;
-  while ((await read()) <= before) {
-    if (Date.now() > deadline) throw new Error(`no ${kind} announced`);
-    await Bun.sleep(10);
-  }
-  return result;
-};
+/** Doors in their grace, as the database holds them. */
+const graces = async (): Promise<number> =>
+  Number(
+    (
+      await database!.client.query(
+        `SELECT count(*) AS n FROM "Door" WHERE "graceUntil" IS NOT NULL`,
+      )
+    ).rows[0].n,
+  );
 
 describeWithThrowawayPostgres("door mode across three workers", () => {
   beforeAll(async () => {
@@ -120,22 +104,9 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
         if (attempt > 400) throw new Error(`worker ${String(i)} never served`);
         await Bun.sleep(50);
       }
-    // Every worker links to every other one: a door opened on worker 0 is
-    // announced to both others.
-    const probe = await on(0);
-    await announced(
-      1,
-      "held",
-      () =>
-        announced(
-          2,
-          "held",
-          () => openDoor(probe, newLocator(), newDoorKey()),
-          15_000,
-        ),
-      15_000,
-    );
-    probe.close();
+    // Let the sibling links form; door traffic takes the database until
+    // they do, so nothing here depends on it.
+    await Bun.sleep(500);
   }, 90_000);
 
   afterAll(async () => {
@@ -147,9 +118,7 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
   test("R4.3: the holder on worker 1 admits an arrival on worker 2, with no PendingSignal row", async () => {
     const holder = await on(1);
     const locator = newLocator();
-    const opened = await announced(2, "held", () =>
-      announced(0, "held", () => openDoor(holder, locator, newDoorKey())),
-    );
+    const opened = await openDoor(holder, locator, newDoorKey());
     expect(opened.type).toBe("doorOpened");
     const door = serveDoor(holder, "4321");
     const arrival = await on(2);
@@ -165,7 +134,7 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
   test("a wrong PIN across workers is refused and counted on the arrival's worker", async () => {
     const holder = await on(1);
     const locator = newLocator();
-    await announced(2, "held", () => openDoor(holder, locator, newDoorKey()));
+    await openDoor(holder, locator, newDoorKey());
     const door = serveDoor(holder, "4321");
     const arrival = await on(2);
     for (let i = 0; i < 3; i++)
@@ -181,7 +150,7 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
     const key = newDoorKey();
     const locator = newLocator();
     const first = await on(1);
-    await announced(2, "held", () => openDoor(first, locator, key));
+    await openDoor(first, locator, key);
     // Graceful: the next member opens with replace on another worker.
     const second = await on(2);
     const started = performance.now();
@@ -196,12 +165,13 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
 
     // Socket lost: during the grace a squatter on worker 0 is held off, the
     // certified key on worker 1 takes the door back.
-    await announced(1, "grace", () =>
-      announced(0, "grace", async () => {
-        second.close();
-        await second.closedAt;
-      }),
-    );
+    const before = await graces();
+    second.close();
+    await second.closedAt;
+    for (let i = 0; (await graces()) <= before; i++) {
+      if (i > 200) throw new Error("no grace");
+      await Bun.sleep(10);
+    }
     const squatter = await on(0);
     const held = await openDoor(squatter, locator, newDoorKey());
     expect(held.type).toBe("doorHeld");
@@ -217,7 +187,7 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
   test("the arrival's socket closing ends the knock on the holder's worker", async () => {
     const holder = await on(1);
     const locator = newLocator();
-    await announced(2, "held", () => openDoor(holder, locator, newDoorKey()));
+    await openDoor(holder, locator, newDoorKey());
     const arrival = await on(2);
     const knockId = sendKnock(arrival, locator);
     await holder.next(forKnock(knockId, "doorKnocked"));

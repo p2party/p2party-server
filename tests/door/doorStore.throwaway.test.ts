@@ -1,0 +1,272 @@
+/**
+ * The door table's rules in PostgreSQL (src/door/store.ts, migration
+ * 20261206000000_door_tables): unlogged tables, one row per door settled by
+ * the unique key, instances that void earlier knocks and admissions, the
+ * daily key, and what a crash of the database leaves.
+ */
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import pg from "pg";
+
+import { DOOR_STALE_MS, DoorStore } from "../../src/door/store";
+import { DoorTags } from "../../src/door/tags";
+import {
+  describeWithThrowawayPostgres,
+  freshDatabase,
+  type ThrowawayDatabase,
+} from "../db/throwawayPostgres";
+
+const TABLES = ["Door", "DoorKnock", "DoorAdmission", "DoorSignal"];
+let database: ThrowawayDatabase | undefined;
+let pool: pg.Pool;
+let store: DoorStore;
+const tags = new DoorTags(randomBytes(32));
+const DAY = 20_427;
+const locator = () => randomBytes(64).toString("hex");
+const key = () => randomBytes(32).toString("base64url");
+const holder = () => ({
+  worker: randomUUID(),
+  host: "test-host",
+  socket: randomUUID(),
+});
+const knockId = () => randomBytes(16).toString("base64url");
+
+/** Knock, accept and end with done: the arrival `socket` is admitted. */
+const admit = async (tag: Buffer, instance: string, socket: string) => {
+  const id = knockId();
+  expect(await store.insertKnock(id, tag, instance, randomUUID(), socket)).toBe(
+    true,
+  );
+  expect(await store.accept(id, instance)).toBe(true);
+  const finished = await store.finishKnock(id);
+  expect(finished?.accepted).toBe(true);
+  await store.admit(socket, finished!.tag, finished!.instance);
+};
+
+const rows = async (table: string) =>
+  Number((await pool.query(`SELECT count(*) AS n FROM "${table}"`)).rows[0].n);
+
+describeWithThrowawayPostgres("the door table", () => {
+  beforeAll(async () => {
+    database = await freshDatabase();
+    pool = new pg.Pool({ connectionString: database.url, max: 32 });
+    store = new DoorStore(pool);
+  }, 60_000);
+  afterAll(async () => {
+    await pool?.end();
+    await database?.drop();
+  });
+
+  test("every door table is UNLOGGED", async () => {
+    const { rows: found } = await pool.query<{
+      relname: string;
+      relpersistence: string;
+    }>(
+      `SELECT relname, relpersistence FROM pg_class
+       WHERE relname = ANY($1) AND relkind = 'r'`,
+      [TABLES],
+    );
+    expect(found.map((r) => r.relname).sort()).toEqual([...TABLES].sort());
+    for (const row of found) expect(row.relpersistence).toBe("u");
+  });
+
+  test("a race of twenty registrations leaves exactly one door, and admissions bind to it", async () => {
+    const tag = tags.tag(locator(), DAY);
+    const keys = Array.from({ length: 20 }, key);
+    const outcomes = await Promise.all(
+      keys.map((k) => store.register(tag, DAY, k, holder(), false)),
+    );
+    const opened = outcomes.filter((o) => o.kind === "opened");
+    expect(opened).toHaveLength(1);
+    const { rows: doors } = await pool.query(
+      `SELECT "instanceId", "key" FROM "Door" WHERE "locatorTag" = $1`,
+      [tag],
+    );
+    expect(doors).toHaveLength(1);
+    const winner = keys[outcomes.findIndex((o) => o.kind === "opened")];
+    for (const outcome of outcomes)
+      if (outcome.kind === "held") expect(outcome.key).toBe(winner);
+    const instance = (opened[0] as { instance: string }).instance;
+    expect(doors[0].instanceId).toBe(instance);
+    const arrival = randomUUID();
+    await admit(tag, instance, arrival);
+    expect(await store.relayTag(arrival, DAY)).toBe(tag.toString("hex"));
+  });
+
+  test("a losing registration revokes nothing", async () => {
+    const tag = tags.tag(locator(), DAY);
+    const first = holder();
+    const opened = await store.register(tag, DAY, key(), first, false);
+    if (opened.kind !== "opened") throw new Error("not opened");
+    const arrival = randomUUID();
+    await admit(tag, opened.instance, arrival);
+    // Another key, with and without replace: held, and nothing changes.
+    for (const replace of [false, true])
+      expect(
+        (await store.register(tag, DAY, key(), holder(), replace)).kind,
+      ).toBe("held");
+    expect(await store.relayTag(arrival, DAY)).toBe(tag.toString("hex"));
+    expect(await store.relayTag(first.socket, DAY)).toBe(tag.toString("hex"));
+    expect((await store.route(tag))?.instance).toBe(opened.instance);
+  });
+
+  test("a takeover by the same key makes a new instance: the old one's knocks and admissions are void", async () => {
+    const tag = tags.tag(locator(), DAY);
+    const doorKey = key();
+    const first = await store.register(tag, DAY, doorKey, holder(), false);
+    if (first.kind !== "opened") throw new Error("not opened");
+    const admitted = randomUUID();
+    await admit(tag, first.instance, admitted);
+    // A knock that read the old instance before the handoff.
+    const late = knockId();
+    const lateArrival = randomUUID();
+    expect(
+      await store.insertKnock(
+        late,
+        tag,
+        first.instance,
+        randomUUID(),
+        lateArrival,
+      ),
+    ).toBe(true);
+
+    // Without replace the same key is held; with it, the door moves.
+    const successor = holder();
+    expect(
+      (await store.register(tag, DAY, doorKey, successor, false)).kind,
+    ).toBe("held");
+    const second = await store.register(tag, DAY, doorKey, successor, true);
+    if (second.kind !== "opened") throw new Error("not taken over");
+    expect(second.instance).not.toBe(first.instance);
+    expect(second.replaced?.instance).toBe(first.instance);
+
+    // The old instance's admission and knock are void.
+    expect(await store.relayTag(admitted, DAY)).toBeUndefined();
+    expect(await store.accept(late, first.instance)).toBe(false);
+    expect((await store.finishKnock(late))?.accepted).toBe(false);
+    // The new holder is eligible; a new arrival it admits is too.
+    expect(await store.relayTag(successor.socket, DAY)).toBe(
+      tag.toString("hex"),
+    );
+    const fresh = randomUUID();
+    await admit(tag, second.instance, fresh);
+    expect(await store.relayTag(fresh, DAY)).toBe(tag.toString("hex"));
+  });
+
+  test("the grace: only the same key until it ends, then any key; a close forgets at once", async () => {
+    const tag = tags.tag(locator(), DAY);
+    const doorKey = key();
+    const first = await store.register(tag, DAY, doorKey, holder(), false);
+    if (first.kind !== "opened") throw new Error("not opened");
+    await store.startGrace(first.instance);
+    expect(await store.route(tag)).toBeUndefined();
+    const squatter = await store.register(tag, DAY, key(), holder(), true);
+    expect(squatter).toEqual({ kind: "held", key: doorKey });
+    const back = await store.register(tag, DAY, doorKey, holder(), false);
+    expect(back.kind).toBe("opened");
+    if (back.kind !== "opened") return;
+    expect(back.replaced).toBeUndefined();
+    // A grace that ended: any key.
+    await store.startGrace(back.instance);
+    await pool.query(
+      `UPDATE "Door" SET "graceUntil" = now() - interval '1 second' WHERE "locatorTag" = $1`,
+      [tag],
+    );
+    expect((await store.register(tag, DAY, key(), holder(), false)).kind).toBe(
+      "opened",
+    );
+    // doorClose: gone at once, so any key opens.
+    const current = await store.route(tag);
+    await store.close(current!.instance);
+    expect((await store.register(tag, DAY, key(), holder(), false)).kind).toBe(
+      "opened",
+    );
+  });
+
+  test("a worker that stops renewing its rows (it crashed) leaves a grace its holder reclaims", async () => {
+    const tag = tags.tag(locator(), DAY);
+    const doorKey = key();
+    const crashed = await store.register(tag, DAY, doorKey, holder(), false);
+    if (crashed.kind !== "opened") throw new Error("not opened");
+    await pool.query(
+      `UPDATE "Door" SET "seenAt" = now() - $2::interval WHERE "locatorTag" = $1`,
+      [tag, `${String(DOOR_STALE_MS + 1_000)} milliseconds`],
+    );
+    await store.sweep(DAY);
+    expect(await store.route(tag)).toBeUndefined();
+    expect((await store.register(tag, DAY, key(), holder(), false)).kind).toBe(
+      "held",
+    );
+    const reclaimed = await store.register(tag, DAY, doorKey, holder(), false);
+    expect(reclaimed.kind).toBe("opened");
+    // A live worker's heartbeat keeps its row out of the sweep.
+    if (reclaimed.kind !== "opened") return;
+    expect((await store.heartbeat([reclaimed.instance])).size).toBe(0);
+    await store.sweep(DAY);
+    expect((await store.route(tag))?.instance).toBe(reclaimed.instance);
+  });
+
+  test("the daily key: yesterday's rows match no tag and are swept", async () => {
+    const room = locator();
+    const yesterday = tags.tag(room, DAY);
+    const opened = await store.register(yesterday, DAY, key(), holder(), false);
+    if (opened.kind !== "opened") throw new Error("not opened");
+    const arrival = randomUUID();
+    await admit(yesterday, opened.instance, arrival);
+    const today = tags.tag(room, DAY + 1);
+    expect(today).not.toEqual(yesterday);
+    expect(await store.route(today)).toBeUndefined();
+    expect(await store.relayTag(arrival, DAY + 1)).toBeUndefined();
+    await store.sweep(DAY + 1);
+    const { rows: left } = await pool.query(
+      `SELECT 1 FROM "Door" WHERE "day" <= $1`,
+      [DAY],
+    );
+    expect(left).toHaveLength(0);
+    expect(await rows("DoorAdmission")).toBe(0);
+    // The holder registers again under today's tag.
+    expect(
+      (await store.register(today, DAY + 1, key(), holder(), false)).kind,
+    ).toBe("opened");
+  });
+
+  test("after a crash of the database (TRUNCATE, as recovery does to UNLOGGED tables) nothing remains", async () => {
+    const tag = tags.tag(locator(), DAY + 1);
+    const opened = await store.register(tag, DAY + 1, key(), holder(), false);
+    if (opened.kind !== "opened") throw new Error("not opened");
+    await admit(tag, opened.instance, randomUUID());
+    await store.insertKnock(
+      knockId(),
+      tag,
+      opened.instance,
+      randomUUID(),
+      randomUUID(),
+    );
+    await store.signal(randomUUID(), randomUUID(), "[]");
+    for (const table of TABLES) expect(await rows(table)).toBeGreaterThan(0);
+    await pool.query(`TRUNCATE ${TABLES.map((t) => `"${t}"`).join(", ")}`);
+    for (const table of TABLES) expect(await rows(table)).toBe(0);
+    // The holder's worker finds its row missing at its next heartbeat and
+    // registers again: a new instance, so nothing from before is valid.
+    expect([...(await store.heartbeat([opened.instance]))]).toEqual([
+      opened.instance,
+    ]);
+  });
+
+  test("signals are queued per worker and drained in order", async () => {
+    const target = randomUUID();
+    const source = randomUUID();
+    for (let i = 0; i < 5; i++)
+      await store.signal(target, source, JSON.stringify(["F", String(i)]));
+    const drained = await store.drain(target);
+    expect(drained.map((d) => JSON.parse(d.payload)[1])).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+    expect(drained.every((d) => d.sourceWorker === source)).toBe(true);
+    expect(await store.drain(target)).toEqual([]);
+  });
+});

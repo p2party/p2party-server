@@ -1,10 +1,16 @@
 /**
  * What a door leaves behind (08-one-room-spec.md, section 2.3, and acceptance
- * test R4.2): no row in PostgreSQL outside the relay grants, no locator in any
- * log or any table, and nothing in the worker's memory 121 s after the holder
- * leaves. The last check waits the real grace of 120 s.
+ * test R4.2 as the owner revised it on 5 December: door state lives in
+ * PostgreSQL's UNLOGGED tables). Rows are written only to the four door
+ * tables, all UNLOGGED, and to the relay grants; no form of the locator
+ * appears in any table, any line the worker wrote, or, when
+ * P2PARTY_TEST_POSTGRES_LOG names the throwaway server's log file, in
+ * PostgreSQL's own log with every statement and its parameters logged; and
+ * after the holder leaves, the grace ends and the sweep runs, the door
+ * tables and the worker's maps are empty. That wait is real: 120 s.
  */
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import {
@@ -94,6 +100,13 @@ const forms = (locator: string): string[] => {
 describeWithThrowawayPostgres("what a door leaves behind", () => {
   beforeAll(async () => {
     database = await freshDatabase();
+    // Every statement the worker sends, with its parameters, in the server log.
+    await database.client.query(
+      `ALTER DATABASE "${database.name}" SET log_statement = 'all'`,
+    );
+    await database.client.query(
+      `ALTER DATABASE "${database.name}" SET log_parameter_max_length = -1`,
+    );
     worker = await startSignalingWorker(
       database.url,
       { P2PARTY_TEST_HOOKS: "1" },
@@ -106,7 +119,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     await database?.drop();
   });
 
-  test("R4.2: ten knocks write no row; no locator in any log or table; nothing left 121 s after the holder leaves", async () => {
+  test("R4.2: ten knocks write only UNLOGGED door rows; no locator in any table or log; nothing left after the grace", async () => {
     const db = database!;
     const inserted = await countInserts(db, await tables(db));
     const counts = async () =>
@@ -163,14 +176,37 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     await holder.closedAt;
     const leftAt = Date.now();
     await Bun.sleep(200);
-    expect(await counts()).toMatchObject({ doors: 0, grace: 1, knocks: 0 });
+    expect(await counts()).toEqual({ holdings: 0, knocks: 0, sockets: 0 });
 
-    // PostgreSQL: no row inserted anywhere outside p2party_relay.
+    // PostgreSQL: rows only in the UNLOGGED door tables (and relay grants).
     await Bun.sleep(1_000);
     const rows = await inserted();
+    const doorTables = [
+      "public.Door",
+      "public.DoorKnock",
+      "public.DoorAdmission",
+      "public.DoorSignal",
+    ];
     expect(
-      rows.filter((row) => !row.name.startsWith("p2party_relay.")),
+      rows
+        .map((row) => row.name)
+        .filter(
+          (name) =>
+            !doorTables.includes(name) && !name.startsWith("p2party_relay."),
+        ),
     ).toEqual([]);
+    expect(rows.map((row) => row.name)).toContain("public.Door");
+    const { rows: persistence } = await db.client.query<{ p: string }>(
+      `SELECT DISTINCT relpersistence AS p FROM pg_class
+       WHERE relname IN ('Door', 'DoorKnock', 'DoorAdmission', 'DoorSignal')
+         AND relkind = 'r'`,
+    );
+    expect(persistence).toEqual([{ p: "u" }]);
+    // The door, in its grace, is the only row left.
+    const { rows: doorsLeft } = await db.client.query(
+      `SELECT "graceUntil" IS NOT NULL AS grace FROM "Door"`,
+    );
+    expect(doorsLeft).toEqual([{ grace: true }]);
 
     // No form of the locator in any table or any line the worker wrote.
     const dump = await everyRow(db);
@@ -182,17 +218,32 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     // The worker did write lines (connects, disconnects), so the grep read
     // something.
     expect(worker!.lines.length).toBeGreaterThan(0);
+    // PostgreSQL's own log, every statement and parameter of this database.
+    const serverLog = process.env.P2PARTY_TEST_POSTGRES_LOG;
+    if (serverLog) {
+      const log = readFileSync(serverLog, "utf8");
+      expect(log).toContain('INSERT INTO "DoorKnock"');
+      for (const form of forms(locator)) expect(log.includes(form)).toBe(false);
+    }
 
-    // 121 s after the holder left, the door and grace maps are empty.
+    // After the grace and the next sweep (every 5 s), the door tables are
+    // empty, and so are the worker's maps.
     await Bun.sleep(Math.max(0, leftAt + 121_000 - Date.now()));
-    expect(await counts()).toEqual({
-      doors: 0,
-      grace: 0,
-      remote: 0,
-      remoteGrace: 0,
-      knocks: 0,
-      sockets: 0,
-    });
+    const empty = async () =>
+      Number(
+        (
+          await db.client.query(
+            `SELECT (SELECT count(*) FROM "Door") + (SELECT count(*) FROM "DoorKnock")
+               + (SELECT count(*) FROM "DoorAdmission") + (SELECT count(*) FROM "DoorSignal") AS n`,
+          )
+        ).rows[0].n,
+      ) === 0;
+    for (let i = 0; !(await empty()); i++) {
+      if (i > 120) throw new Error("door rows left after the grace");
+      await Bun.sleep(100);
+    }
+    expect(Date.now() - leftAt).toBeLessThan(130_000);
+    expect(await counts()).toEqual({ holdings: 0, knocks: 0, sockets: 0 });
     const after = worker!.lines.join("\n");
     for (const form of forms(locator)) expect(after.includes(form)).toBe(false);
   }, 180_000);
