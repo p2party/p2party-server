@@ -438,11 +438,13 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
   // here: an eligible socket is refused for capacity (`relay_busy`) when it
   // reaches the grants, an ineligible one before, with `invalid_account`,
   // and nothing is counted against the door's grants for it.
-  test("only a holder, or an arrival the holder accepted or a door admitted, may ask for the door's relay grants", async () => {
+  test("only an arrival the holder accepted or a door admitted, and a holder while it lets one in, may ask for the door's relay grants", async () => {
     const holder = await login();
     const locator = newLocator();
     await openDoor(holder, locator, newDoorKey());
-    expect((await relayRequest(holder)).code).toBe("relay_busy");
+    // A holder nobody is entering gets nothing (security review of 6
+    // December, H1).
+    expect((await relayRequest(holder)).code).toBe("invalid_account");
 
     // Pending: knocked, the holder has not accepted.
     const pending = await login();
@@ -451,13 +453,16 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
     sendFrame(pending, knockId, 0, Buffer.alloc(64));
     await holder.next(forKnock(knockId, "doorFrame"));
     expect((await relayRequest(pending)).code).toBe("invalid_account");
-    // Accepted: eligible while the knock lasts and after it ends with done.
+    // Accepted: eligible while the knock lasts and after it ends with done;
+    // its holder only while the knock lasts.
     sendAccept(holder, knockId);
     await Bun.sleep(50);
     expect((await relayRequest(pending)).code).toBe("relay_busy");
+    expect((await relayRequest(holder)).code).toBe("relay_busy");
     sendEnd(pending, knockId, "done");
     await holder.next(forKnock(knockId, "doorEnd"));
     expect((await relayRequest(pending)).code).toBe("relay_busy");
+    expect((await relayRequest(holder)).code).toBe("invalid_account");
 
     // Refused.
     const refused = await login();
@@ -479,7 +484,7 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
     }
 
     // The door closes (a one-use link's door does so once it admitted its
-    // guest): the holder is no longer eligible, the admitted arrival stays
+    // guest): the holder stays ineligible, the admitted arrival stays
     // eligible while its socket is open.
     await closeDoor(holder, locator);
     expect((await relayRequest(holder)).code).toBe("invalid_account");

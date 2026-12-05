@@ -13,12 +13,18 @@
  *   know membership, so a socket that proves the door key may take the door
  *   over, but the holder it displaced is always told `doorReplaced` (the SDK
  *   reads one it did not ask for as a squat and rotates the door), and a
- *   socket that closed before its registration displaces nobody.
+ *   socket that closed before its registration displaces nobody;
+ *
+ * and of 6 December, L1 and L2: workers whose clocks are off by far more
+ * than two seconds keep PostgreSQL's day (clock.ts) and sweep nothing early,
+ * and a doorOpen whose registration is written as the day turns carries the
+ * door into the new day at once.
  */
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import pg from "pg";
 
+import { DoorClock } from "../../src/door/clock";
 import type { DoorServerFrame } from "../../src/door/protocol";
 import {
   DoorRegistry,
@@ -242,11 +248,14 @@ describeWithThrowawayPostgres(
         knockId: lateId,
       });
       // The holder accepts it after midnight: the door kept its instance,
-      // so the knock admits its arrival.
+      // so the knock counts. While it is open its holder may draw on the
+      // relay too; once it ends with done, only its arrival, admitted.
+      await holderWorker.accept(holder, lateId);
+      expect(await holderWorker.relayRole(holder)).toBe("holder");
       await holderWorker.end(holder, lateId, "done");
       await settle();
       expect(await arrivalWorker.relayRole(late)).toBe("arrival");
-      expect(await holderWorker.relayRole(holder)).toBe("holder");
+      expect(await holderWorker.relayRole(holder)).toBeUndefined();
       expect(await arrivalWorker.relayRole(early)).toBe("arrival");
     });
 
@@ -403,6 +412,121 @@ describeWithThrowawayPostgres(
       expect((await holderWorker.open(socket(), room, key, false)).kind).toBe(
         "opened",
       );
+    });
+
+    test("L2: a doorOpen that straddles midnight carries itself into the new day before its doorOpened", async () => {
+      const clock = { now: MIDNIGHT - 100 };
+      // The registration is written as the day turns.
+      class Straddling extends DoorStore {
+        override async register(...args: Parameters<DoorStore["register"]>) {
+          const outcome = await super.register(...args);
+          clock.now = MIDNIGHT + 100;
+          return outcome;
+        }
+      }
+      const worker = new DoorRegistry(
+        W1,
+        new Straddling(pool),
+        tags,
+        () => clock.now,
+      );
+      const room = locator();
+      const key = doorKey();
+      const holder = socket();
+      expect(await worker.open(holder, room, key, false)).toEqual({
+        kind: "opened",
+      });
+      // Before any heartbeat: the new day's tag is the same door, so no other
+      // key can take it, and a knock with it reaches the holder.
+      const yesterday = await store.route(tags.tag(room, utcDay(MIDNIGHT - 1)));
+      const today = await store.route(tags.tag(room, utcDay(MIDNIGHT)));
+      expect(today).toEqual(yesterday);
+      expect(today?.worker).toBe(W1);
+      expect(
+        await store.register(
+          tags.tag(room, utcDay(MIDNIGHT)),
+          utcDay(MIDNIGHT),
+          doorKey(),
+          { worker: W2, host: "h", socket: crypto.randomUUID() },
+          false,
+        ),
+      ).toEqual({ kind: "held", key });
+      const arrival = socket();
+      const id = knockId();
+      worker.attach({
+        send: (_to: string, message: DoorWorkerMessage) =>
+          queueMicrotask(() => worker.receive(W1, message)),
+      });
+      await worker.knock(arrival, id, room);
+      await settle();
+      expect(holder.frames.at(-1)).toMatchObject({
+        type: "doorKnocked",
+        knockId: id,
+      });
+    });
+
+    test("L1: workers whose clocks run a day or 90 s off keep PostgreSQL's day, and none sweeps the day's doors early", async () => {
+      // Each worker's door clock, as service.ts makes it: its own clock
+      // moved onto PostgreSQL's.
+      const synced = async (skew: number) => {
+        const clock = new DoorClock(store, () => Date.now() + skew);
+        await clock.sync();
+        return clock.now;
+      };
+      const ahead = await synced(86_400_000);
+      const behind = await synced(-90_000);
+      const right = await synced(0);
+      for (const now of [ahead, behind])
+        expect(Math.abs(now() - right())).toBeLessThan(2_000);
+      const day = utcDay(await store.databaseTime());
+      expect(utcDay(ahead())).toBe(day);
+
+      const registries = new Map<string, DoorRegistry>();
+      for (const [id, now] of [
+        [W1, ahead],
+        [W2, behind],
+      ] as const) {
+        const registry = new DoorRegistry(id, store, tags, now);
+        registry.attach({
+          send: (to: string, message: DoorWorkerMessage) =>
+            queueMicrotask(() => registries.get(to)?.receive(id, message)),
+        });
+        registries.set(id, registry);
+      }
+      const holderWorker = registries.get(W1)!;
+      const arrivalWorker = registries.get(W2)!;
+      // A door opened on the worker a day ahead is today's door, by
+      // PostgreSQL: a knock from the worker 90 s behind reaches it.
+      const room = locator();
+      const holder = socket();
+      await holderWorker.open(holder, room, doorKey(), false);
+      const tag = tags.tag(room, day);
+      const opened = await store.route(tag);
+      expect(opened?.worker).toBe(W1);
+      const arrival = socket();
+      const id = knockId();
+      await arrivalWorker.knock(arrival, id, room);
+      await settle();
+      expect(holder.frames.at(-1)).toMatchObject({
+        type: "doorKnocked",
+        knockId: id,
+      });
+      // Their heartbeats sweep nothing of today's.
+      await holderWorker.tick();
+      await arrivalWorker.tick();
+      expect(await store.route(tag)).toEqual(opened);
+
+      // The control: a worker that kept its own clock, two days ahead, sweeps
+      // the day's doors at its first heartbeat. This is what the door clock
+      // prevents.
+      const unsynced = new DoorRegistry(
+        W3,
+        store,
+        tags,
+        () => Date.now() + 2 * 86_400_000,
+      );
+      await unsynced.tick();
+      expect(await store.route(tag)).toBeUndefined();
     });
   },
 );

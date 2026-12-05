@@ -353,6 +353,22 @@ export class RelayGrants {
       )
     )
       throw new RelayRefusal(401, "invalid_grant");
+    return this.retire(username);
+  }
+
+  /**
+   * End the grant `username` without its credential: the door session's
+   * socket it was issued over closed (door/handleDoorMessage.ts), so its
+   * allocations end now rather than at the grant's expiry. Like a return,
+   * the grant still counts against its budgets for the hour.
+   */
+  revoke(username: string) {
+    if (!grantUsername.test(username))
+      throw new RelayRefusal(401, "invalid_grant");
+    return this.retire(username);
+  }
+
+  private retire(username: string) {
     const key = returnKey(this.config, username);
     return this.transaction(async (db) => {
       const row = await db.query(

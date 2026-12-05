@@ -5,6 +5,8 @@ import { postgresConnection } from "../db/ssl";
 import { pgPool } from "../prismaClient";
 import { SERVER_ID } from "../serverId";
 import { describeError } from "../utils/logError";
+import { createIntervalReport } from "../utils/logCounters";
+import { DoorClock, DOOR_CLOCK_SYNC_MS } from "./clock";
 import { DoorRegistry, type DoorWorkerMessage } from "./registry";
 import { DoorStore } from "./store";
 import { DoorTags, doorTagSecret } from "./tags";
@@ -21,13 +23,22 @@ import { DoorTags, doorTagSecret } from "./tags";
  */
 
 export const doorStore = new DoorStore(pgPool);
+/** PostgreSQL's clock, which every worker's door days follow (clock.ts). */
+const doorClock = new DoorClock(doorStore);
 // Read at the first tag, which comes after startDoors checked it; index.ts
 // refuses to start the signaling role without it.
 export const doorRegistry = new DoorRegistry(
   SERVER_ID,
   doorStore,
   new DoorTags(() => doorTagSecret()),
+  doorClock.now,
 );
+/** Reads of PostgreSQL's clock that failed: the last offset stays. */
+const reportClockSync = createIntervalReport("door clock reads failed");
+const syncClock = () =>
+  doorClock.sync().catch((error: unknown) => {
+    reportClockSync(describeError(error));
+  });
 
 /** The sibling links, as pubsub.ts holds them. */
 export interface DoorSiblingLink {
@@ -138,11 +149,16 @@ export const startDoors = async (
   await open();
   const poll = setInterval(() => void drain(), SAFETY_POLL_MS);
   poll.unref();
+  // The door's days follow PostgreSQL's clock from the first door on.
+  await syncClock();
+  const clock = setInterval(() => void syncClock(), DOOR_CLOCK_SYNC_MS);
+  clock.unref();
   doorRegistry.start();
 
   return async () => {
     stopped = true;
     clearInterval(poll);
+    clearInterval(clock);
     if (retry) clearTimeout(retry);
     doorRegistry.stop();
     await client?.end().catch(() => undefined);

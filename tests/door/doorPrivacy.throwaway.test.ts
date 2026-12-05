@@ -183,9 +183,10 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     expect(outcomes.filter((o) => o === "refused")).toHaveLength(3);
     door.stop();
 
-    // Real grants. The first arrival spends its own budget of four and is
-    // refused a fifth; the second arrival and the holder still get theirs
-    // (one door-wide budget of four would have left them nothing).
+    // Real grants. The first arrival spends its source's budget of four and
+    // is refused a fifth; the second arrival, from another network, still
+    // gets its own (one door-wide budget would have left it nothing). The
+    // holder, with nobody entering any more, gets none.
     const [first, second] = admitted as [DoorSession, DoorSession];
     for (let i = 0; i < 4; i++)
       expect((await relayGrant(first)).username).toBeString();
@@ -194,16 +195,16 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     expect(spent.retryAfterSeconds).toBeGreaterThan(0);
     for (let i = 0; i < 2; i++)
       expect((await relayGrant(second)).username).toBeString();
-    expect((await relayGrant(holder)).username).toBeString();
-    // The logged grant table: one account per socket, seven grants, and no
-    // account derived from the door: not the day tag's old principal, not
-    // the tag, not the locator.
+    expect((await relayGrant(holder)).code).toBe("invalid_account");
+    // The logged grant table: one account per socket, six grants, and no
+    // account derived from the door or the source: not the day tag's old
+    // principal, not the tag, not the locator, not the address or its /24.
     const { rows: grants } = await db.client.query<{ account: Buffer }>(
       `SELECT account FROM p2party_relay.grants ORDER BY issued_at`,
     );
-    expect(grants).toHaveLength(7);
+    expect(grants).toHaveLength(6);
     const accounts = grants.map((g) => g.account.toString("hex"));
-    expect(new Set(accounts).size).toBe(3);
+    expect(new Set(accounts).size).toBe(2);
     const tag = new DoorTags(Buffer.from(TEST_DOOR_TAG_SECRET))
       .tag(locator, utcDay())
       .toString("hex");
@@ -213,6 +214,11 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
       locator,
       `door-holder:${tag}`,
       `door-arrival:${tag}`,
+      ...["198.18.1.1", "198.18.2.1"].flatMap((address) => [
+        address,
+        `door:${address}`,
+        `${address.split(".").slice(0, 3).join(".")}.0/24`,
+      ]),
     ].map((id) =>
       crypto
         .createHash("sha512")
@@ -224,7 +230,40 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
       expect(doorDerived).not.toContain(account);
       expect(account.includes(tag.slice(0, 32))).toBe(false);
     }
-    for (const arrival of admitted) arrival.close();
+    // The grants are their sockets': closing a socket revokes its grants
+    // (security review of 6 December, H1), which ends their allocations now
+    // and keeps them counted for the hour.
+    const live = async () =>
+      Number(
+        (
+          await db.client.query(
+            `SELECT count(*) AS n FROM p2party_relay.grants
+             WHERE returned_at IS NULL`,
+          )
+        ).rows[0].n,
+      );
+    expect(await live()).toBe(6);
+    first.close();
+    await first.closedAt;
+    for (let i = 0; (await live()) !== 2; i++) {
+      if (i > 100) throw new Error("the grants outlived their socket");
+      await Bun.sleep(20);
+    }
+    second.close();
+    await second.closedAt;
+    for (let i = 0; (await live()) !== 0; i++) {
+      if (i > 100) throw new Error("the grants outlived their socket");
+      await Bun.sleep(20);
+    }
+    expect(
+      Number(
+        (
+          await db.client.query(
+            `SELECT count(*) AS n FROM p2party_relay.grants`,
+          )
+        ).rows[0].n,
+      ),
+    ).toBe(6);
 
     holder.close();
     await holder.closedAt;

@@ -149,11 +149,16 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(await store.finishKnock(acceptedId)).toBe(false);
     expect(await store.accept(late, first.instance)).toBe(false);
     expect(await store.finishKnock(late)).toBe(false);
-    // The new holder is eligible; a new arrival it accepts is too.
-    expect(await store.relayRole(successor.socket)).toBe("holder");
+    // The new holder is eligible once somebody is entering (security review
+    // of 6 December, H1): an arrival it accepts, and itself while that knock
+    // is open.
+    expect(await store.relayRole(successor.socket)).toBeUndefined();
     const fresh = randomUUID();
-    await acceptKnock(tag, second.instance, fresh);
+    const freshId = await acceptKnock(tag, second.instance, fresh);
     expect(await store.relayRole(fresh)).toBe("arrival");
+    expect(await store.relayRole(successor.socket)).toBe("holder");
+    expect(await store.finishKnock(freshId)).toBe(true);
+    expect(await store.relayRole(successor.socket)).toBeUndefined();
   });
 
   test("the grace: only the same key until it ends, then any key; a close forgets at once", async () => {

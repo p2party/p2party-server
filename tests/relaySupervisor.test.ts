@@ -36,9 +36,22 @@ test("the relay role inherits the grant limits and restricted peer ranges", () =
     "denied-peer-ip=127.0.0.0-127.255.255.255",
     "denied-peer-ip=::1",
     "denied-peer-ip=::ffff:0:0-::ffff:ffff:ffff",
+    // Security review of 6 December, M3: the unspecified address, the
+    // local-use NAT64 prefix and the relay's own listening address.
+    "denied-peer-ip=::",
+    "denied-peer-ip=64:ff9b:1::-64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+    "denied-peer-ip=127.0.0.1",
   ]) {
     expect(text.split("\n")).toContain(setting);
   }
+  // The relay address too, when it is set apart from the listener.
+  const relayed = coturnConfig(
+    { ...settings, P2PARTY_TURN_RELAY_IP: "203.0.113.9" },
+    relayConfig(settings),
+    true,
+    "/tmp/test-relay",
+  ).text;
+  expect(relayed.split("\n")).toContain("denied-peer-ip=203.0.113.9");
   const lookup = coturnConfig(
     settings,
     undefined,

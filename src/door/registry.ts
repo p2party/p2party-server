@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 
+import { describeError } from "../utils/logError";
+import { createIntervalReport } from "../utils/logCounters";
 import { KnockLimits, type KnockSource } from "./knockLimits";
 import {
   DOOR_LIMITS,
@@ -20,7 +22,7 @@ import { untilNextDay, utcDay, type DoorTags } from "./tags";
 /**
  * Door mode on one signaling worker (spec sections 2 and 3).
  *
- * The door table, knocks and admissions are PostgreSQL's (store.ts): one
+ * The door table and its knocks are PostgreSQL's (store.ts): one
  * authority for every worker and host sharing the database. In this
  * worker's memory are only its own sockets' parts:
  *
@@ -31,8 +33,9 @@ import { untilNextDay, utcDay, type DoorTags } from "./tags";
  *   holder accepted and that ended with `done` may draw on relay grants for
  *   as long as its socket stays open, whatever becomes of the door
  *   (relayRole);
- * - the knock limits of the sources it serves (knockLimits.ts) and the
- *   per-door limits of the doors it holds.
+ * - the knock limits and door-grant limits of the sources it serves
+ *   (knockLimits.ts, relay/sourceGrants.ts) and the per-door limits of the
+ *   doors it holds.
  *
  * A knock is routed by the door row to the holder's worker, which accepts it
  * only if its holder still holds that very instance; the two workers then
@@ -150,13 +153,24 @@ type Ending = DoorEndReason | "undelivered";
 
 /** Drawn once per process and never stored or logged. */
 const PROCESS_KEY = randomBytes(64);
-/** The socket table's opaque name for a door. */
-const tableTag = (locator: string): string =>
+/**
+ * This process's opaque name for a door: the socket table's (socketTable.ts)
+ * and the knock limits' (knockLimits.ts). Never stored or logged.
+ */
+export const tableTag = (locator: string): string =>
   "door:" +
   createHmac("sha512", PROCESS_KEY)
     .update(`p2party/door/table/v1\0${locator}`)
     .digest("hex")
     .slice(0, 32);
+
+/**
+ * Door heartbeats and carries that failed, counted by the error's class and
+ * code and reported at most once a minute (logCounters.ts): a carry that
+ * keeps failing leaves the next day's tags unregistered, and the operator
+ * must hear of it. No locator, tag or instance reaches the line.
+ */
+const reportDoorHeartbeat = createIntervalReport("door heartbeats failed");
 
 export class DoorRegistry {
   private readonly holdings = new Map<string, Holding>();
@@ -177,11 +191,18 @@ export class DoorRegistry {
   readonly limits = new KnockLimits();
   readonly host = hostname();
 
+  /**
+   * `now` is the door's clock: the UTC day of every tag, and when the next
+   * day's tags are carried, follow it. service.ts gives it PostgreSQL's
+   * (clock.ts), so that every worker sharing the door table turns the day at
+   * the same moment whatever its own clock says.
+   */
   constructor(
     readonly self: string,
     private readonly store: DoorStore,
     private readonly tags: DoorTags,
     private readonly now: () => number = Date.now,
+    private readonly report: (reason: string) => void = reportDoorHeartbeat,
   ) {}
 
   /** Reach other workers through `router` (service.ts). */
@@ -315,10 +336,24 @@ export class DoorRegistry {
         };
         this.hold(holding);
       }
-      // Opened in the last minutes of the day: its next-day tag at once,
-      // not at the next heartbeat, which may come after midnight.
-      if (untilNextDay(this.now()) <= DOOR_CARRY_MS)
-        await this.carry([holding], day + 1);
+      // The day may have turned while the registration was written (security
+      // review of 6 December, L2): the door carries itself into the new day
+      // at once, under the same instance, and rolls there, so that nobody
+      // else can take the new day's tag before the next heartbeat. Opened in
+      // the last minutes of the day: its next-day tag at once, not at the
+      // next heartbeat, which may come after midnight.
+      const now = this.now();
+      const today = utcDay(now);
+      try {
+        if (today > holding.day) {
+          await this.carry([holding], today);
+          this.roll(holding, today);
+        } else if (untilNextDay(now) <= DOOR_CARRY_MS)
+          await this.carry([holding], today + 1);
+      } catch (error) {
+        // The door is open; the next heartbeat carries it (tick).
+        this.report(describeError(error));
+      }
       return { kind: "opened" };
     } finally {
       const left = (this.opening.get(socket) ?? 1) - 1;
@@ -342,7 +377,7 @@ export class DoorRegistry {
   /**
    * The day turned and this holding carried its tag into it: the next-day
    * row, registered under the same instance, is now the door's row. Its
-   * knocks and admissions stay, bound to the same instance.
+   * knocks stay, bound to the same instance.
    */
   private roll(holding: Holding, day: number): void {
     if (holding.day >= day || holding.next?.day !== day) return;
@@ -403,14 +438,18 @@ export class DoorRegistry {
    *   socket stays open. The door may close, move or be taken over meanwhile:
    *   a one-use link's door closes as soon as it admits its guest, and that
    *   guest's link may still need the relay. Its socket and its admission
-   *   are the proof, and the socket's own budget the bound
-   *   (handleDoorMessage.ts, relay).
-   * - `holder` while it holds a live door, and `arrival` while a live door's
-   *   holder accepted it in a knock still open, as long as that door keeps
-   *   the knock's instance (store.relayRole).
+   *   are the proof, and its source's budget the bound (handleDoorMessage.ts,
+   *   relay; relay/sourceGrants.ts).
+   * - `arrival` while a live door's holder accepted it in a knock still
+   *   open, and `holder` while a door it holds has such a knock, as long as
+   *   that door keeps the knock's instance (store.relayRole). A door is a
+   *   locator, a key and a proof, tied to no room: holding one is no reason
+   *   to relay anything until somebody is entering through it (security
+   *   review of 6 December, H1).
    *
    * Undefined otherwise: a socket whose knock is pending, refused,
-   * abandoned or ended without `done` gets nothing.
+   * abandoned or ended without `done`, and a holder nobody is entering, get
+   * nothing.
    */
   async relayRole(
     socket: DoorSocket,
@@ -440,8 +479,10 @@ export class DoorRegistry {
       if (untilNextDay(this.now()) <= DOOR_CARRY_MS)
         await this.carry([...this.holdings.values()], day + 1);
       await this.store.sweep(utcDay(this.now() - DOOR_DAY_OVERLAP_MS));
-    } catch {
+    } catch (error) {
       // The next tick tries again; a stale row turns into a grace meanwhile.
+      // A carry or renewal that keeps failing is reported, by count.
+      this.report(describeError(error));
     } finally {
       this.ticking = false;
     }
@@ -603,7 +644,10 @@ export class DoorRegistry {
       this.tell(socket, knockId, "busy", 1);
       return;
     }
-    const admission = this.limits.admit(socket.source);
+    // Charges are kept per door (knockLimits.ts), under the door's name in
+    // this process: stable across the turn of the day, never stored.
+    const door = tableTag(locator);
+    const admission = this.limits.admit(socket.source, door);
     if (!admission.admitted) {
       this.tell(socket, knockId, "busy", admission.retryAfterSeconds);
       return;
@@ -621,8 +665,8 @@ export class DoorRegistry {
     this.shares.set(share, (this.shares.get(share) ?? 0) + 1);
     let started = false;
     try {
-      const door = await this.store.route(tag);
-      if (!door) {
+      const route = await this.store.route(tag);
+      if (!route) {
         this.tell(socket, knockId, "absent", DOOR_LIMITS.absentRetrySeconds);
         return;
       }
@@ -630,7 +674,7 @@ export class DoorRegistry {
         !(await this.store.insertKnock(
           knockId,
           tag,
-          door.instance,
+          route.instance,
           this.self,
           socket.id,
         ))
@@ -641,24 +685,24 @@ export class DoorRegistry {
       if (this.closed.has(socket) || this.knocks.has(`a:${knockId}`)) {
         // Closed while the row was written: no holder saw it, so it is not
         // charged; the row goes.
-        await this.settleArrival(socket, knockId, "undelivered", false);
+        await this.settleArrival(socket, knockId, door, "undelivered", false);
         return;
       }
       this.startKnock({
         id: knockId,
         side: "a",
         socket,
-        remote: door.worker,
-        instance: door.instance,
-        tableTag: tableTag(locator),
+        remote: route.worker,
+        instance: route.instance,
+        tableTag: door,
         share,
       });
       started = true;
-      this.route(door.worker, [
+      this.route(route.worker, [
         "K",
         knockId,
         tag.toString("hex"),
-        door.instance,
+        route.instance,
       ]);
     } finally {
       if (!started) this.unshare(share);
@@ -699,10 +743,18 @@ export class DoorRegistry {
       bytes: 0,
       peerFrames: 0,
       timer: setTimeout(() => {
-        // Timed out: the arrival answers for it only if the holder ran its
-        // side of the handshake; a holder that never sent a frame stalled.
+        // Timed out (security review of 6 December, M4): the arrival answers
+        // for it unless it sent its side of the handshake and the holder
+        // never answered, which is the holder stalling. An arrival that held
+        // the door's slot for the whole minute without a frame gave no valid
+        // answer, and pays for it at that door.
         if (this.knocks.get(`${knock.side}:${knock.id}`) === knock)
-          this.abort(knock, "gone", true, knock.peerFrames > 0);
+          this.abort(
+            knock,
+            "gone",
+            true,
+            knock.peerFrames > 0 || knock.frames === 0,
+          );
       }, DOOR_LIMITS.knockMs),
     };
     knock.timer.unref();
@@ -734,26 +786,33 @@ export class DoorRegistry {
     knock.socket.left?.(knock.tableTag);
     if (knock.share !== undefined) this.unshare(knock.share);
     if (knock.side !== "a") return undefined;
-    return this.settleArrival(knock.socket, knock.id, ending, charge).catch(
-      () => {
-        // The sweep removes the row; a `done` then counts as nothing.
-      },
-    );
+    return this.settleArrival(
+      knock.socket,
+      knock.id,
+      knock.tableTag,
+      ending,
+      charge,
+    ).catch(() => {
+      // The sweep removes the row; a `done` then counts as nothing.
+    });
   }
 
   /**
    * The arrival's end of a knock is over: its row goes. The knock is charged
-   * as a refused guess against the arrival's source (security review of 5
-   * December, finding 12) only when it reached a holder, ended without the
+   * as an answer that was not valid against the arrival's source and its
+   * /24 or /48 at `door` (security review of 5 December, finding 12; of 6
+   * December, L3 and M4) only when it reached a holder, ended without the
    * holder's acceptance, and ended on the arrival's account (`charge`):
    *
    * - charged: the holder refused the PIN; the arrival ended the knock with
    *   any reason, `done` included, or closed its socket, or broke the frame
-   *   order or bounds; the knock timed out after the holder sent a frame;
+   *   order or bounds; the knock timed out after the holder sent a frame,
+   *   or without the arrival ever sending one;
    * - not charged: the knock never reached a holder (`undelivered`); the
    *   holder ended it as `busy` or `gone`, closed its socket, closed, handed
-   *   over or lost its door (its knocks end with `gone`), or never sent a
-   *   frame before the time ran out; the holder's worker was lost.
+   *   over or lost its door (its knocks end with `gone`), or never answered
+   *   the arrival's frames before the time ran out; the holder's worker was
+   *   lost.
    *
    * A charge lands at once, before the next knock of the same source can be
    * admitted; a knock the holder had accepted is forgiven once its row is
@@ -763,19 +822,21 @@ export class DoorRegistry {
   private async settleArrival(
     socket: DoorSocket,
     knockId: string,
+    door: string,
     ending: Ending,
     charge: boolean,
   ): Promise<void> {
     if (!this.firstSettlement(socket, knockId)) return;
     const done = ending === "done";
     const charged =
-      charge && !done ? this.limits.refused(socket.source) : undefined;
+      charge && !done ? this.limits.refused(socket.source, door) : undefined;
     if (await this.store.finishKnock(knockId)) {
-      if (charged !== undefined) this.limits.forgive(socket.source, charged);
+      if (charged !== undefined)
+        this.limits.forgive(socket.source, door, charged);
       if (done && !this.closed.has(socket)) this.admitted.add(socket);
       return;
     }
-    if (done && charge) this.limits.refused(socket.source);
+    if (done && charge) this.limits.refused(socket.source, door);
   }
 
   /** Settle each knock of each socket once. */

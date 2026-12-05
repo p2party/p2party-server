@@ -315,26 +315,39 @@ export class DoorStore {
   }
 
   /**
-   * What the door table says of `socket`'s relay eligibility: `holder` while
-   * it holds a live door, `arrival` while a live door's holder has accepted
-   * it in a knock still open, as long as that door keeps the instance the
-   * knock read (a carried next-day row keeps it). Undefined otherwise. An
-   * arrival admitted by a knock that ended with `done` is eligible on its
-   * worker's word, not the table's (registry.ts, relayRole).
+   * What the door table says of `socket`'s relay eligibility: `arrival`
+   * while a live door's holder has accepted it in a knock still open, and
+   * `holder` while a live door it holds has such a knock, as long as that
+   * door keeps the instance the knock read (a carried next-day row keeps
+   * it). A door with nobody entering gives its holder nothing (security
+   * review of 6 December, H1). Undefined otherwise. An arrival admitted by a
+   * knock that ended with `done` is eligible on its worker's word, not the
+   * table's (registry.ts, relayRole).
    */
   async relayRole(socket: string): Promise<"holder" | "arrival" | undefined> {
     const { rows } = await this.pool.query<{ role: "holder" | "arrival" }>(
       `SELECT role FROM (
-         SELECT 'holder' AS role FROM "Door" d WHERE d."holderSocket" = $1
-         UNION ALL
-         SELECT 'arrival' FROM "DoorKnock" k
-           JOIN "Door" d ON d."instanceId" = k."instanceId"
-           WHERE k."arrivalSocket" = $1 AND k."state" = 'accepted'
-             AND k."expiresAt" > now() AND d."graceUntil" IS NULL
+         SELECT CASE WHEN d."holderSocket" = $1 THEN 'holder' ELSE 'arrival'
+           END AS role
+         FROM "DoorKnock" k JOIN "Door" d ON d."instanceId" = k."instanceId"
+         WHERE (k."arrivalSocket" = $1 OR d."holderSocket" = $1)
+           AND k."state" = 'accepted' AND k."expiresAt" > now()
+           AND d."graceUntil" IS NULL
        ) eligible ORDER BY role DESC LIMIT 1`,
       [socket],
     );
     return rows[0]?.role;
+  }
+
+  /**
+   * PostgreSQL's clock, in milliseconds since the epoch: the door's clock
+   * for every worker sharing the table (clock.ts).
+   */
+  async databaseTime(): Promise<number> {
+    const { rows } = await this.pool.query<{ now: string }>(
+      `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now`,
+    );
+    return Number(rows[0]!.now);
   }
 
   /** Queue `payload` for a worker on another host and wake it. */
@@ -370,11 +383,14 @@ export class DoorStore {
   }
 
   /**
-   * Remove what has expired: doors of an earlier day, graces that ended,
+   * Remove what has expired: doors of a day before `day`, graces that ended,
    * knocks past their minute or of an instance that is gone, signals nobody
-   * drained. A live door whose worker stopped
-   * renewing it (the worker died) turns into a grace. Every worker runs it;
-   * running it twice changes nothing more.
+   * drained. A live door whose worker stopped renewing it (the worker died)
+   * turns into a grace. Every worker runs it; running it twice changes
+   * nothing more. `day` is the door clock's day DOOR_DAY_OVERLAP_MS ago
+   * (registry.ts, tick), and the door clock is PostgreSQL's (clock.ts): a
+   * worker whose own clock runs ahead cannot sweep the day before early and
+   * free its tags for another key while the others still knock with them.
    */
   async sweep(day: number): Promise<void> {
     await this.pool.query(

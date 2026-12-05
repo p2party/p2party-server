@@ -1,8 +1,9 @@
 /**
  * A Map in least-recently-used order, bounded at `capacity` entries: the
- * per-source tables of the relay grant limits (relay/sourceGrants.ts). A
- * source that sends nothing for long enough is dropped to make room, which
- * only ever gives it a fresh budget, never a smaller one.
+ * per-source tables of the door's knock limits (door/knockLimits.ts) and of
+ * its relay grants (relay/sourceGrants.ts). A source that sends nothing for
+ * long enough is dropped to make room, which only ever gives it a fresh
+ * budget, never a smaller one.
  */
 export class LruTable<V> {
   private readonly entries = new Map<string, V>();

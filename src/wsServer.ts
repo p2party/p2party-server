@@ -190,9 +190,11 @@ export class P2PartyWS {
           if (ws.data.pongTimeout) clearTimeout(ws.data.pongTimeout);
           if (ws.data.pingInterval) clearInterval(ws.data.pingInterval);
           // A door-mode socket holds nothing in PostgreSQL and no identity
-          // claim: its doors keep their keys for the grace, its knocks end.
+          // claim: its doors keep their keys for the grace, its knocks end,
+          // its admission ends (door/registry.ts), its relay grants are
+          // revoked.
           if (ws.data.door) {
-            doorSocketClosed(ws);
+            doorSocketClosed(ws, relay);
             ws.terminate();
             events.close(ws);
             return;

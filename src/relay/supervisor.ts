@@ -88,6 +88,12 @@ export function coturnConfig(
       "min-port=" + minPort,
       "max-port=" + maxPort,
       peerPolicy.trimEnd(),
+      // The relay's own addresses are no peer (security review of 6
+      // December, M3): an allocation cannot reach the relay's listeners or
+      // its other allocations, nor anything else served on its addresses.
+      ...[relayIp, listen]
+        .filter((ip) => ip && ip !== "0.0.0.0" && ip !== "::")
+        .map((ip) => "denied-peer-ip=" + ip),
     );
   else lines.push("stun-only");
   const probeIp =

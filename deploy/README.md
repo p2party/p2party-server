@@ -594,11 +594,24 @@ uses the authenticated socket's challenge ID when signing the grant request.
 Both clients solve a fresh puzzle before the server issues credentials. Four
 grants per rolling hour can be issued to a named account, and, whatever the
 account, key or seat, four to one client address (IPv4, or IPv6 /64) and eight
-to its /24 or /48. A door holder's socket may draw four grants per rolling
-hour, and so may the socket of an arrival a door admitted, for as long as that
-socket stays open ([Protocol 8](../README.md#protocol-8-the-words-and-pin-door)).
+to its /24 or /48. The socket of an arrival a door admitted may draw door
+grants for as long as that socket stays open, and a door holder's socket
+while somebody is entering through its door; a socket's grants are revoked
+when it closes ([Protocol 8](../README.md#protocol-8-the-words-and-pin-door)).
 With the secret unset, named rooms, doors and sponsored introductions can
 still open and a relay request receives `relay_busy` with a retry time.
+
+An allocation may not reach private, loopback, link-local, shared,
+documentation, benchmarking, multicast or reserved addresses, the unspecified
+addresses, the NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, or the
+relay's own `P2PARTY_TURN_RELAY_IP` and `P2PARTY_TURN_LISTEN_IP`
+([`src/relay/peer-policy.conf`](../src/relay/peer-policy.conf),
+[`src/relay/supervisor.ts`](../src/relay/supervisor.ts)). Two allocations on
+one relay therefore cannot reach each other through it: two browsers that
+both need this relay to reach each other cannot connect. A door's link takes
+the relay at the guest's end only. A grant's allocation may still reach any
+other public address: limiting it to the address the grant is meant for needs
+a change to the project's coturn build, not made yet.
 
 The hosted relay host sees its HTTPS grant requests from the signaling host's
 Caddy, not from the client. `proxied-relay.caddy.j2` writes the client's
