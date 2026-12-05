@@ -1428,9 +1428,43 @@ WebSocket message handlers but does not promise per-socket await ordering.
 Only an exact `pong` from the cryptographically proved current socket owner
 bypasses that FIFO; malformed, unproved, or replaced-socket pongs do not.
 
+## Protocol 8: the words-and-PIN door
+
+A one room is kept by its members. Its optional words-and-PIN door is held by one member's signaling socket. The server keeps that socket and the door's key in memory, relays a PIN handshake between the holder and each arrival, and stores nothing else: no member list, no database row and no locator in any log. The design note and wire specification is `research/plans/2026-12-02/08-one-room-spec.md`, sections 2, 3 and 5, in the project's research notes.
+
+Until the site's cutover a socket opened on `/ws?protocol=8` speaks protocol 8, and every other socket speaks protocol 7. The `authChallenge` already names the socket's version. Login, `ping`, `pong` and the relay frames keep their protocol-7 shapes with `protocolVersion: 8`. Login writes nothing to PostgreSQL. The socket's identity is its key, and several sockets may share one key up to `MAX_CONNECTIONS_PER_IDENTITY`. Byte fields are unpadded base64url. The locator is 128 hex digits.
+
+| Frame                      | Direction           | Fields                                                                                       |
+| -------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
+| `doorOpen`                 | holder → server     | `requestId` (UUIDv4), `locator`, `doorKey` (Ed25519, 32 B), `proof` (64 B), `replace?: true` |
+| `doorOpened` / `doorHeld`  | server → holder     | `requestId`, `locator`; `doorHeld` adds the key that holds the door, `doorKey`               |
+| `doorRefused`              | server → holder     | `requestId`, `locator`, `reason`: `proof` or `limit`                                         |
+| `doorReplaced`             | server → old holder | `locator`                                                                                    |
+| `doorClose` / `doorClosed` | holder ↔ server     | `requestId`, `locator`                                                                       |
+| `doorKnock`                | arrival → server    | `knockId` (16 B), `locator`                                                                  |
+| `doorKnocked`              | server → holder     | `knockId`, `locator`                                                                         |
+| `doorAccept`               | holder → server     | `knockId`: the PIN handshake succeeded; not forwarded                                        |
+| `doorAbsent` / `doorBusy`  | server → arrival    | `knockId`, `retryAfterSeconds`                                                               |
+| `doorFrame`                | either end, relayed | `knockId`, `seq` (0–63, in order from 0), `data` (1 B to 16 KiB)                             |
+| `doorEnd`                  | either end, relayed | `knockId`, `reason`: `done`, `refused`, `busy` or `gone`                                     |
+
+`proof` is the door key's Ed25519 signature over `"p2party/door-open/v1\0" ‖ host ‖ "\0" ‖ challengeId ‖ "\0" ‖ locator ‖ "\0" ‖ requestId` in UTF-8. `host` is `SIGNALING_HOST` and `challengeId` comes from this socket's login answer. A proof that does not verify gets `doorRefused {proof}`.
+
+- **Registration.** A free locator is registered. A door held under another key gets `doorHeld` with that key. A door held under the same key gets `doorHeld` too, unless the request carries `replace`. In that case the door moves and the old holder receives `doorReplaced`. A socket holds at most 16 doors. The 17th gets `doorRefused {limit}`.
+- **Grace.** When the holder's socket closes, the door's key is kept for 120 s. During that time only the same key opens the door, with or without `replace`, and knocks get `doorAbsent`. After 120 s the server keeps nothing. `doorClose` forgets the door at once.
+- **Knocks.** A knock lasts until `doorEnd`, until either socket closes (the other end gets `doorEnd {gone}`), or for 60 s. Each end may send 64 frames and 256 KiB. A frame out of order or past a bound ends the knock for both ends with `gone`. The server forwards `data` unread.
+- **Online-guess limits.** A source (an IPv4 address or an IPv6 /64) may knock 10 times a minute, and its /24 or /48 60 times, at any doors. A knock that reached a holder counts as a refusal against its source unless the holder accepted it (`doorAccept`, or the holder's own `doorEnd {done}`) and it ended with `done`. A refused, abandoned or timed-out knock counts, and so does one whose socket closed before the answer. After 3 refusals in 10 minutes, a source with n refusals waits 500 ms × 2^(n−3), up to 5 minutes, after its last knock or refusal. A door takes 4 knocks at once and 30 a minute. Past any of these limits the knock gets `doorBusy`. No door, or one in its grace, gives `doorAbsent` with `retryAfterSeconds: 30`.
+- **Relay grants.** The relay frames of a door session are counted against an HMAC-SHA-512 of the locator under a key drawn at each process start, so the grant rows name no locator. The server checks eligibility at every relay request. A socket may draw on a door's grants while it holds the door. An arrival may draw on them while its knock is open after the holder's `doorAccept`, and after that knock ends with `done`, until the door closes. Any other socket is refused `invalid_account` before the grants are reached: an arrival whose knock is pending, refused or abandoned gets nothing.
+
+**Several workers.** Workers announce the doors and graces they hold over their sibling links: `["o", locator, doorKey, since, replace]`, `["w", locator, doorKey, until]` and `["c", locator]`. A knock that lands on another worker goes to the holder's worker as `["k", knockId, locator]`. Frames and ends follow as `["f", …]` and `["x", …]`, the holder's acceptance as `["a", knockId]`, and a refusal before any holder saw the knock comes back as `["n", …]`. Refusals and per-source limits are counted on the arrival's worker, and per-door limits on the holder's. When two workers register one locator at once, both apply the same rule. A swap with the same key wins over a plain registration, the newer of two swaps wins, and otherwise the older registration wins. The loser's holder receives `doorReplaced`. A dead worker's doors vanish, and their holders reopen them. One origin served by several hosts is out of scope.
+
+**Instances.** The client chooses the instance. It ranks the signal-role entries of the signed directory by `SHA-512("p2party/pick-for-room/v1\0" ‖ locator ‖ origin ‖ "\0" ‖ operator key)`, highest first. The holder opens at rank 0, and arrivals knock at ranks 0 to 2. A holder whose instance dies reopens at the next rank with the same door key, and that instance accepts it at once. [`tests/door/pickForRoom.ts`](tests/door/pickForRoom.ts) is the reference implementation and pins vectors for the SDK.
+
 ## Client compatibility
 
-This build speaks protocol version 7 only, in the exact shapes above. There is
+This build speaks protocol version 7 in the exact shapes above, and protocol 8
+on a socket opened with `?protocol=8` (see "Protocol 8"). A socket speaks
+one version for its whole life. There is
 no negotiation and no fallback for an older or newer client. A frame carrying
 any other `protocolVersion`, or none, closes the socket with code
 `1003` and the reason `Unsupported signaling protocol version; this server speaks version 7`,
