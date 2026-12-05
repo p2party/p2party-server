@@ -278,8 +278,9 @@ refused request charges nothing. The limits per level, at the defaults
 | New memberships a minute  |          30 |        60 |           300 | 6,000 in the fleet: 100 aggregates or 20 coarse prefixes                                       |
 
 The address, aggregate and coarse-prefix columns are counted in the worker
-that serves the source; with several workers on one shared port, each
-worker counts its share of them (see "Several workers").
+that serves the source; with several workers, each counts its share of the
+coarse-prefix column, and on one shared port of every column (see "Several
+workers").
 
 Frames before proof are no level's budget: each socket may send 4 in all
 (below).
@@ -349,17 +350,22 @@ on a 4-vCPU host whose PostgreSQL is elsewhere.
 Where the workers listen, `SIGNALING_PORT_PER_WORKER`:
 
 - `true`: worker i listens on `PORT` + i (3001 to 3003 in the hosted
-  deployment), for a proxy that sends every connection from one source to one
-  worker. The hosted Caddy (`deploy/ansible/templates/Caddyfile.j2`) hashes
-  each WebSocket's client address, as Caddy trusts it, down to its coarse
-  prefix (IPv4 /16, IPv6 /32), which contains its address key and its
-  aggregate, and picks the worker by that hash (`lb_policy header` on the
-  prefix; `client_ip_hash` would hash the whole address and split a /24 or a
-  /64 over workers). Every per-source limit is then counted whole in one
-  worker and holds exactly as with one worker. Every other request (health,
-  the operator directory, `/rpc`) goes to the first worker on `PORT`, which
-  alone runs `introduce` and `ledger` and publishes the directory entry; the
-  others serve WebSockets only. Space services' ports at least N apart.
+  deployment), for a proxy that sends every connection from one aggregate
+  (IPv4 /24, IPv6 /48) to one worker. The hosted Caddy
+  (`deploy/ansible/templates/Caddyfile.j2`) reduces each WebSocket's client
+  address, as Caddy trusts it, to its aggregate and picks the worker by a hash
+  of that (`lb_policy header`; `client_ip_hash` would hash the whole address
+  and split a /24 or a /64 over workers). The address-key and aggregate
+  limits are then counted whole in one worker and hold exactly as with one
+  worker. A coarse prefix (IPv4 /16, IPv6 /32) is not kept on one worker, so
+  that a carrier's NAT pool, often a few /16s, spreads over all of them
+  instead of filling one worker's table: each coarse-prefix limit (attempts,
+  new identities, new memberships, departure frames) is divided by N,
+  rounding up, in each worker, and holds in total only approximately, as on a
+  shared port. Every other request (health, the operator directory, `/rpc`)
+  goes to the first worker on `PORT`, which alone runs `introduce` and
+  `ledger` and publishes the directory entry; the others serve WebSockets
+  only. Space services' ports at least N apart.
 - `false` (the default): all workers bind `PORT` with `SO_REUSEPORT`, for a
   deployment without such a proxy. On Linux the kernel spreads new
   connections over them at random, so one source's connections reach every
@@ -370,6 +376,18 @@ Where the workers listen, `SIGNALING_PORT_PER_WORKER`:
   sockets an address becomes 11 a worker, 33 in all), less when its
   connections happen to crowd one worker. `introduce` is refused in this
   mode, since its requests could reach any worker.
+
+In both modes the shares of the socket table (`MAX_SHARE_PERCENT_PER_*`) are
+shares of each worker's own table, so of the host's in total, and are not
+divided.
+
+A WebSocket is accepted on `/ws` alone, by every worker in either mode: an
+upgrade on any other path is refused with 400 (the Upgrade token is read
+without regard to case). The hosted Caddy routes `/ws` alone to the hashed
+workers and answers any other request that asks to upgrade, or is a CONNECT
+(an HTTP/2 or HTTP/3 WebSocket), with 426, so no route around the placement
+reaches a worker's budgets. The operator directory publishes
+`wss://<SIGNALING_HOST>/ws`.
 
 **Siblings.** Processes that share `SIGNALING_SIBLING_DIR` (the service's
 runtime directory, which the systemd unit sets; a private temporary directory
@@ -399,18 +417,18 @@ for a session that replaced the target there never reaches the replaced
 socket.
 
 **Sources and workers.** With a port per worker behind the hosted proxy,
-each source meets its limits in one worker, as documented, and two sources
-of different coarse prefixes reach their workers the same way every time
+each address and each aggregate meets its limits in one worker, as
+documented, and reaches its worker the same way every time, while the
+aggregates of one coarse prefix spread over the workers
 (`tests/db/proxyAffinity.throwaway.test.ts` renders the template and checks
-both through Caddy). A worker that restarts is skipped for 5 s, and its
-sources hash to the others meanwhile (Caddy's rendezvous hashing moves only
-those); until the sockets they opened there close, such a source can hold its
-limit in two workers. On a shared port the per-source limits
-are divided as above; each worker's own share of its table, its attempt rate
-and its memory are protected either way, and the Fleet limits hold across
-all. Sockets of one identity may still reach different workers (a second tab
-from another address), which the routing claim fences: the newest session
-wins.
+this through Caddy). A worker that restarts is skipped for 5 s, and its
+aggregates hash to the others meanwhile (Caddy's rendezvous hashing moves
+only those); until the sockets they opened there close, such an aggregate can
+hold its limit in two workers. On a shared port the per-source limits are
+divided as above; each worker's own share of its table, its attempt rate and
+its memory are protected either way, and the Fleet limits hold across all.
+Sockets of one identity may still reach different workers (a second tab from
+another address), which the routing claim fences: the newest session wins.
 
 ### Creation budgets
 

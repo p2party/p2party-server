@@ -1,11 +1,13 @@
 /**
  * A service with a port per worker behind the hosted Caddy configuration
  * (deploy/ansible/templates/Caddyfile.j2, rendered here by Ansible): every
- * WebSocket from one source reaches one worker, so the per-source limits hold
- * exactly as with one worker, and two sources reach their workers the same
- * way every time. Runs only where `caddy` and `ansible` are installed, beside
- * a throwaway PostgreSQL. Caddy trusts X-Forwarded-For from loopback here
- * (as it would trust an outer proxy), so the test can speak for many clients;
+ * WebSocket from one aggregate (IPv4 /24, IPv6 /48) reaches one worker, so
+ * the address and aggregate limits hold exactly as with one worker, while
+ * one coarse prefix spreads over the workers; placement is the same every
+ * time; and an upgrade anywhere but /ws is refused, by Caddy and by every
+ * worker. Runs only where `caddy` and `ansible` are installed, beside a
+ * throwaway PostgreSQL. Caddy trusts X-Forwarded-For from loopback here (as
+ * it would trust an outer proxy), so the test can speak for many clients;
  * production Caddy reads the TCP peer.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -29,6 +31,8 @@ const describeWithProxy = tools ? describeWithThrowawayPostgres : describe.skip;
 
 /** Sockets one address may hold: MAX_CONNECTIONS_PER_IP, lowered for the test. */
 const PER_ADDRESS = 5;
+/** Upgrades one /24 may make a minute: CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE. */
+const PER_AGGREGATE = 12;
 const WORKERS = 3;
 
 let database: ThrowawayDatabase | undefined;
@@ -170,6 +174,7 @@ beforeAll(async () => {
         SIGNALING_WORKERS: String(WORKERS),
         SIGNALING_PORT_PER_WORKER: "true",
         MAX_CONNECTIONS_PER_IP: String(PER_ADDRESS),
+        CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE: String(PER_AGGREGATE),
       },
       stdout: "ignore",
       stderr: "ignore",
@@ -216,6 +221,57 @@ const openSockets = async (ip: string, count: number) => {
   };
 };
 
+/**
+ * A WebSocket upgrade written by hand, so that its path and its Upgrade
+ * header are exactly as given; resolves to the status line's code, with the
+ * connection left open until close().
+ */
+const rawUpgrade = (
+  host: string,
+  path: string,
+  upgrade: string,
+  ip?: string,
+): Promise<{ status: number; close(): void }> =>
+  new Promise((resolve, reject) => {
+    const [hostname, port] = host.split(":");
+    let text = "";
+    let done = false;
+    const finish = (status: number, close: () => void) => {
+      if (done) return;
+      done = true;
+      resolve({ status, close });
+    };
+    Bun.connect({
+      hostname: hostname!,
+      port: Number(port),
+      socket: {
+        open(socket) {
+          socket.write(
+            `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\n` +
+              `Upgrade: ${upgrade}\r\nSec-WebSocket-Version: 13\r\n` +
+              "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+              (ip ? `X-Forwarded-For: ${ip}\r\nX-Real-IP: ${ip}\r\n` : "") +
+              "\r\n",
+          );
+        },
+        data(socket, data) {
+          text += data.toString();
+          const status = /^HTTP\/1\.1 (\d{3})/.exec(text);
+          if (status)
+            finish(Number(status[1]), () => {
+              socket.end();
+            });
+        },
+        close() {
+          finish(0, () => undefined);
+        },
+        error(_socket, error) {
+          reject(error);
+        },
+      },
+    }).catch(reject);
+  });
+
 /** The worker (SERVER_ID) holding each identity's claim. */
 const claims = async (ids: string[]) =>
   (
@@ -225,60 +281,139 @@ const claims = async (ids: string[]) =>
     )
   ).rows.map(({ serverId }) => serverId);
 
+/** The one worker holding the identities `count` fresh logins from `ip` claim. */
+const holderOf = async (ip: string, count = 2) => {
+  const ids = Array.from({ length: count }, newIdentity);
+  const opened = await Promise.all(
+    ids.map((id) => login({ host: proxyHost }, { ip, id })),
+  );
+  sessions.push(...opened);
+  const holders = new Set(
+    await claims(ids.map(({ publicKey }) => provisionalPeerId(publicKey))),
+  );
+  for (const session of opened) session.close();
+  // Every socket of one source on one worker.
+  expect({ ip, workers: holders.size }).toEqual({ ip, workers: 1 });
+  return [...holders][0]!;
+};
+
 describeWithProxy("a port per worker behind the hosted proxy", () => {
-  test("one source opening many sockets meets the one-worker limit, not the workers' sum", async () => {
+  test("one address meets the one-worker socket limit, not the workers' sum", async () => {
     const first = await openSockets("198.51.100.7", 3 * PER_ADDRESS);
     expect(first.opened).toBe(PER_ADDRESS);
     first.close();
-    // Another address of the same /16 shares no address budget: it has its own.
-    const neighbour = await openSockets("198.51.200.9", 3 * PER_ADDRESS);
+    // Another address of the same /24 has its own.
+    const neighbour = await openSockets("198.51.100.9", 3 * PER_ADDRESS);
     expect(neighbour.opened).toBe(PER_ADDRESS);
     neighbour.close();
   }, 60_000);
 
-  test("two sources land on their workers, the same ones every time", async () => {
-    // Ten coarse prefixes, and in each a second address of the same /16 or
-    // /32. Caddy's hash also covers the workers' addresses, which the test
-    // picks at random, so which worker a prefix gets differs between runs;
-    // ten prefixes all on one of three workers would happen once in 20,000.
-    const prefixes = [
-      ["203.0.113.9", "203.0.7.1"],
-      ["192.0.2.77", "192.0.250.3"],
-      ["198.18.0.5", "198.18.99.6"],
-      ["100.64.1.1", "100.64.200.2"],
-      ["44.10.0.7", "44.10.3.8"],
-      ["81.2.69.142", "81.2.1.1"],
-      ["2001:db8::42", "2001:db8:ffff::1"],
-      ["2a01:4f8::7", "2a01:4f8:c0c::9"],
-      ["2600:1f18::1", "2600:1f18:abcd::2"],
-      ["2c0f:fb50::3", "2c0f:fb50:1::4"],
+  test("one /24 meets the one-worker aggregate limit, whichever of its addresses ask", async () => {
+    const addresses = ["192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13"];
+    // 20 upgrades, five from each address (each within its own limit).
+    const opened = await Promise.all(
+      addresses.map((ip) => openSockets(ip, PER_ADDRESS)),
+    );
+    expect(opened.reduce((sum, { opened }) => sum + opened, 0)).toBe(
+      PER_AGGREGATE,
+    );
+    for (const sockets of opened) sockets.close();
+  }, 60_000);
+
+  test("the /24s of one /16 spread over the workers", async () => {
+    // Ten /24s of 100.77.0.0/16: on one worker of three once in 20,000 runs.
+    const holders = new Set<string>();
+    for (let i = 0; i < 10; i++)
+      holders.add(await holderOf(`100.77.${String(i)}.1`, 1));
+    expect(holders.size).toBeGreaterThan(1);
+  }, 60_000);
+
+  test("each /24 and /48 lands on its worker, the same one every time", async () => {
+    // Ten aggregates, and in each a second address. Caddy's hash also covers
+    // the workers' addresses, which the test picks at random, so which worker
+    // an aggregate gets differs between runs.
+    const aggregates = [
+      ["203.0.113.9", "203.0.113.201"],
+      ["198.18.0.5", "198.18.0.6"],
+      ["100.64.1.1", "100.64.1.2"],
+      ["44.10.0.7", "44.10.0.8"],
+      ["81.2.69.142", "81.2.69.1"],
+      ["2001:db8::42", "2001:db8:0:ffff::1"],
+      ["2a01:4f8::7", "2a01:4f8:0:1::9"],
+      ["2600:1f18:abcd::1", "2600:1f18:abcd:1::2"],
+      ["2c0f::5", "2c0f:0:0:1::6"],
+      ["2a02:c7f:1234:5678::1", "2a02:c7f:1234::2"],
     ];
-    const holderOf = async (ip: string) => {
-      const ids = Array.from({ length: 2 }, newIdentity);
-      const opened = await Promise.all(
-        ids.map((id) => login({ host: proxyHost }, { ip, id })),
-      );
-      sessions.push(...opened);
-      const holders = new Set(
-        await claims(ids.map(({ publicKey }) => provisionalPeerId(publicKey))),
-      );
-      for (const session of opened) session.close();
-      // Every socket of one source on one worker.
-      expect({ ip, workers: holders.size }).toEqual({ ip, workers: 1 });
-      return [...holders][0]!;
-    };
     const placed = new Map<string, string>();
-    for (const [ip, neighbour] of prefixes) {
+    for (const [ip, neighbour] of aggregates) {
       const holder = await holderOf(ip!);
       placed.set(ip!, holder);
-      // The same worker again, and for another address of the prefix.
+      // The same worker again, and for another address of the aggregate.
       expect({ ip, again: await holderOf(ip!) }).toEqual({ ip, again: holder });
       expect({ neighbour, holder: await holderOf(neighbour!) }).toEqual({
         neighbour,
         holder,
       });
     }
-    // The sources do not all land on one worker.
     expect(new Set(placed.values()).size).toBeGreaterThan(1);
+  }, 60_000);
+
+  test("an upgrade anywhere but /ws is refused, by Caddy and by every worker", async () => {
+    for (const path of ["/", "/other", "/ws/", "/health"]) {
+      const proxied = await rawUpgrade(
+        proxyHost,
+        path,
+        "websocket",
+        "192.0.2.99",
+      );
+      proxied.close();
+      expect({ path, status: proxied.status }).toEqual({ path, status: 426 });
+      for (let i = 0; i < WORKERS; i++) {
+        const direct = await rawUpgrade(
+          `127.0.0.1:${String(base + i)}`,
+          path,
+          "websocket",
+        );
+        direct.close();
+        expect({ path, worker: i, status: direct.status }).toEqual({
+          path,
+          worker: i,
+          status: 400,
+        });
+      }
+    }
+  }, 60_000);
+
+  test("an upgrade on /ws in any letter case takes the hashed route", async () => {
+    // A /24 whose worker is not the first, which takes every other request.
+    const first = (
+      (await (
+        await fetch(`http://127.0.0.1:${String(base)}/health`)
+      ).json()) as { serverId: string }
+    ).serverId;
+    let ip: string | undefined;
+    for (let i = 0; i < 12 && !ip; i++)
+      if ((await holderOf(`198.19.${String(i)}.2`, 1)) !== first)
+        ip = `198.19.${String(i)}.1`;
+    expect(ip).toBeDefined();
+    // The address's sockets but one, then one asking for "WebSocket".
+    const ordinary = await openSockets(ip!, PER_ADDRESS - 1);
+    expect(ordinary.opened).toBe(PER_ADDRESS - 1);
+    const mixed = await rawUpgrade(proxyHost, "/ws", "WebSocket", ip);
+    expect(mixed.status).toBe(101);
+    // Counted by the same worker: the address is now at its limit there.
+    const more = await openSockets(ip!, 1);
+    expect(more.opened).toBe(0);
+    for (const sockets of [ordinary, more]) sockets.close();
+    mixed.close();
+    // A worker reached directly reads the token without regard to case too.
+    const direct = await rawUpgrade(
+      `127.0.0.1:${String(base + 1)}`,
+      "/ws",
+      "WebSocket",
+      "100.99.1.150", // a /24 no other test uses
+    );
+    expect(direct.status).toBe(101);
+    direct.close();
   }, 60_000);
 });

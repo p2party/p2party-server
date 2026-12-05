@@ -30,32 +30,44 @@
 
 {% if hosted_relay_enabled | default(false) | bool %}
     handle /service/relay-grant {
+	# Caddy orders this path's handle before @stray_upgrade's (below).
+	respond @stray_upgrade "WebSocket upgrades are served on /ws only" 426
 {% include 'proxied-relay.caddy.j2' %}
 
     }
 {% endif %}
 {% set service_ports = signaling_instance_ports | default([app_port]) %}
 {% set worker_ports = signaling_upstream_ports | default(service_ports) %}
+	# A WebSocket is served on /ws alone, which every worker enforces too. Any
+	# other request that asks to upgrade, or is a CONNECT (an HTTP/2 or
+	# HTTP/3 WebSocket is an extended CONNECT), is refused here rather than
+	# passed to a worker outside the per-source placement below.
+	@stray_upgrade {
+		not path /ws
+		expression `{http.request.header.Upgrade} != "" || {http.request.method} == "CONNECT"`
+	}
+	handle @stray_upgrade {
+		respond "WebSocket upgrades are served on /ws only" 426
+	}
 {% if worker_ports | length > service_ports | length %}
 	# One service, a port per worker (SIGNALING_PORT_PER_WORKER): every
-	# WebSocket from one source goes to one worker, chosen by a hash of the
-	# client's coarse prefix (IPv4 /16, IPv6 /32), which contains its address
-	# key and its aggregate, so the server's per-source limits at all three
-	# levels are counted in one worker and hold exactly as with one worker.
-	# {client_ip} is the address Caddy trusts: the TCP peer, since Caddy
-	# terminates TLS itself. Canonical IPv6 text puts a zero second group as
-	# "a::", which the second rule reads as a:0.
+	# WebSocket from one aggregate (IPv4 /24, IPv6 /48) goes to one worker,
+	# chosen by a hash of it, so the server's address-key and aggregate limits
+	# are counted in one worker and hold exactly as with one worker. A coarse
+	# prefix (IPv4 /16, IPv6 /32), such as a carrier's NAT pool, spreads over
+	# the workers, which divide its limits among them. {client_ip} is the
+	# address Caddy trusts: the TCP peer, since Caddy terminates TLS itself.
+	# Canonical IPv6 text compresses two or more zero groups to "::".
 	map {client_ip} {p2party_source} {
-		~^(?:::ffff:)?(\d+)\.(\d+)\.\d+\.\d+$ "v4:${1}.${2}"
-		~^([0-9a-f]{1,4}):: "v6:${1}:0"
-		~^([0-9a-f]{1,4}):([0-9a-f]{1,4}) "v6:${1}:${2}"
-		~^:: "v6:0:0"
+		~^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.\d+$ "v4:${1}.${2}.${3}"
+		~^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$) "v6:${1}:${2}:${3}"
+		~^([0-9a-f]{1,4}):([0-9a-f]{1,4}):: "v6:${1}:${2}:0"
+		~^([0-9a-f]{1,4}):: "v6:${1}:0:0"
+		~^::([0-9a-f]{1,4})(?::[0-9a-f]{1,4}){5}$ "v6:0:0:${1}"
+		~^:: "v6:0:0:0"
 		default {client_ip}
 	}
-	# The SDK's WebSocket path, or any upgrade (an HTTP/2 WebSocket carries
-	# no Upgrade header, but its path).
-	@signaling_socket expression path('/ws') || header_regexp('Upgrade', '(?i)^websocket$')
-	handle @signaling_socket {
+	handle /ws {
 		request_header X-P2party-Source {p2party_source}
 		reverse_proxy {% for port in worker_ports %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
 			lb_policy header X-P2party-Source

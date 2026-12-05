@@ -761,16 +761,27 @@ describe("production deployment contract", () => {
     expect(readAnsible("playbooks/rendezvous.yml")).toContain(
       "(signaling_ports | product(range((signaling_workers | default(1) | int) if (signaling_port_per_worker | default(false) | bool) else 1)) | map('sum') | list)",
     );
-    // WebSockets hash on the client's coarse prefix (it contains the address
-    // key and the aggregate), from the address Caddy trusts; the rest go to
-    // the first worker.
+    // WebSockets hash on the client's aggregate (it contains the address
+    // key; a carrier's /16 spreads over the workers), from the address Caddy
+    // trusts; the rest go to the first worker.
     expect(caddyfile).toContain("map {client_ip} {p2party_source} {");
     expect(caddyfile).toContain(
-      '~^(?:::ffff:)?(\\d+)\\.(\\d+)\\.\\d+\\.\\d+$ "v4:${1}.${2}"',
+      '~^(?:::ffff:)?(\\d+)\\.(\\d+)\\.(\\d+)\\.\\d+$ "v4:${1}.${2}.${3}"',
     );
     expect(caddyfile).toContain(
-      "@signaling_socket expression path('/ws') || header_regexp('Upgrade', '(?i)^websocket$')",
+      '~^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$) "v6:${1}:${2}:${3}"',
     );
+    // Only /ws reaches the hashed workers; any other upgrade or CONNECT is
+    // refused at Caddy, also on the relay-grant path that sorts first.
+    expect(caddyfile).toContain("\thandle /ws {\n");
+    expect(caddyfile).toContain(
+      '@stray_upgrade {\n\t\tnot path /ws\n\t\texpression `{http.request.header.Upgrade} != "" || {http.request.method} == "CONNECT"`\n\t}',
+    );
+    expect(
+      caddyfile.match(
+        /respond( @stray_upgrade)? "WebSocket upgrades are served on \/ws only" 426/g,
+      )?.length,
+    ).toBe(2);
     expect(caddyfile).toContain("lb_policy header X-P2party-Source");
     expect(caddyfile).toContain("header_up -X-P2party-Source");
     expect(caddyfile).toContain("header_up X-Real-IP {client_ip}");

@@ -8,10 +8,12 @@ ledger_testnet1_upgrade: "{{ ledger_chain_id | default('') == '0x09a0ffa8e6af6ae
 
 # One service, port 3001. It runs signaling_workers processes
 # (SIGNALING_WORKERS, src/signalingWorkers.ts), each on its own loopback port,
-# 3001 to 3003 (signaling_port_per_worker). Caddy sends every WebSocket from
-# one source (its IPv4 /16 or IPv6 /32) to one worker, so the per-source
-# admission limits hold exactly; everything else goes to the first worker on
-# 3001, which alone runs the introduction role and the ledger. The workers
+# 3001 to 3003 (signaling_port_per_worker). Caddy sends every WebSocket on /ws
+# from one aggregate (IPv4 /24, IPv6 /48) to one worker, so the address and
+# aggregate admission limits hold exactly; a /16 or /32, such as a carrier's
+# NAT pool, spreads over the workers, which divide its limits. Everything else
+# goes to the first worker on 3001, which alone runs the introduction role and
+# the ledger. The workers
 # fence one identity's sessions and one room's membership through
 # PostgreSQL's row and advisory locks, and hand each other frames over Unix
 # sockets in the unit's runtime directory.

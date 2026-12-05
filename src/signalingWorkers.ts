@@ -22,11 +22,14 @@ import { describeError } from "./utils/logError";
  * Where the workers listen (SIGNALING_PORT_PER_WORKER):
  *
  * - `true`: worker i on PORT + i. A proxy in front sends every connection
- *   from one source to one worker (the hosted Caddy hashes each client's
- *   coarse prefix, deploy/ansible/templates/Caddyfile.j2), so every
- *   per-source limit holds exactly as with one worker. Every other request
- *   goes to the first worker, which alone runs the introduction role and the
- *   ledger and publishes the operator directory.
+ *   from one aggregate (IPv4 /24, IPv6 /48) to one worker (the hosted Caddy
+ *   hashes it, deploy/ansible/templates/Caddyfile.j2), so the address-key
+ *   and aggregate limits hold exactly as with one worker. One coarse prefix
+ *   (IPv4 /16, IPv6 /32) spreads over the workers, so its limits are divided
+ *   among them (admission.ts, coarsePrefixLimitDivisor) and hold in total
+ *   only approximately. Every other request goes to the first worker, which
+ *   alone runs the introduction role and the ledger and publishes the
+ *   operator directory.
  * - `false` (the default): all on PORT with SO_REUSEPORT (Bun.serve's
  *   reusePort), for a deployment without such a proxy. The kernel spreads one
  *   source's connections over the workers at random, so each per-source limit
@@ -73,13 +76,23 @@ export const reusesPort = (env: NodeJS.ProcessEnv = process.env): boolean =>
   signalingWorkerCount(env) > 1 && !portPerWorker(env);
 
 /**
- * The divisor of every per-source limit in this worker: the number of
- * workers sharing one port, over which the kernel spreads a source's
- * connections; 1 when each source reaches one worker.
+ * The divisor of the address-key and aggregate limits in this worker: the
+ * number of workers sharing one port, over which the kernel spreads a
+ * source's connections; 1 when each aggregate reaches one worker.
  */
 export const sourceLimitDivisor = (
   env: NodeJS.ProcessEnv = process.env,
 ): number => (reusesPort(env) ? signalingWorkerCount(env) : 1);
+
+/**
+ * The divisor of the coarse-prefix limits in this worker: the number of
+ * workers, in either mode. The proxy places each aggregate, not each coarse
+ * prefix, so that a carrier's NAT pool spreads over the workers; one coarse
+ * prefix then reaches several.
+ */
+export const coarsePrefixLimitDivisor = (
+  env: NodeJS.ProcessEnv = process.env,
+): number => signalingWorkerCount(env);
 
 /** The port this worker listens on: PORT, or PORT + its index. */
 export const workerListenPort = (

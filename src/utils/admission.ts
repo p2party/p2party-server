@@ -2,19 +2,32 @@ import { isIP } from "node:net";
 
 import { MAX_SIGNALING_MESSAGE_CHARS } from "./signalingProtocol";
 import { newTableEntry, SocketTable } from "./socketTable";
-import { sourceLimitDivisor } from "../signalingWorkers";
+import {
+  coarsePrefixLimitDivisor,
+  sourceLimitDivisor,
+} from "../signalingWorkers";
 
 /**
- * A per-source limit as this worker applies it: the configured limit divided
- * by the workers sharing one port (rounded up), over which the kernel spreads
- * one source's connections (signalingWorkers.ts). With one worker, or one
- * port per worker behind a proxy that sends each source to one worker, it is
- * the configured limit. Divided, the total a source gets across the workers
- * is the configured limit only approximately: up to N - 1 more from rounding,
- * and a source whose connections happen to land unevenly is refused earlier.
+ * An address-key or aggregate limit as this worker applies it: the
+ * configured limit divided by the workers sharing one port (rounded up), over
+ * which the kernel spreads one source's connections (signalingWorkers.ts).
+ * With one worker, or one port per worker behind a proxy that sends each
+ * aggregate to one worker, it is the configured limit. Divided, the total a
+ * source gets across the workers is the configured limit only approximately:
+ * up to N - 1 more from rounding, and a source whose connections happen to
+ * land unevenly is refused earlier.
  */
 const perSource = (limit: number): number =>
   Math.max(1, Math.ceil(limit / sourceLimitDivisor()));
+
+/**
+ * A coarse-prefix limit as this worker applies it: divided by the workers
+ * (rounded up) whenever there are several, since the proxy spreads one
+ * coarse prefix's aggregates over them. Its total is approximate in the same
+ * way.
+ */
+const perCoarsePrefix = (limit: number): number =>
+  Math.max(1, Math.ceil(limit / coarsePrefixLimitDivisor()));
 
 const integer = (
   name: string,
@@ -149,7 +162,7 @@ export const admissionLimits = Object.freeze({
    * aggregates' worth, 50 a second. One organisation's allocation then has a
    * ceiling: a /32's 65,536 /48s, or a /16's 256 /24s, share it.
    */
-  attemptsPerCoarsePrefixPerMinute: perSource(
+  attemptsPerCoarsePrefixPerMinute: perCoarsePrefix(
     integer("CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE", 3000, 10000000),
   ),
   /**
@@ -215,7 +228,7 @@ export const admissionLimits = Object.freeze({
     integer("NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE", 12, 100000),
   ),
   /** Five aggregates' worth; 20 coarse prefixes reach the fleet backstop. */
-  newIdentitiesPerCoarsePrefixPerMinute: perSource(
+  newIdentitiesPerCoarsePrefixPerMinute: perCoarsePrefix(
     integer("NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE", 60, 100000),
   ),
   newIdentitiesPerMinute: integer("NEW_IDENTITIES_PER_MINUTE", 1200, 1000000),
@@ -226,7 +239,7 @@ export const admissionLimits = Object.freeze({
     integer("NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE", 60, 100000),
   ),
   /** Five aggregates' worth; 20 coarse prefixes reach the fleet backstop. */
-  newMembershipsPerCoarsePrefixPerMinute: perSource(
+  newMembershipsPerCoarsePrefixPerMinute: perCoarsePrefix(
     integer("NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE", 300, 1000000),
   ),
   newMembershipsPerMinute: integer(
@@ -468,22 +481,26 @@ export const MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT =
  * attempts a minute it may make (60 * 8,128 = 487,680). An announcement the
  * budget cannot hold whole is skipped whole.
  */
-export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE = perSource(
+const DEPARTURE_FRAMES_PER_SOURCE =
   MAX_OFFLINE_ANNOUNCEMENTS_PER_IDENTITY_PER_MINUTE *
-    MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT,
+  MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT;
+export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE = perSource(
+  DEPARTURE_FRAMES_PER_SOURCE,
 );
 /**
  * The same budget for a whole aggregate (an IPv4 /24 or an IPv6 /48, whose
  * addresses or /64s each have their own): twice a source key's.
  */
-export const MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE =
-  2 * MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE;
+export const MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE = perSource(
+  2 * DEPARTURE_FRAMES_PER_SOURCE,
+);
 /**
  * The same for a coarse prefix (IPv4 /16, IPv6 /32) and for the overflow
- * bucket: five aggregates' worth, 487,680 frames.
+ * bucket: five aggregates' worth, 487,680 frames, divided like the other
+ * coarse-prefix limits.
  */
 export const MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE =
-  5 * MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE;
+  perCoarsePrefix(10 * DEPARTURE_FRAMES_PER_SOURCE);
 
 /**
  * A comma-separated list of exact web origins (`https://host[:port]`, or

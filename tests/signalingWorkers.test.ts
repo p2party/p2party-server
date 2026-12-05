@@ -69,51 +69,80 @@ const limitsUnder = (env: Record<string, string>) => {
       "--no-env-file",
       "-e",
       `const a = await import(${JSON.stringify(join(import.meta.dir, "../src/utils/admission.ts"))});
-       console.log(JSON.stringify({ ...a.admissionLimits, departures: a.MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE }));`,
+       console.log(JSON.stringify({ ...a.admissionLimits, departures: a.MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE, aggregateDepartures: a.MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE, coarseDepartures: a.MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE }));`,
     ],
     { env: { PATH: process.env.PATH ?? "", ...env } },
   );
   return JSON.parse(out.stdout.toString()) as Record<string, number>;
 };
 
-describe("per-source limits of workers sharing a port", () => {
-  test("are divided by the workers, rounded up; with a port each they are whole", () => {
+const exact = [
+  "connectionsPerIp",
+  "attemptsPerIpPerMinute",
+  "attemptsPerAggregatePerMinute",
+  "newIdentitiesPerSourcePerMinute",
+  "newIdentitiesPerAggregatePerMinute",
+  "newMembershipsPerSourcePerMinute",
+  "newMembershipsPerAggregatePerMinute",
+  "departures",
+  "aggregateDepartures",
+];
+const coarse = [
+  "attemptsPerCoarsePrefixPerMinute",
+  "newIdentitiesPerCoarsePrefixPerMinute",
+  "newMembershipsPerCoarsePrefixPerMinute",
+  "coarseDepartures",
+];
+
+describe("per-source limits of several workers", () => {
+  test("on a shared port, every level is divided by the workers, rounded up", () => {
     const one = limitsUnder({});
     const shared = limitsUnder({ SIGNALING_WORKERS: "3" });
-    const ported = limitsUnder({
-      SIGNALING_WORKERS: "3",
-      SIGNALING_PORT_PER_WORKER: "true",
-    });
-    for (const name of [
-      "connectionsPerIp",
-      "attemptsPerIpPerMinute",
-      "attemptsPerAggregatePerMinute",
-      "attemptsPerCoarsePrefixPerMinute",
-      "newIdentitiesPerSourcePerMinute",
-      "newIdentitiesPerAggregatePerMinute",
-      "newIdentitiesPerCoarsePrefixPerMinute",
-      "newMembershipsPerSourcePerMinute",
-      "newMembershipsPerAggregatePerMinute",
-      "newMembershipsPerCoarsePrefixPerMinute",
-      "departures",
-    ]) {
+    for (const name of [...exact, ...coarse])
       expect({ name, value: shared[name] }).toEqual({
         name,
         value: Math.ceil(one[name]! / 3),
       });
-      expect({ name, value: ported[name] }).toEqual({ name, value: one[name] });
-    }
     // 32 sockets an address: 11 a worker, 33 across three.
     expect(shared.connectionsPerIp).toBe(11);
-    // Shares of the worker's own table and per-identity limits are unchanged.
-    for (const name of [
-      "connections",
-      "aggregateSharePercent",
-      "coarseSharePercent",
-      "connectionsPerIdentity",
-      "messagesPerIdentityPerMinute",
-      "newIdentitiesPerMinute",
-    ])
-      expect({ name, value: shared[name] }).toEqual({ name, value: one[name] });
+  });
+
+  test("with a port each, address and aggregate limits are whole and only the coarse prefix's divided", () => {
+    const one = limitsUnder({});
+    const ported = limitsUnder({
+      SIGNALING_WORKERS: "3",
+      SIGNALING_PORT_PER_WORKER: "true",
+    });
+    for (const name of exact)
+      expect({ name, value: ported[name] }).toEqual({ name, value: one[name] });
+    for (const name of coarse)
+      expect({ name, value: ported[name] }).toEqual({
+        name,
+        value: Math.ceil(one[name]! / 3),
+      });
+    // 3,000 upgrade attempts a minute per /16: 1,000 a worker.
+    expect(ported.attemptsPerCoarsePrefixPerMinute).toBe(1000);
+  });
+
+  test("shares of the worker's own table and per-identity limits are never divided", () => {
+    const one = limitsUnder({});
+    for (const env of [
+      { SIGNALING_WORKERS: "3" } as Record<string, string>,
+      { SIGNALING_WORKERS: "3", SIGNALING_PORT_PER_WORKER: "true" },
+    ]) {
+      const several = limitsUnder(env);
+      for (const name of [
+        "connections",
+        "aggregateSharePercent",
+        "coarseSharePercent",
+        "connectionsPerIdentity",
+        "messagesPerIdentityPerMinute",
+        "newIdentitiesPerMinute",
+      ])
+        expect({ name, value: several[name] }).toEqual({
+          name,
+          value: one[name],
+        });
+    }
   });
 });
