@@ -89,7 +89,7 @@ describeWithThrowawayPostgres("door mode across hosts", () => {
     ).toBe("doorOpened");
     expect(
       await holder.next((f) => f.type === "doorReplaced", 5_000),
-    ).toMatchObject({ type: "doorReplaced", locator });
+    ).toMatchObject({ type: "doorReplaced", locator, doorKey: key.publicKey });
   });
 
   test("a registration race between hosts leaves one door", async () => {

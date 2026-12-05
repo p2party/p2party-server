@@ -166,13 +166,19 @@ describe("knocks between two workers", () => {
     const arrival = socket(9);
     await b.knock(arrival, knockId(30), locator);
     await flush();
-    a.receive("worker-b", ["R", "11111111-1111-4111-8111-111111111111"]);
+    a.receive("worker-b", [
+      "R",
+      "11111111-1111-4111-8111-111111111111",
+      "N".repeat(43),
+    ]);
     await flush();
     expect(holder.frames.map((f) => f.type)).toEqual([
       "doorKnocked",
       "doorEnd",
       "doorReplaced",
     ]);
+    // It names the key that took the door.
+    expect(holder.frames.at(-1)).toMatchObject({ doorKey: "N".repeat(43) });
     expect(arrival.frames.at(-1)).toMatchObject({
       type: "doorEnd",
       reason: "gone",
@@ -230,7 +236,11 @@ describe("what an arrival is charged for (finding 12)", () => {
     // The door is taken over elsewhere: its knocks end with gone.
     {
       const { arrival } = await knock();
-      a.receive("worker-b", ["R", "11111111-1111-4111-8111-111111111111"]);
+      a.receive("worker-b", [
+        "R",
+        "11111111-1111-4111-8111-111111111111",
+        "N".repeat(43),
+      ]);
       await flush();
       expect(arrival.frames.at(-1)).toMatchObject({
         type: "doorEnd",

@@ -178,7 +178,15 @@ describeWithThrowawayPostgres(
       expect(controlTaken).toBe(true);
       clock.now = MIDNIGHT + DOOR_DAY_OVERLAP_MS + 1;
       await holderWorker.tick();
-      expect(types(controlHolder.frames)).toEqual(["doorReplaced"]);
+      // Told which key took it: not the room's, so the SDK rotates at once.
+      expect(controlHolder.frames).toEqual([
+        {
+          type: "doorReplaced",
+          protocolVersion: 8,
+          locator: control,
+          doorKey: attackerKey,
+        },
+      ]);
       // The carried door never left its holder.
       expect(types(holder.frames)).toEqual([]);
       expect(holderWorker.counts().holdings).toBe(1);
@@ -336,10 +344,12 @@ describeWithThrowawayPostgres(
           "doorEnd",
           "doorReplaced",
         ]);
+        // It names the key that took the door: here the room's own.
         expect(holder.frames.at(-1)).toEqual({
           type: "doorReplaced",
           protocolVersion: 8,
           locator: room,
+          doorKey: key,
         });
         expect(arrival.frames.at(-1)).toMatchObject({
           type: "doorEnd",

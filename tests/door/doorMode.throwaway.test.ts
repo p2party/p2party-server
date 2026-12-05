@@ -185,6 +185,7 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
     expect(swapped.type).toBe("doorOpened");
     const replaced = await holder.next((f) => f.type === "doorReplaced");
     expect(replaced.locator).toBe(locator);
+    expect(replaced.doorKey).toBe(key.publicKey);
     // Knocks now reach the successor.
     const arrival = await login();
     const knockId = sendKnock(arrival, locator);

@@ -69,7 +69,8 @@ type Side = "a" | "h";
  *   ["N", knockId, outcome, retryAfter]  the holder's worker turned it away
  *   ["F", knockId, seq, data, side]      a frame from that side
  *   ["X", knockId, reason, side]         that side ended the knock
- *   ["R", instance]                      that door instance was taken over
+ *   ["R", instance, doorKey]             that door instance was taken over,
+ *                                        now under `doorKey`
  *
  * Upper case, so they never meet protocol 7's sibling messages.
  *
@@ -80,7 +81,7 @@ export type DoorWorkerMessage =
   | ["N", string, "absent" | "busy", number]
   | ["F", string, number, string, Side]
   | ["X", string, DoorEndReason, Side]
-  | ["R", string];
+  | ["R", string, string];
 
 export const DOOR_SIBLING_TAGS: ReadonlySet<string> = new Set([
   "K",
@@ -282,7 +283,11 @@ export class DoorRegistry {
       if (outcome.kind === "held")
         return { kind: "held", doorKey: outcome.key };
       if (outcome.replaced)
-        this.route(outcome.replaced.worker, ["R", outcome.replaced.instance]);
+        this.route(outcome.replaced.worker, [
+          "R",
+          outcome.replaced.instance,
+          key,
+        ]);
       if (this.closed.has(socket)) {
         await this.store.startGrace(outcome.instance);
         return { kind: "opened" };
@@ -346,6 +351,21 @@ export class DoorRegistry {
     if (!own) this.held.set(holding.socket, (own = new Set()));
     own.add(holding);
     holding.socket.joined?.(holding.tableTag);
+  }
+
+  /**
+   * The door was taken from `holding`, now under `doorKey`: it is forgotten
+   * here and its holder told which key took it, so that the SDK can tell a
+   * handoff under the room's key from a squat under any other.
+   */
+  private replaced(holding: Holding, doorKey: string): void {
+    this.release(holding);
+    holding.socket.deliver({
+      type: "doorReplaced",
+      protocolVersion: DOOR_PROTOCOL_VERSION,
+      locator: holding.locator,
+      doorKey,
+    });
   }
 
   /** Forget a holding here: its knocks end with `gone`. */
@@ -514,15 +534,13 @@ export class DoorRegistry {
         holding.instance,
       );
       if (this.holdings.get(holding.instance) !== holding) continue;
-      if (outcome.kind === "held" || this.closed.has(holding.socket)) {
+      if (outcome.kind === "held") {
+        this.replaced(holding, outcome.key);
+        continue;
+      }
+      if (this.closed.has(holding.socket)) {
         this.release(holding);
-        if (outcome.kind === "held")
-          holding.socket.deliver({
-            type: "doorReplaced",
-            protocolVersion: DOOR_PROTOCOL_VERSION,
-            locator: holding.locator,
-          });
-        else await this.store.startGrace(outcome.instance);
+        await this.store.startGrace(outcome.instance);
         continue;
       }
       if (outcome.instance !== holding.instance) {
@@ -947,13 +965,7 @@ export class DoorRegistry {
       }
       case "R": {
         const holding = this.holdings.get(message[1]);
-        if (!holding) return;
-        this.release(holding);
-        holding.socket.deliver({
-          type: "doorReplaced",
-          protocolVersion: DOOR_PROTOCOL_VERSION,
-          locator: holding.locator,
-        });
+        if (holding) this.replaced(holding, message[2]);
         return;
       }
     }

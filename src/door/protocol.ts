@@ -279,7 +279,13 @@ export type DoorServerFrame =
       locator: string;
       reason: DoorRefusal;
     }
-  | { type: "doorReplaced"; protocolVersion: 8; locator: string }
+  | {
+      type: "doorReplaced";
+      protocolVersion: 8;
+      locator: string;
+      /** The door key now holding the door. */
+      doorKey: string;
+    }
   | {
       type: "doorKnocked";
       protocolVersion: 8;
