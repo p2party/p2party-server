@@ -207,14 +207,14 @@ describeWithThrowawayPostgres(
       });
       await holderWorker.end(holder, id, "done");
       await settle();
-      expect(await store.relayRole(arrival.id)).toBe("arrival");
+      expect(await arrivalWorker.relayRole(arrival)).toBe("arrival");
       // The holder's own doorOpen on the new day: it holds it.
       expect(await holderWorker.open(holder, room, key, false)).toEqual({
         kind: "opened",
       });
     });
 
-    test("finding 1: a knock read with yesterday's tag just before midnight, and an admission from yesterday, reach the same holder after it", async () => {
+    test("finding 1: a knock read with yesterday's tag just before midnight reaches the same holder after it and admits its arrival; one admitted yesterday stays admitted", async () => {
       // The arrivals' worker runs two seconds behind.
       const clock = { now: MIDNIGHT - DOOR_CARRY_MS / 2 };
       const { holderWorker, arrivalWorker } = workers(clock, 2_000);
@@ -228,7 +228,7 @@ describeWithThrowawayPostgres(
       await settle();
       await holderWorker.end(holder, earlyId, "done");
       await settle();
-      expect(await store.relayRole(early.id)).toBe("arrival");
+      expect(await arrivalWorker.relayRole(early)).toBe("arrival");
       await holderWorker.tick();
       clock.now = MIDNIGHT + 1_000;
       await holderWorker.tick();
@@ -241,7 +241,13 @@ describeWithThrowawayPostgres(
         type: "doorKnocked",
         knockId: lateId,
       });
-      expect(await store.relayRole(early.id)).toBe("arrival");
+      // The holder accepts it after midnight: the door kept its instance,
+      // so the knock admits its arrival.
+      await holderWorker.end(holder, lateId, "done");
+      await settle();
+      expect(await arrivalWorker.relayRole(late)).toBe("arrival");
+      expect(await holderWorker.relayRole(holder)).toBe("holder");
+      expect(await arrivalWorker.relayRole(early)).toBe("arrival");
     });
 
     test("finding 1: a door opened in the last ten minutes is carried before its doorOpened", async () => {
@@ -295,9 +301,7 @@ describeWithThrowawayPostgres(
       // Midnight, then a crash of the database empties every door table.
       clock.now = MIDNIGHT + 5_000;
       await holderWorker.tick();
-      await pool.query(
-        `TRUNCATE "Door", "DoorKnock", "DoorAdmission", "DoorSignal"`,
-      );
+      await pool.query(`TRUNCATE "Door", "DoorKnock", "DoorSignal"`);
       started = performance.now();
       await holderWorker.tick();
       const reassertMs = performance.now() - started;

@@ -2,8 +2,10 @@
  * The door table's rules in PostgreSQL (src/door/store.ts, migrations
  * 20261206000000_door_tables and 20261206000100_door_lineage): unlogged
  * tables, one row per door and day settled by the unique key, instances
- * that void earlier knocks and admissions, the next day's row carried under
- * the same instance, the daily key, and what a crash of the database leaves.
+ * that void earlier knocks, the next day's row carried under the same
+ * instance, the daily key, and what a crash of the database leaves. An
+ * arrival a door admitted is its worker's to remember, not the table's
+ * (registryRouting.test.ts, doorRelay.throwaway.test.ts).
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -17,7 +19,7 @@ import {
   type ThrowawayDatabase,
 } from "../db/throwawayPostgres";
 
-const TABLES = ["Door", "DoorKnock", "DoorAdmission", "DoorSignal"];
+const TABLES = ["Door", "DoorKnock", "DoorSignal"];
 let database: ThrowawayDatabase | undefined;
 let pool: pg.Pool;
 let store: DoorStore;
@@ -32,16 +34,14 @@ const holder = () => ({
 });
 const knockId = () => randomBytes(16).toString("base64url");
 
-/** Knock, accept and end with done: the arrival `socket` is admitted. */
-const admit = async (tag: Buffer, instance: string, socket: string) => {
+/** Knock and accept: the arrival `socket` is eligible while the knock lasts. */
+const acceptKnock = async (tag: Buffer, instance: string, socket: string) => {
   const id = knockId();
   expect(await store.insertKnock(id, tag, instance, randomUUID(), socket)).toBe(
     true,
   );
   expect(await store.accept(id, instance)).toBe(true);
-  const finished = await store.finishKnock(id);
-  expect(finished?.accepted).toBe(true);
-  await store.admit(socket, finished!.tag, finished!.instance);
+  return id;
 };
 
 const rows = async (table: string) =>
@@ -71,7 +71,7 @@ describeWithThrowawayPostgres("the door table", () => {
     for (const row of found) expect(row.relpersistence).toBe("u");
   });
 
-  test("a race of twenty registrations leaves exactly one door, and admissions bind to it", async () => {
+  test("a race of twenty registrations leaves exactly one door, and accepted knocks bind to it", async () => {
     const tag = tags.tag(locator(), DAY);
     const keys = Array.from({ length: 20 }, key);
     const outcomes = await Promise.all(
@@ -90,8 +90,11 @@ describeWithThrowawayPostgres("the door table", () => {
     const instance = (opened[0] as { instance: string }).instance;
     expect(doors[0].instanceId).toBe(instance);
     const arrival = randomUUID();
-    await admit(tag, instance, arrival);
+    const id = await acceptKnock(tag, instance, arrival);
     expect(await store.relayRole(arrival)).toBe("arrival");
+    // The knock ended: the table answers no more for its arrival.
+    expect(await store.finishKnock(id)).toBe(true);
+    expect(await store.relayRole(arrival)).toBeUndefined();
   });
 
   test("a losing registration revokes nothing", async () => {
@@ -100,7 +103,7 @@ describeWithThrowawayPostgres("the door table", () => {
     const opened = await store.register(tag, DAY, key(), first, false);
     if (opened.kind !== "opened") throw new Error("not opened");
     const arrival = randomUUID();
-    await admit(tag, opened.instance, arrival);
+    await acceptKnock(tag, opened.instance, arrival);
     // Another key, with and without replace: held, and nothing changes.
     for (const replace of [false, true])
       expect(
@@ -111,13 +114,13 @@ describeWithThrowawayPostgres("the door table", () => {
     expect((await store.route(tag))?.instance).toBe(opened.instance);
   });
 
-  test("a takeover by the same key makes a new instance: the old one's knocks and admissions are void", async () => {
+  test("a takeover by the same key makes a new instance: the old one's knocks are void", async () => {
     const tag = tags.tag(locator(), DAY);
     const doorKey = key();
     const first = await store.register(tag, DAY, doorKey, holder(), false);
     if (first.kind !== "opened") throw new Error("not opened");
-    const admitted = randomUUID();
-    await admit(tag, first.instance, admitted);
+    const accepted = randomUUID();
+    const acceptedId = await acceptKnock(tag, first.instance, accepted);
     // A knock that read the old instance before the handoff.
     const late = knockId();
     const lateArrival = randomUUID();
@@ -141,14 +144,15 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(second.instance).not.toBe(first.instance);
     expect(second.replaced?.instance).toBe(first.instance);
 
-    // The old instance's admission and knock are void.
-    expect(await store.relayRole(admitted)).toBeUndefined();
+    // The old instance's knocks are void: the accepted one admits nobody.
+    expect(await store.relayRole(accepted)).toBeUndefined();
+    expect(await store.finishKnock(acceptedId)).toBe(false);
     expect(await store.accept(late, first.instance)).toBe(false);
-    expect((await store.finishKnock(late))?.accepted).toBe(false);
-    // The new holder is eligible; a new arrival it admits is too.
+    expect(await store.finishKnock(late)).toBe(false);
+    // The new holder is eligible; a new arrival it accepts is too.
     expect(await store.relayRole(successor.socket)).toBe("holder");
     const fresh = randomUUID();
-    await admit(tag, second.instance, fresh);
+    await acceptKnock(tag, second.instance, fresh);
     expect(await store.relayRole(fresh)).toBe("arrival");
   });
 
@@ -211,7 +215,7 @@ describeWithThrowawayPostgres("the door table", () => {
     const opened = await store.register(yesterday, DAY, key(), holder(), false);
     if (opened.kind !== "opened") throw new Error("not opened");
     const arrival = randomUUID();
-    await admit(yesterday, opened.instance, arrival);
+    await acceptKnock(yesterday, opened.instance, arrival);
     const today = tags.tag(room, DAY + 1);
     expect(today).not.toEqual(yesterday);
     expect(await store.route(today)).toBeUndefined();
@@ -225,7 +229,11 @@ describeWithThrowawayPostgres("the door table", () => {
       [DAY],
     );
     expect(left).toHaveLength(0);
-    expect(await rows("DoorAdmission")).toBe(0);
+    const { rows: knocks } = await pool.query(
+      `SELECT 1 FROM "DoorKnock" WHERE "arrivalSocket" = $1`,
+      [arrival],
+    );
+    expect(knocks).toHaveLength(0);
     expect(await store.relayRole(arrival)).toBeUndefined();
     // The holder registers again under today's tag.
     expect(
@@ -233,7 +241,7 @@ describeWithThrowawayPostgres("the door table", () => {
     ).toBe("opened");
   });
 
-  test("a carried next-day row: one instance owns both days, another key is held on the new day, and admissions outlive midnight", async () => {
+  test("a carried next-day row: one instance owns both days, another key is held on the new day, and accepted knocks outlive midnight", async () => {
     const room = locator();
     const doorKey = key();
     const first = holder();
@@ -242,7 +250,7 @@ describeWithThrowawayPostgres("the door table", () => {
     const opened = await store.register(today, DAY, doorKey, first, false);
     if (opened.kind !== "opened") throw new Error("not opened");
     const arrival = randomUUID();
-    await admit(today, opened.instance, arrival);
+    await acceptKnock(today, opened.instance, arrival);
     // Before midnight the holder's worker carries the next day's tag.
     expect(
       await store.registerMany(
@@ -274,7 +282,7 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(
       await store.register(tomorrow, DAY + 1, doorKey, first, false),
     ).toEqual({ kind: "opened", instance: opened.instance });
-    // Midnight: yesterday's row goes, the instance and its admission stay.
+    // Midnight: yesterday's row goes, the instance and its knock stay.
     expect((await store.heartbeat([opened.instance], DAY + 1)).size).toBe(0);
     await store.sweep(DAY + 1);
     expect(await store.route(today)).toBeUndefined();
@@ -379,7 +387,7 @@ describeWithThrowawayPostgres("the door table", () => {
     const tag = tags.tag(locator(), DAY + 1);
     const opened = await store.register(tag, DAY + 1, key(), holder(), false);
     if (opened.kind !== "opened") throw new Error("not opened");
-    await admit(tag, opened.instance, randomUUID());
+    await acceptKnock(tag, opened.instance, randomUUID());
     await store.insertKnock(
       knockId(),
       tag,
@@ -392,8 +400,8 @@ describeWithThrowawayPostgres("the door table", () => {
     await pool.query(`TRUNCATE ${TABLES.map((t) => `"${t}"`).join(", ")}`);
     for (const table of TABLES) expect(await rows(table)).toBe(0);
     // The holder's worker finds its row missing at its next heartbeat and
-    // registers again; the knocks and admissions of before are gone with
-    // the truncated tables.
+    // registers again; the knocks of before are gone with the truncated
+    // tables.
     expect([...(await store.heartbeat([opened.instance], DAY + 1))]).toEqual([
       opened.instance,
     ]);

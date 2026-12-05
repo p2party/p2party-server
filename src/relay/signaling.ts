@@ -59,8 +59,8 @@ export async function signalingRelayGrant(
   policy: SignalingIdentityPolicy = ed25519Only,
   /**
    * Whom the grant is counted against: the signing key's account by default;
-   * a door session's door in protocol 8 (door/handleDoorMessage.ts). The
-   * grant is signed with `key` either way.
+   * a door session's socket account in protocol 8
+   * (door/handleDoorMessage.ts). The grant is signed with `key` either way.
    */
   principal: RelayPrincipal = { kind: "account", id: key },
 ) {

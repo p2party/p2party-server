@@ -1,7 +1,7 @@
 /**
  * What a door leaves behind (08-one-room-spec.md, section 2.3, and acceptance
  * test R4.2 as the owner revised it on 5 December: door state lives in
- * PostgreSQL's UNLOGGED tables). Rows are written only to the four door
+ * PostgreSQL's UNLOGGED tables). Rows are written only to the three door
  * tables, all UNLOGGED, and to the relay grants; no form of the locator
  * appears in any table, any line the worker wrote, or, when
  * P2PARTY_TEST_POSTGRES_LOG names the throwaway server's log file, in
@@ -183,11 +183,11 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     expect(outcomes.filter((o) => o === "refused")).toHaveLength(3);
     door.stop();
 
-    // Real grants. The first arrival spends its own budget of two and is
-    // refused a third; the second arrival and the holder still get theirs
-    // (one door-wide budget of four would have left the holder nothing).
+    // Real grants. The first arrival spends its own budget of four and is
+    // refused a fifth; the second arrival and the holder still get theirs
+    // (one door-wide budget of four would have left them nothing).
     const [first, second] = admitted as [DoorSession, DoorSession];
-    for (let i = 0; i < 2; i++)
+    for (let i = 0; i < 4; i++)
       expect((await relayGrant(first)).username).toBeString();
     const spent = await relayGrant(first);
     expect(spent.code).toBe("relay_busy");
@@ -195,13 +195,13 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     for (let i = 0; i < 2; i++)
       expect((await relayGrant(second)).username).toBeString();
     expect((await relayGrant(holder)).username).toBeString();
-    // The logged grant table: one account per socket, five grants, and no
+    // The logged grant table: one account per socket, seven grants, and no
     // account derived from the door: not the day tag's old principal, not
     // the tag, not the locator.
     const { rows: grants } = await db.client.query<{ account: Buffer }>(
       `SELECT account FROM p2party_relay.grants ORDER BY issued_at`,
     );
-    expect(grants).toHaveLength(5);
+    expect(grants).toHaveLength(7);
     const accounts = grants.map((g) => g.account.toString("hex"));
     expect(new Set(accounts).size).toBe(3);
     const tag = new DoorTags(Buffer.from(TEST_DOOR_TAG_SECRET))
@@ -235,18 +235,14 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
       knocks: 0,
       sockets: 0,
       shares: 0,
+      admitted: 0,
     });
 
     // PostgreSQL: rows only in the UNLOGGED door tables (and relay grants).
     await Bun.sleep(1_000);
     const rows = await inserted();
     expect(rows.map((row) => row.name)).toContain("p2party_relay.grants");
-    const doorTables = [
-      "public.Door",
-      "public.DoorKnock",
-      "public.DoorAdmission",
-      "public.DoorSignal",
-    ];
+    const doorTables = ["public.Door", "public.DoorKnock", "public.DoorSignal"];
     expect(
       rows
         .map((row) => row.name)
@@ -258,7 +254,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     expect(rows.map((row) => row.name)).toContain("public.Door");
     const { rows: persistence } = await db.client.query<{ p: string }>(
       `SELECT DISTINCT relpersistence AS p FROM pg_class
-       WHERE relname IN ('Door', 'DoorKnock', 'DoorAdmission', 'DoorSignal')
+       WHERE relname IN ('Door', 'DoorKnock', 'DoorSignal')
          AND relkind = 'r'`,
     );
     expect(persistence).toEqual([{ p: "u" }]);
@@ -294,7 +290,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
         (
           await db.client.query(
             `SELECT (SELECT count(*) FROM "Door") + (SELECT count(*) FROM "DoorKnock")
-               + (SELECT count(*) FROM "DoorAdmission") + (SELECT count(*) FROM "DoorSignal") AS n`,
+               + (SELECT count(*) FROM "DoorSignal") AS n`,
           )
         ).rows[0].n,
       ) === 0;
@@ -308,6 +304,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
       knocks: 0,
       sockets: 0,
       shares: 0,
+      admitted: 0,
     });
     const after = worker!.lines.join("\n");
     for (const form of forms(locator)) expect(after.includes(form)).toBe(false);

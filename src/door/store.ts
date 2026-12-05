@@ -10,11 +10,12 @@ import { DOOR_LIMITS } from "./protocol";
  * authority for every worker and host that shares the database. The unique
  * key on the door's tag settles every race between registrations. A door's
  * instance id is new at every registration that opens or takes over a door,
- * so knocks and admissions bound to an earlier instance are void the moment
- * a door closes, moves or is taken over. The same instance owns the door's
- * next-day row once its holder's worker registered it before midnight
- * (registry.ts, carry): a takeover, a grace and a close act on every row of
- * the instance at once.
+ * so knocks bound to an earlier instance are void the moment a door closes,
+ * moves or is taken over. The same instance owns the door's next-day row
+ * once its holder's worker registered it before midnight (registry.ts,
+ * carry): a takeover, a grace and a close act on every row of the instance
+ * at once. An arrival's admission is not here: it belongs to the arrival's
+ * socket, in its worker's memory (registry.ts, admitted).
  *
  * No statement here carries a locator: only its day tag (tags.ts).
  */
@@ -59,8 +60,6 @@ export const DOOR_DAY_OVERLAP_MS = 60_000;
 const BATCH_ROWS = 1_000;
 /** A row not renewed for this long belongs to a worker that died. */
 export const DOOR_STALE_MS = 30_000;
-/** How long an admission lasts: a relay grant's lifetime (relay/grants.ts). */
-const ADMISSION_MS = 900_000;
 
 const interval = (ms: number) => `${String(ms)} milliseconds`;
 
@@ -301,61 +300,27 @@ export class DoorStore {
 
   /**
    * A knock ended; forget it. Returns whether it was accepted by a door that
-   * still has its instance: only then does a `done` admit the arrival.
+   * still has its instance: only then does a `done` admit the arrival
+   * (registry.ts, settleArrival).
    */
-  async finishKnock(
-    knockId: string,
-  ): Promise<{ accepted: boolean; tag: Buffer; instance: string } | undefined> {
-    const { rows } = await this.pool.query<{
-      accepted: boolean;
-      locatorTag: Buffer;
-      instanceId: string;
-    }>(
+  async finishKnock(knockId: string): Promise<boolean> {
+    const { rows } = await this.pool.query<{ accepted: boolean }>(
       `DELETE FROM "DoorKnock" k WHERE k."knockId" = $1
-       RETURNING k."locatorTag", k."instanceId",
-         k."state" = 'accepted' AND EXISTS (SELECT 1 FROM "Door" d
-           WHERE d."instanceId" = k."instanceId" AND d."graceUntil" IS NULL)
+       RETURNING k."state" = 'accepted' AND EXISTS (SELECT 1 FROM "Door" d
+         WHERE d."instanceId" = k."instanceId" AND d."graceUntil" IS NULL)
          AS accepted`,
       [knockId],
     );
-    const row = rows[0];
-    return (
-      row && {
-        accepted: row.accepted,
-        tag: row.locatorTag,
-        instance: row.instanceId,
-      }
-    );
-  }
-
-  /** Admit the arrival `socket` to the door instance it was accepted by. */
-  async admit(socket: string, tag: Buffer, instance: string): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO "DoorAdmission" ("socketId", "locatorTag", "instanceId", "expiresAt")
-       SELECT $1, $2, $3, now() + $4::interval
-       WHERE EXISTS (SELECT 1 FROM "Door" WHERE "instanceId" = $3
-                     AND "graceUntil" IS NULL)
-       ON CONFLICT ("socketId", "locatorTag") DO UPDATE
-         SET "instanceId" = EXCLUDED."instanceId",
-             "expiresAt" = EXCLUDED."expiresAt"`,
-      [socket, tag, instance, interval(ADMISSION_MS)],
-    );
-  }
-
-  /** The socket closed: its admissions go. */
-  async forgetSocket(socket: string): Promise<void> {
-    await this.pool.query(`DELETE FROM "DoorAdmission" WHERE "socketId" = $1`, [
-      socket,
-    ]);
+    return rows[0]?.accepted === true;
   }
 
   /**
-   * Whether `socket` may draw on door relay grants, and as what: `holder`
-   * while it holds a live door, `arrival` while a live door's holder has
-   * accepted it in a knock still open or the door admitted it, as long as
-   * that door keeps the same instance (a carried next-day row keeps it).
-   * Undefined otherwise. The grants themselves are counted per socket, under
-   * an account no table maps to a door (handleDoorMessage.ts).
+   * What the door table says of `socket`'s relay eligibility: `holder` while
+   * it holds a live door, `arrival` while a live door's holder has accepted
+   * it in a knock still open, as long as that door keeps the instance the
+   * knock read (a carried next-day row keeps it). Undefined otherwise. An
+   * arrival admitted by a knock that ended with `done` is eligible on its
+   * worker's word, not the table's (registry.ts, relayRole).
    */
   async relayRole(socket: string): Promise<"holder" | "arrival" | undefined> {
     const { rows } = await this.pool.query<{ role: "holder" | "arrival" }>(
@@ -366,11 +331,6 @@ export class DoorStore {
            JOIN "Door" d ON d."instanceId" = k."instanceId"
            WHERE k."arrivalSocket" = $1 AND k."state" = 'accepted'
              AND k."expiresAt" > now() AND d."graceUntil" IS NULL
-         UNION ALL
-         SELECT 'arrival' FROM "DoorAdmission" a
-           JOIN "Door" d ON d."instanceId" = a."instanceId"
-           WHERE a."socketId" = $1 AND a."expiresAt" > now()
-             AND d."graceUntil" IS NULL
        ) eligible ORDER BY role DESC LIMIT 1`,
       [socket],
     );
@@ -411,8 +371,8 @@ export class DoorStore {
 
   /**
    * Remove what has expired: doors of an earlier day, graces that ended,
-   * knocks past their minute, admissions past their time or of an instance
-   * that is gone, signals nobody drained. A live door whose worker stopped
+   * knocks past their minute or of an instance that is gone, signals nobody
+   * drained. A live door whose worker stopped
    * renewing it (the worker died) turns into a grace. Every worker runs it;
    * running it twice changes nothing more.
    */
@@ -430,10 +390,6 @@ export class DoorStore {
     await this.pool.query(
       `DELETE FROM "DoorKnock" k WHERE k."expiresAt" < now() - interval '5 seconds'
          OR NOT EXISTS (SELECT 1 FROM "Door" d WHERE d."instanceId" = k."instanceId")`,
-    );
-    await this.pool.query(
-      `DELETE FROM "DoorAdmission" a WHERE a."expiresAt" < now()
-         OR NOT EXISTS (SELECT 1 FROM "Door" d WHERE d."instanceId" = a."instanceId")`,
     );
     await this.pool.query(
       `DELETE FROM "DoorSignal" WHERE "createdAt" < now() - interval '60 seconds'`,

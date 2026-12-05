@@ -1,8 +1,10 @@
 -- Door mode (signaling protocol 8, src/door/store.ts): the words-and-PIN
--- doors of one rooms, their knocks and the arrivals they admitted. Every
--- statement can run again after an interruption at any point.
+-- doors of one rooms, their knocks, and the frames bound for another host.
+-- An arrival a door admitted is not here: its worker keeps that with its
+-- socket (src/door/registry.ts). Every statement can run again after an
+-- interruption at any point.
 --
--- All four tables are UNLOGGED: PostgreSQL writes them to no WAL, so they
+-- All three tables are UNLOGGED: PostgreSQL writes them to no WAL, so they
 -- reach no replica, no WAL archive and no physical base backup, and it
 -- empties them after a crash. pg_dump DOES copy their rows unless it is run
 -- with --no-unlogged-table-data, which every dump of this database must use
@@ -47,17 +49,6 @@ CREATE UNLOGGED TABLE IF NOT EXISTS "DoorKnock" (
 );
 CREATE INDEX IF NOT EXISTS "DoorKnock_arrivalSocket_idx" ON "DoorKnock" ("arrivalSocket");
 CREATE INDEX IF NOT EXISTS "DoorKnock_instanceId_idx" ON "DoorKnock" ("instanceId");
-
--- An arrival the holder accepted whose knock ended with done: its socket may
--- draw on the door's relay grants while the door keeps that instance.
-CREATE UNLOGGED TABLE IF NOT EXISTS "DoorAdmission" (
-  "socketId" uuid NOT NULL,
-  "locatorTag" bytea NOT NULL,
-  "instanceId" uuid NOT NULL,
-  "expiresAt" timestamptz NOT NULL,
-  PRIMARY KEY ("socketId", "locatorTag")
-);
-CREATE INDEX IF NOT EXISTS "DoorAdmission_instanceId_idx" ON "DoorAdmission" ("instanceId");
 
 -- Knocks and their frames for a worker on another host, which has no
 -- sibling link to the sender: a row and a NOTIFY on its door channel.

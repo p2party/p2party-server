@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import { signalingRelayGrant, type RelayRequest } from "../relay/signaling";
-import type { RelayGrants } from "../relay/grants";
+import type { RelayGrants, RelayPrincipal } from "../relay/grants";
 import type { SignalingIdentityPolicy } from "../utils/signalingIdentity";
 import handleChallenge from "../utils/handleChallenge";
 import handleInterval from "../utils/handleInterval";
@@ -35,11 +35,7 @@ import {
   isDoorOpenFrame,
   MAX_DOOR_MESSAGE_CHARS,
 } from "./protocol";
-import {
-  doorRelayPrincipal,
-  type DoorRegistry,
-  type DoorSocket,
-} from "./registry";
+import type { DoorRegistry, DoorSocket } from "./registry";
 import { doorRegistry } from "./service";
 
 /** A protocol-8 socket's own state (P2PartyWSData.door). */
@@ -50,12 +46,27 @@ export interface DoorSocketState {
   end?: DoorSocket;
   /**
    * Drawn at login, kept only here: the account its door relay grants are
-   * counted under (registry.ts, doorRelayPrincipal).
+   * counted under (doorRelayPrincipal).
    */
   grantAccount?: string;
 }
 
 const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
+
+/**
+ * The relay-grant principal of a door session's socket (security review of
+ * 5 December, findings 4 and 12). Its account is a random value drawn when
+ * the socket logged in and kept only in this worker's memory, so the grant
+ * rows, which are in a logged table, hold SHA-512 of a random value: nothing
+ * derived from a door, a locator or a tag, and nothing the database maps to
+ * one. Each socket has its own budget, RELAY_LIMITS' four grants an hour,
+ * whether it holds a door or a door admitted it: one person with the words
+ * and the PIN cannot use up what the holder and the other arrivals need.
+ */
+const doorRelayPrincipal = (grantAccount: string): RelayPrincipal => ({
+  kind: "account",
+  id: `door:${grantAccount}`,
+});
 
 class MalformedDoorMessage extends Error {}
 class UnsupportedDoorVersion extends Error {}
@@ -165,19 +176,17 @@ const relay = async (
   )
     throw new MalformedDoorMessage("Malformed relay request");
   // A door session's grants are counted per socket, not per signing key (an
-  // arrival's key is new at every visit) and not per door: each eligible
-  // socket has its own small budget (DOOR_RELAY_GRANTS) under an account
-  // drawn at login and kept only in this worker's memory, so the grant rows
-  // name no door, and one arrival cannot use up the holder's or another
-  // arrival's budget. Only a socket holding a live door, or an arrival its
-  // holder accepted, may draw on them while the door keeps that instance
-  // (store.relayRole), asked again before a grant is issued: a pending,
-  // refused or abandoned arrival gets nothing.
+  // arrival's key is new at every visit) and not per door, under the
+  // socket's own account (doorRelayPrincipal). Only a socket holding a live
+  // door, one a door's holder accepted in a knock still open, or one a door
+  // admitted, for as long as it stays open, may draw on them
+  // (registry.relayRole), asked again before a grant is issued: a pending,
+  // refused or abandoned arrival gets nothing. Anyone may return a grant it
+  // holds.
   const end = state.end!;
-  const role =
-    msg.type === "relay-return" ? undefined : await registry.relayRole(end);
+  const eligible = async () => (await registry.relayRole(end)) !== undefined;
   const result =
-    msg.type !== "relay-return" && role === undefined
+    msg.type !== "relay-return" && !(await eligible())
       ? { code: "invalid_account" as const }
       : await signalingRelayGrant(
           grants,
@@ -185,14 +194,10 @@ const relay = async (
           signalingHost,
           ws.data.socketGeneration,
           ws.data.publicKey,
-          async () =>
-            isVerifiedDoorSocket(ws) &&
-            (role === undefined || (await registry.relayRole(end)) === role),
+          async () => isVerifiedDoorSocket(ws) && (await eligible()),
           state.source,
           identityPolicy,
-          role === undefined
-            ? undefined
-            : doorRelayPrincipal(role, state.grantAccount!),
+          doorRelayPrincipal(state.grantAccount!),
         );
   sendBounded(
     ws,
@@ -342,7 +347,7 @@ const handleDoorMessage = async (
         if (!isDoorKnockFrame(msg))
           throw new MalformedDoorMessage("Malformed protocol-8 doorKnock");
         // A knock earns nothing by itself: relay eligibility comes only from
-        // the holder's acceptance (store.relayTag).
+        // the holder's acceptance (registry.relayRole).
         await registry.knock(state.end!, msg.knockId, msg.locator);
         return;
       case "doorAccept":

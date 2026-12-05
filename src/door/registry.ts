@@ -27,6 +27,10 @@ import { untilNextDay, utcDay, type DoorTags } from "./tags";
  * - holdings: the doors its sockets hold, with the locator (which the
  *   database never sees), the door key and the door's current instance;
  * - its sockets' ends of knocks: frame counters and a timer each;
+ * - its sockets that a door admitted: an arrival whose knock a live door's
+ *   holder accepted and that ended with `done` may draw on relay grants for
+ *   as long as its socket stays open, whatever becomes of the door
+ *   (relayRole);
  * - the knock limits of the sources it serves (knockLimits.ts) and the
  *   per-door limits of the doors it holds.
  *
@@ -38,9 +42,9 @@ import { untilNextDay, utcDay, type DoorTags } from "./tags";
  * The turn of the UTC day (security review of 5 December, finding 1): in the
  * last DOOR_CARRY_MS of each day this worker registers the next day's tag of
  * every door it holds, in one batch, under the door's own instance (carry).
- * At midnight the holding moves to that row (roll) with its knocks and
- * admissions intact, a knock computed with either day's tag reaches the same
- * holder, and nobody else can open the door: its next-day tag was never free.
+ * At midnight the holding moves to that row (roll) with its knocks intact, a
+ * knock computed with either day's tag reaches the same holder, and nobody
+ * else can open the door: its next-day tag was never free.
  */
 
 /** A protocol-8 socket, as the registry sees it. */
@@ -162,6 +166,8 @@ export class DoorRegistry {
   private readonly taking = new Map<DoorSocket, Set<Knock>>();
   /** Open knocks per (aggregate, door tag), on the arrivals' worker. */
   private readonly shares = new Map<string, number>();
+  /** Arrivals' sockets a door admitted, until they close (relayRole). */
+  private readonly admitted = new Set<DoorSocket>();
   private readonly closed = new WeakSet<DoorSocket>();
   private readonly local: [string, DoorWorkerMessage][] = [];
   private draining = false;
@@ -207,6 +213,7 @@ export class DoorRegistry {
       knocks: this.knocks.size,
       sockets: new Set([...this.held.keys(), ...this.taking.keys()]).size,
       shares: this.shares.size,
+      admitted: this.admitted.size,
     };
   }
 
@@ -390,12 +397,25 @@ export class DoorRegistry {
 
   /**
    * Whether `socket` may draw on door relay grants, and as what (spec
-   * section 2.3): `holder` while it holds a live door, `arrival` while a
-   * live door's holder accepted it in a knock still open or the door
-   * admitted it, as long as that door keeps the same instance
-   * (store.relayRole); undefined otherwise.
+   * section 2.3):
+   *
+   * - `arrival` once a door admitted it (settleArrival), for as long as the
+   *   socket stays open. The door may close, move or be taken over meanwhile:
+   *   a one-use link's door closes as soon as it admits its guest, and that
+   *   guest's link may still need the relay. Its socket and its admission
+   *   are the proof, and the socket's own budget the bound
+   *   (handleDoorMessage.ts, relay).
+   * - `holder` while it holds a live door, and `arrival` while a live door's
+   *   holder accepted it in a knock still open, as long as that door keeps
+   *   the knock's instance (store.relayRole).
+   *
+   * Undefined otherwise: a socket whose knock is pending, refused,
+   * abandoned or ended without `done` gets nothing.
    */
-  relayRole(socket: DoorSocket): Promise<"holder" | "arrival" | undefined> {
+  async relayRole(
+    socket: DoorSocket,
+  ): Promise<"holder" | "arrival" | undefined> {
+    if (this.admitted.has(socket)) return "arrival";
     return this.store.relayRole(socket.id);
   }
 
@@ -737,8 +757,8 @@ export class DoorRegistry {
    *
    * A charge lands at once, before the next knock of the same source can be
    * admitted; a knock the holder had accepted is forgiven once its row is
-   * read. An accepted knock that ends with `done` admits the arrival to that
-   * door instance (store.admit).
+   * read. An accepted knock that ends with `done` while its door keeps the
+   * knock's instance admits the arrival's socket until it closes (admitted).
    */
   private async settleArrival(
     socket: DoorSocket,
@@ -750,10 +770,9 @@ export class DoorRegistry {
     const done = ending === "done";
     const charged =
       charge && !done ? this.limits.refused(socket.source) : undefined;
-    const knock = await this.store.finishKnock(knockId);
-    if (knock?.accepted) {
+    if (await this.store.finishKnock(knockId)) {
       if (charged !== undefined) this.limits.forgive(socket.source, charged);
-      if (done) await this.store.admit(socket.id, knock.tag, knock.instance);
+      if (done && !this.closed.has(socket)) this.admitted.add(socket);
       return;
     }
     if (done && charge) this.limits.refused(socket.source);
@@ -866,10 +885,11 @@ export class DoorRegistry {
   /**
    * A protocol-8 socket closed: its knocks end with `gone` for the other
    * end, its doors keep their keys for DOOR_LIMITS.graceMs, and its
-   * admissions go.
+   * admission ends.
    */
   socketClosed(socket: DoorSocket): void {
     this.closed.add(socket);
+    this.admitted.delete(socket);
     // An arrival that walks away answers for its knocks.
     for (const knock of [...(this.taking.get(socket) ?? [])])
       this.abort(knock, "gone", false, true);
@@ -879,9 +899,6 @@ export class DoorRegistry {
         // Not renewed any more: the sweep turns it into a grace.
       });
     }
-    void this.store.forgetSocket(socket.id).catch(() => {
-      // The sweep removes it with its door or at its expiry.
-    });
   }
 
   // ---------------------------------------------------------------- workers
@@ -1010,28 +1027,3 @@ export class DoorRegistry {
     return 0;
   }
 }
-
-/**
- * Door relay grants a socket may draw on (security review of 5 December,
- * findings 4 and 12): each eligible socket has its own small budget, so one
- * person with the words and PIN cannot use up what the room's holder and
- * other arrivals need. A holder's socket gets RELAY_LIMITS' four an hour, an
- * accepted arrival's socket two for its admission (900 s).
- */
-export const DOOR_RELAY_GRANTS = Object.freeze({ holder: 4, arrival: 2 });
-
-/**
- * The relay-grant principal of a door session's socket in `role`. Its
- * account is a random value drawn when the socket logged in and kept only in
- * that worker's memory (handleDoorMessage.ts), so the grant rows, which are
- * in a logged table, hold SHA-512 of a random value: nothing derived from a
- * door, a locator or a tag, and nothing the database maps to one.
- */
-export const doorRelayPrincipal = (
-  role: "holder" | "arrival",
-  grantAccount: string,
-): { kind: "account"; id: string; grantsPerHour: number } => ({
-  kind: "account",
-  id: `door-${role}:${grantAccount}`,
-  grantsPerHour: DOOR_RELAY_GRANTS[role],
-});

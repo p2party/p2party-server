@@ -594,9 +594,11 @@ uses the authenticated socket's challenge ID when signing the grant request.
 Both clients solve a fresh puzzle before the server issues credentials. Four
 grants per rolling hour can be issued to a named account, and, whatever the
 account, key or seat, four to one client address (IPv4, or IPv6 /64) and eight
-to its /24 or /48. With the secret unset, named rooms and sponsored
-introductions can still open and a relay request receives `relay_busy` with a
-retry time.
+to its /24 or /48. A door holder's socket may draw four grants per rolling
+hour, and so may the socket of an arrival a door admitted, for as long as that
+socket stays open ([Protocol 8](../README.md#protocol-8-the-words-and-pin-door)).
+With the secret unset, named rooms, doors and sponsored introductions can
+still open and a relay request receives `relay_busy` with a retry time.
 
 The hosted relay host sees its HTTPS grant requests from the signaling host's
 Caddy, not from the client. `proxied-relay.caddy.j2` writes the client's
@@ -635,20 +637,20 @@ open, so it would clear a running 0.1.4 worker's routing claims.
 
 ## Database backups
 
-Signaling protocol 8 keeps its doors in four UNLOGGED tables: `Door`, `DoorKnock`, `DoorAdmission` and `DoorSignal` (`prisma/migrations/20261206000000_door_tables`). PostgreSQL writes them to no WAL. A replica, a WAL archive and a physical base backup (`pg_basebackup`) therefore never hold them, and crash recovery empties them. A logical dump copies their rows unless it is told not to, so every dump of the signaling database passes `--no-unlogged-table-data`:
+Signaling protocol 8 keeps its doors in three UNLOGGED tables: `Door`, `DoorKnock` and `DoorSignal` (`prisma/migrations/20261206000000_door_tables`). PostgreSQL writes them to no WAL. A replica, a WAL archive and a physical base backup (`pg_basebackup`) therefore never hold them, and crash recovery empties them. A logical dump copies their rows unless it is told not to, so every dump of the signaling database passes `--no-unlogged-table-data`:
 
 ```sh
 pg_dump --no-unlogged-table-data --format=custom \
   --file="p2party-$(date -u +%F).dump" "$DATABASE_URL"
 ```
 
-The dump still creates the four tables, empty. A restore needs nothing more: each holder's worker registers its doors again within five seconds (`src/door/registry.ts`). A dump made without the flag holds door tags, door keys, worker host names and socket session ids from the last two minutes. Treat it as a log and delete it.
+The dump still creates the three tables, empty. A restore needs nothing more: each holder's worker registers its doors again within five seconds (`src/door/registry.ts`). A dump made without the flag holds door tags, door keys, worker host names and socket session ids from the last two minutes. Treat it as a log and delete it.
 
 No door table names a locator. A door is keyed by an HMAC-SHA-512 of its locator under a key derived from `DOOR_TAG_SECRET` (`vault_door_tag_secret`) and the UTC day, and rows of an earlier day are swept. Keep that secret out of the backup storage: a dump together with the secret could test a guessed locator. The relay grants of door sessions are rows of the logged `p2party_relay.grants` and so are in every backup, but their accounts are SHA-512 of random per-socket values that only worker memory held. They name no door, and the secret does not help to link them to one.
 
 ### Before deploying 0.13.0
 
-Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. It is required: a signaling service without it, or with a shorter one, refuses to start, and `--check-config` fails. The migrations `20261206000000_door_tables` and `20261206000100_door_lineage` create the four tables and let a door's instance own its next day's row. Like every migration, they run with every worker stopped.
+Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. It is required: a signaling service without it, or with a shorter one, refuses to start, and `--check-config` fails. The migrations `20261206000000_door_tables` and `20261206000100_door_lineage` create the three tables and let a door's instance own its next day's row. Like every migration, they run with every worker stopped.
 
 ## Database trust
 

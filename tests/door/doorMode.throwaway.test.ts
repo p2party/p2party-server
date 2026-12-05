@@ -438,7 +438,7 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
   // here: an eligible socket is refused for capacity (`relay_busy`) when it
   // reaches the grants, an ineligible one before, with `invalid_account`,
   // and nothing is counted against the door's grants for it.
-  test("only a holder, or an arrival the holder accepted, may ask for the door's relay grants", async () => {
+  test("only a holder, or an arrival the holder accepted or a door admitted, may ask for the door's relay grants", async () => {
     const holder = await login();
     const locator = newLocator();
     await openDoor(holder, locator, newDoorKey());
@@ -478,19 +478,22 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
       expect((await relayRequest(walker)).code).toBe("invalid_account");
     }
 
-    // The door closes: the accepted arrival is no longer eligible.
+    // The door closes (a one-use link's door does so once it admitted its
+    // guest): the holder is no longer eligible, the admitted arrival stays
+    // eligible while its socket is open.
     await closeDoor(holder, locator);
-    expect((await relayRequest(pending)).code).toBe("invalid_account");
     expect((await relayRequest(holder)).code).toBe("invalid_account");
+    expect((await relayRequest(pending)).code).toBe("relay_busy");
 
     // The door opens again at the same locator under a new key (new words
-    // were not chosen, or a squatter took it): the old admission stays void,
-    // and an arrival the new door accepts is eligible.
+    // were not chosen, or a squatter took it): the earlier admission is the
+    // arrival's socket's, untouched, and an arrival the new door accepts is
+    // eligible too.
     const rotated = await login();
     expect((await openDoor(rotated, locator, newDoorKey())).type).toBe(
       "doorOpened",
     );
-    expect((await relayRequest(pending)).code).toBe("invalid_account");
+    expect((await relayRequest(pending)).code).toBe("relay_busy");
     const newcomer = await login();
     const fourth = sendKnock(newcomer, locator);
     await rotated.next(forKnock(fourth, "doorKnocked"));

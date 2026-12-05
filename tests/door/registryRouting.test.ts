@@ -2,8 +2,10 @@
  * Two workers' registries joined in memory, over a stub store: a knock is
  * delivered only to a holder that still holds the door instance the knock
  * read, a knock turned away before any holder saw it counts nothing against
- * the arrival's source, and (security review of 5 December, finding 12) a
- * knock is charged only for endings that are the arrival's to answer for.
+ * the arrival's source, (security review of 5 December, finding 12) a knock
+ * is charged only for endings that are the arrival's to answer for, and an
+ * accepted knock that ends with `done` admits its arrival's socket to the
+ * relay grants for as long as that socket stays open.
  */
 import { describe, expect, jest, test } from "bun:test";
 
@@ -43,13 +45,7 @@ const stubStore = () => {
       state.accepted.add(id);
       return true;
     },
-    finishKnock: async (id: string) => ({
-      accepted: state.accepted.has(id),
-      tag: Buffer.alloc(64),
-      instance: state.instance,
-    }),
-    admit: async () => {},
-    forgetSocket: async () => {},
+    finishKnock: async (id: string) => state.accepted.has(id),
     relayRole: async () => undefined,
     sweep: async () => {},
   };
@@ -186,7 +182,7 @@ describe("knocks between two workers", () => {
   });
 });
 
-describe("what an arrival is charged for (finding 12)", () => {
+describe("how a knock ends for its arrival: the charge (finding 12) and the admission", () => {
   const locator = "ef".repeat(64);
   let n = 100;
   const setup = async () => {
@@ -394,5 +390,71 @@ describe("what an arrival is charged for (finding 12)", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  // The stub store's table names nobody: every role below is the arrival's
+  // worker's own memory of an admission.
+  test("an accepted knock that ends with done admits the arrival's socket until it closes, whatever becomes of the door", async () => {
+    const { a, b, flush, holder, knock } = await setup();
+    const { arrival, id } = await knock();
+    await a.accept(holder, id);
+    await b.end(arrival, id, "done");
+    await flush();
+    expect(await b.relayRole(arrival)).toBe("arrival");
+    expect(b.counts().admitted).toBe(1);
+    // The door closes, as a one-use link's door does once it admitted its
+    // guest, and its holder leaves: the admission is the arrival's socket's.
+    await a.close(holder, locator);
+    a.socketClosed(holder);
+    await flush();
+    expect(await b.relayRole(arrival)).toBe("arrival");
+    // The arrival's socket closes: the admission ends with it.
+    b.socketClosed(arrival);
+    expect(await b.relayRole(arrival)).toBeUndefined();
+    expect(b.counts().admitted).toBe(0);
+  });
+
+  test("no admission without the holder's acceptance and a done, nor for a socket that closed while its knock was settled", async () => {
+    const { a, b, flush, holder, knock } = await setup();
+    const unadmitted: DoorSocket[] = [];
+    // Ended with done by an arrival the holder never accepted.
+    {
+      const { arrival, id } = await knock();
+      await b.end(arrival, id, "done");
+      unadmitted.push(arrival);
+    }
+    // Refused by the holder.
+    {
+      const { arrival, id } = await knock();
+      await a.end(holder, id, "refused");
+      unadmitted.push(arrival);
+    }
+    // Accepted, then ended with gone by either end.
+    for (const by of ["arrival", "holder"] as const) {
+      const { arrival, id } = await knock();
+      await a.accept(holder, id);
+      if (by === "arrival") await b.end(arrival, id, "gone");
+      else await a.end(holder, id, "gone");
+      unadmitted.push(arrival);
+    }
+    // Accepted and ended with done, but its socket closed before the
+    // knock's row was read.
+    {
+      const { arrival, id } = await knock();
+      await a.accept(holder, id);
+      const ending = b.end(arrival, id, "done");
+      b.socketClosed(arrival);
+      await ending;
+      unadmitted.push(arrival);
+    }
+    await flush();
+    for (const arrival of unadmitted)
+      expect(await b.relayRole(arrival)).toBeUndefined();
+    expect(b.counts().admitted).toBe(0);
+    // The holder's own done accepts the knock and admits its arrival.
+    const { arrival, id } = await knock();
+    await a.end(holder, id, "done");
+    await flush();
+    expect(await b.relayRole(arrival)).toBe("arrival");
   });
 });
