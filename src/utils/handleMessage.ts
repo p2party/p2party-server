@@ -5,6 +5,7 @@ import type { RelayGrants } from "../relay/grants";
 import handleInterval from "./handleInterval";
 import { isRoomLocator } from "./roomIdentifier";
 import { isUUID, isHexadecimal } from "./formats";
+import { hasExactKeys, isRecord } from "./frameShape";
 import { persistVerifiedIdentity, undoIdentityCommit } from "./peerIdentity";
 import type { IdentityCommit, RoutingClaim } from "./peerIdentity";
 
@@ -142,19 +143,11 @@ export const activateProvedSocket = (
     () => activation.becameCurrent?.(ws),
   );
 
-const hasExactKeys = (value: object, allowed: readonly string[]): boolean => {
-  const keys = Object.keys(value);
-  return (
-    keys.length === allowed.length && keys.every((key) => allowed.includes(key))
-  );
-};
-
 export const isExactRoomRequest = (
   value: unknown,
 ): value is WebSocketMessageRoomIdRequest => {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return false;
-  const candidate = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
+  const candidate = value;
   return (
     hasExactKeys(candidate, [
       "type",
@@ -176,9 +169,8 @@ export const isExactRoomRequest = (
 export const isExactLeaveRoomRequest = (
   value: unknown,
 ): value is WebSocketMessageLeaveRoomRequest => {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return false;
-  const candidate = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
+  const candidate = value;
   return (
     hasExactKeys(candidate, [
       "type",
@@ -200,9 +192,8 @@ export const isExactLeaveRoomRequest = (
 export const isBoundedPeersRequest = (
   value: unknown,
 ): value is WebSocketMessagePeersRequest => {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return false;
-  const msg = value as WebSocketMessagePeersRequest;
+  if (!isRecord(value)) return false;
+  const msg = value as unknown as WebSocketMessagePeersRequest;
   const boundedIds = (ids: unknown): boolean =>
     ids === undefined ||
     (Array.isArray(ids) &&

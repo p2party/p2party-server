@@ -4,6 +4,7 @@ import type { SignalingIdentityPolicy } from "../utils/signalingIdentity";
 import handleChallenge from "../utils/handleChallenge";
 import handleInterval from "../utils/handleInterval";
 import { isHexadecimal, isUUID } from "../utils/formats";
+import { hasExactKeys, isRecord } from "../utils/frameShape";
 import { isExactPongMessage } from "../utils/handlePong";
 import { describeError } from "../utils/logError";
 import { reportRefusedFrame } from "../utils/logCounters";
@@ -47,20 +48,10 @@ export interface DoorSocketState {
   end?: DoorSocket;
 }
 
-export const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
+const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
 
 class MalformedDoorMessage extends Error {}
 class UnsupportedDoorVersion extends Error {}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-const hasExactKeys = (value: object, allowed: readonly string[]): boolean => {
-  const keys = Object.keys(value);
-  return (
-    keys.length === allowed.length && keys.every((key) => allowed.includes(key))
-  );
-};
 
 /** A logged-in protocol-8 socket: the only one that may send door frames. */
 export const isVerifiedDoorSocket = (ws: P2PartyWSClient): boolean =>

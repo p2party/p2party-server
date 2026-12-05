@@ -1,3 +1,5 @@
+import { isRecord } from "./frameShape";
+
 /** The one signaling protocol version this server speaks; there is no negotiation. */
 export const SIGNALING_PROTOCOL_VERSION = 7;
 /**
@@ -32,9 +34,6 @@ export const isSupportedProtocol = (
   value: unknown,
 ): value is typeof SIGNALING_PROTOCOL_VERSION =>
   value === SIGNALING_PROTOCOL_VERSION;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** A session description exactly as the relay forwards it. */
 export interface RelayedDescription {

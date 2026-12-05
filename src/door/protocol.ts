@@ -9,11 +9,12 @@
  * relay frames keep their protocol-7 shapes with `protocolVersion: 8`.
  *
  * Every byte field is unpadded base64url; the locator alone is 128 hex
- * digits, as the room index has always sent it. Nothing here is written to
- * PostgreSQL or a log: the door state lives in the memory of the worker that
- * holds the socket (registry.ts).
+ * digits, as the room index has always sent it. The frames are only checked
+ * here; the door state is PostgreSQL's (store.ts), and no locator reaches a
+ * table or a log.
  */
 import { isUUID } from "../utils/formats";
+import { hasExactKeys, isRecord } from "../utils/frameShape";
 import { isRoomLocator } from "../utils/roomIdentifier";
 
 /** The protocol version of door mode. */
@@ -68,7 +69,7 @@ export const DOOR_LIMITS = Object.freeze({
 export const MAX_DOOR_MESSAGE_CHARS = 64 * 1024;
 
 /** Why a knock ended (`doorEnd.reason`). */
-export const DOOR_END_REASONS = ["done", "refused", "busy", "gone"] as const;
+const DOOR_END_REASONS = ["done", "refused", "busy", "gone"] as const;
 export type DoorEndReason = (typeof DOOR_END_REASONS)[number];
 
 /** Why a `doorOpen` was refused (`doorRefused.reason`); see the README. */
@@ -113,19 +114,19 @@ export const frameDataBytes = (value: unknown): number => {
   return Math.floor((value.length * 3) / 4);
 };
 
-export const isLocator = isRoomLocator;
+const isLocator = isRoomLocator;
 /** A knock id: 16 random bytes, unpadded base64url (22 characters). */
-export const isKnockId = (value: unknown): value is string =>
+const isKnockId = (value: unknown): value is string =>
   decodeFixed(value, 16) !== undefined;
 /** An Ed25519 public key: 32 bytes, unpadded base64url. */
-export const isDoorKey = (value: unknown): value is string =>
+const isDoorKey = (value: unknown): value is string =>
   decodeFixed(value, 32) !== undefined;
 /** An Ed25519 signature: 64 bytes, unpadded base64url. */
-export const isDoorProof = (value: unknown): value is string =>
+const isDoorProof = (value: unknown): value is string =>
   decodeFixed(value, 64) !== undefined;
-export const isDoorEndReason = (value: unknown): value is DoorEndReason =>
+const isDoorEndReason = (value: unknown): value is DoorEndReason =>
   (DOOR_END_REASONS as readonly unknown[]).includes(value);
-export const isSeq = (value: unknown): value is number =>
+const isSeq = (value: unknown): value is number =>
   Number.isInteger(value) &&
   (value as number) >= 0 &&
   (value as number) < DOOR_LIMITS.framesPerDirection;
@@ -150,21 +151,6 @@ export const doorOpenProof = (
       "utf8",
     ),
   );
-
-const hasExactKeys = (
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): boolean => {
-  const keys = Object.keys(value);
-  return (
-    required.every((key) => keys.includes(key)) &&
-    keys.every((key) => required.includes(key) || optional.includes(key))
-  );
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 const isVersion = (value: unknown): boolean => value === DOOR_PROTOCOL_VERSION;
 

@@ -1,4 +1,5 @@
 import { isUUID } from "./formats";
+import { hasExactKeys, isRecord } from "./frameShape";
 
 import { isCurrentProofOwnerSocket } from "./socketAuth";
 
@@ -10,16 +11,12 @@ const MAX_EXACT_PONG_CHARS = 128;
 export const isExactPongMessage = (
   value: unknown,
 ): value is WebSocketMessagePong => {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return false;
-  const candidate = value as Record<string, unknown>;
-  const keys = Object.keys(candidate);
   return (
-    keys.length === 2 &&
-    keys.every((key) => key === "type" || key === "fromPeerId") &&
-    candidate.type === "pong" &&
-    typeof candidate.fromPeerId === "string" &&
-    isUUID(candidate.fromPeerId)
+    isRecord(value) &&
+    hasExactKeys(value, ["type", "fromPeerId"]) &&
+    value.type === "pong" &&
+    typeof value.fromPeerId === "string" &&
+    isUUID(value.fromPeerId)
   );
 };
 
