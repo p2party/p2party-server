@@ -34,8 +34,61 @@
 
     }
 {% endif %}
+{% set service_ports = signaling_instance_ports | default([app_port]) %}
+{% set worker_ports = signaling_upstream_ports | default(service_ports) %}
+{% if worker_ports | length > service_ports | length %}
+	# One service, a port per worker (SIGNALING_PORT_PER_WORKER): every
+	# WebSocket from one source goes to one worker, chosen by a hash of the
+	# client's coarse prefix (IPv4 /16, IPv6 /32), which contains its address
+	# key and its aggregate, so the server's per-source limits at all three
+	# levels are counted in one worker and hold exactly as with one worker.
+	# {client_ip} is the address Caddy trusts: the TCP peer, since Caddy
+	# terminates TLS itself. Canonical IPv6 text puts a zero second group as
+	# "a::", which the second rule reads as a:0.
+	map {client_ip} {p2party_source} {
+		~^(?:::ffff:)?(\d+)\.(\d+)\.\d+\.\d+$ "v4:${1}.${2}"
+		~^([0-9a-f]{1,4}):: "v6:${1}:0"
+		~^([0-9a-f]{1,4}):([0-9a-f]{1,4}) "v6:${1}:${2}"
+		~^:: "v6:0:0"
+		default {client_ip}
+	}
+	# The SDK's WebSocket path, or any upgrade (an HTTP/2 WebSocket carries
+	# no Upgrade header, but its path).
+	@signaling_socket expression path('/ws') || header_regexp('Upgrade', '(?i)^websocket$')
+	handle @signaling_socket {
+		request_header X-P2party-Source {p2party_source}
+		reverse_proxy {% for port in worker_ports %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
+			lb_policy header X-P2party-Source
+			lb_try_duration 5s
+			# A worker that is restarting is skipped for a moment; its sources
+			# hash to the others meanwhile.
+			fail_duration 5s
+
+			header_up -X-P2party-Source
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {client_ip}
+
+			# Flush immediately for WebSocket
+			flush_interval -1
+		}
+	}
+
+	# Everything else (health, the operator directory, the ledger RPC) is the
+	# first worker's, on the service port.
+	reverse_proxy {% for port in service_ports %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
+		lb_policy round_robin
+		lb_try_duration 5s
+
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {client_ip}
+
+		flush_interval -1
+	}
+{% else %}
 	# Reverse proxy to Bun signaling server instances
-	reverse_proxy {% for port in signaling_instance_ports | default([app_port]) %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
+	reverse_proxy {% for port in service_ports %}127.0.0.1:{{ port }}{% if not loop.last %} {% endif %}{% endfor %} {
 		lb_policy round_robin
 		lb_try_duration 5s
 
@@ -47,6 +100,7 @@
 		# Flush immediately for WebSocket
 		flush_interval -1
 	}
+{% endif %}
 
 	# Security headers
 	header {

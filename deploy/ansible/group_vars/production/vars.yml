@@ -6,12 +6,17 @@ deployment_environment: production
 env_name: prod
 ledger_testnet1_upgrade: "{{ ledger_chain_id | default('') == '0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760' }}"
 
-# One service on one port. It runs signaling_workers processes there with
-# SO_REUSEPORT (SIGNALING_WORKERS, src/signalingWorkers.ts): they fence one
-# identity's sessions and one room's membership through PostgreSQL's row and
-# advisory locks, and hand each other frames over Unix sockets in the unit's
-# runtime directory.
+# One service, port 3001. It runs signaling_workers processes
+# (SIGNALING_WORKERS, src/signalingWorkers.ts), each on its own loopback port,
+# 3001 to 3003 (signaling_port_per_worker). Caddy sends every WebSocket from
+# one source (its IPv4 /16 or IPv6 /32) to one worker, so the per-source
+# admission limits hold exactly; everything else goes to the first worker on
+# 3001, which alone runs the introduction role and the ledger. The workers
+# fence one identity's sessions and one room's membership through
+# PostgreSQL's row and advisory locks, and hand each other frames over Unix
+# sockets in the unit's runtime directory.
 signaling_ports: [3001]
+signaling_port_per_worker: true
 
 # The signaling host is a Hetzner CCX23: 4 dedicated AMD vCPUs and 16 GB
 # (Hetzner's published table; the 160 GB disk in deploy/terraform's state

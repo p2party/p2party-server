@@ -2,9 +2,10 @@
 
 ## [0.12.0] — 2026-12-05
 
-One signaling service can run several processes on its port, and one process serves far more logins, joins and relayed frames. The wire protocol is unchanged: signaling protocol 7 and SDK 0.23.0 clients are served as before. [Several workers](README.md#several-workers)
+One signaling service can run several processes, and one process serves far more logins, joins and relayed frames. The wire protocol is unchanged: signaling protocol 7 and SDK 0.23.0 clients are served as before. [Several workers](README.md#several-workers)
 
-- `SIGNALING_WORKERS=N` runs N processes of the same program on one port with `SO_REUSEPORT`. They hand each other frames over Unix sockets in `SIGNALING_SIBLING_DIR` instead of PostgreSQL rows and NOTIFY. PostgreSQL's row and advisory locks fence one identity's sessions and one room's membership across them, as across any workers.
+- `SIGNALING_WORKERS=N` runs N processes of the same program. They hand each other frames over Unix sockets in `SIGNALING_SIBLING_DIR` instead of PostgreSQL rows and NOTIFY. PostgreSQL's row and advisory locks fence one identity's sessions and one room's membership across them, as across any workers.
+- With `SIGNALING_PORT_PER_WORKER=true`, worker i listens on `PORT` + i behind a proxy that sends every connection from one source to one worker; the hosted Caddy picks the worker by a hash of the client's IPv4 /16 or IPv6 /32, so every per-source limit holds exactly as with one worker. The first worker alone takes everything else, and runs `introduce` and `ledger`. Without it, the workers share `PORT` with `SO_REUSEPORT` and each per-source limit is divided by N, rounding up, so a source's total is the configured limit only approximately.
 - Logins verify on one libsodium WebAssembly instance per process instead of a new one each, and at most `MAX_LOGINS_IN_FLIGHT` (four per pooled connection) run at once; up to `MAX_QUEUED_LOGINS` (4,096) wait up to 3 s, and the rest close with 1013 so the SDK backs off. The worker lease renews on its own connection, so a saturated pool no longer fences a busy worker.
 - New identities and memberships are counted without a hot row and without a serializable scan of the identity table; the ceiling and the per-minute fleet limits hold exactly as before.
 - A relayed frame between two members held by one process, or by two linked processes of one host, needs no database query. Roster snapshots no longer depend on planner statistics. Sockets that close together release their claims in batches.
@@ -16,11 +17,13 @@ One signaling service can run several processes on its port, and one process ser
 
 ### Deployment
 
-- `group_vars/production/vars.yml`: `signaling_workers: 3` (the signaling host is a CCX23 with 4 dedicated vCPUs and 16 GB; PostgreSQL has its own host), `signaling_max_connections: 2000` per worker (6,000 for the host, from 1,700), `signaling_nofile: 65536`.
-- `signaling.env.j2` sets `SIGNALING_WORKERS` and `MAX_CONNECTIONS`. `p2party-signaling.service.j2` adds `RuntimeDirectory=p2party-signaling-<port>` (mode 0700), `SIGNALING_SIBLING_DIR` pointing at it, `LimitNOFILE` and `KillMode=control-group`.
-- PostgreSQL connections: each worker holds its pool (`connection_limit`, 10), one routing and one lease connection, and four more with the ledger: 36 to 48 for three workers, within `max_connections` 100 with the gateways' 12.
-- New settings: `SIGNALING_WORKERS` (1–64, default 1), `SIGNALING_SIBLING_DIR` (set by the unit; a private temporary directory when unset with more than one worker), `MAX_LOGINS_IN_FLIGHT` (default four per pooled connection) and `MAX_QUEUED_LOGINS` (default 4,096). `introduce` and `relay` are refused with more than one worker.
-- Run `deploy.yml` as usual. Every worker of the service reports the first one's `serverId` in `/health`, so the existing health gates hold. A worker that starts while others are live waits 2 s before it accepts sockets.
+- `group_vars/production/vars.yml`: `signaling_workers: 3` (the signaling host is a CCX23 with 4 dedicated vCPUs and 16 GB; PostgreSQL has its own host), `signaling_port_per_worker: true` (ports 3001 to 3003), `signaling_max_connections: 2000` per worker (6,000 for the host, from 1,700), `signaling_nofile: 65536`.
+- `signaling.env.j2` sets `SIGNALING_WORKERS`, `SIGNALING_PORT_PER_WORKER`, `MAX_CONNECTIONS` and `SIGNALING_BIND_HOST=127.0.0.1` (only Caddy, the health checks and the local gateways connect; Hetzner's firewall does not filter the private network). `p2party-signaling.service.j2` adds `RuntimeDirectory=p2party-signaling-<port>` (mode 0700), `SIGNALING_SIBLING_DIR` pointing at it, `LimitNOFILE` and `KillMode=control-group`.
+- `Caddyfile.j2`: with a port per worker, WebSockets (path `/ws` or an upgrade) go to `lb_policy header` on the client's coarse prefix, mapped from `{client_ip}`, across every worker's port; everything else goes to the first worker. `X-Forwarded-For` and `X-Real-IP` carry `{client_ip}`.
+- `deploy.yml` derives every worker's port (`signaling_upstream_ports`), refuses services whose worker ports overlap, renders Caddy with them, and requires every worker port to report the expected build, protocol and its service's `serverId` before obsolete units retire. `initial-setup.yml` renders the same upstreams; `rendezvous.yml` keeps the gateways' ports off every worker port.
+- PostgreSQL connections: each worker holds its pool (`connection_limit`, 10), one routing and one lease connection, and the first four more for the ledger: 40 for three workers, within `max_connections` 100 with the gateways' 12.
+- New settings: `SIGNALING_WORKERS` (1–64, default 1), `SIGNALING_PORT_PER_WORKER` (default false), `SIGNALING_SIBLING_DIR` (set by the unit; a private temporary directory when unset with more than one worker), `MAX_LOGINS_IN_FLIGHT` (default four per pooled connection) and `MAX_QUEUED_LOGINS` (default 4,096). `relay` is refused with more than one worker, `introduce` with more than one on a shared port.
+- Run `deploy.yml` as usual. Every worker of the service reports the first one's `serverId` in `/health`. A worker that starts while others are live waits 2 s before it accepts sockets.
 
 ## [0.11.1] — 2026-12-04
 

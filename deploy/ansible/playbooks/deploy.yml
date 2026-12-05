@@ -312,6 +312,27 @@
           {{ signaling_ports
              | default([app_port]) }}
 
+    # With a port per worker (SIGNALING_PORT_PER_WORKER), service port p runs
+    # its workers on p .. p + signaling_workers - 1; Caddy hashes WebSockets
+    # over all of them. Otherwise the workers share p.
+    - name: Resolve every signaling worker's port
+      set_fact:
+        signaling_upstream_ports: >-
+          {{ (signaling_instance_ports
+              | product(range((signaling_workers | default(1) | int)
+                              if (signaling_port_per_worker | default(false) | bool)
+                              else 1))
+              | map('sum') | list) }}
+
+    - name: Require the workers' ports not to overlap another service's
+      assert:
+        that:
+          - (signaling_upstream_ports | unique | length) == (signaling_upstream_ports | length)
+        fail_msg: >-
+          signaling_ports {{ signaling_instance_ports }} with
+          {{ signaling_workers | default(1) }} workers a port each overlap:
+          space the service ports at least signaling_workers apart.
+
     # ------------------------------------------------------------------
     # Prepare the release while the old one keeps serving
     # ------------------------------------------------------------------
@@ -1027,6 +1048,36 @@
         fail_msg: >-
           Expected {{ signaling_instance_ports | length }} distinct signaling
           processes but received server ids {{ signaling_server_ids }}.
+
+    - name: Read health from every worker of every signaling service
+      uri:
+        url: "http://127.0.0.1:{{ item }}/health"
+        method: GET
+        return_content: true
+        status_code: 200
+      loop: "{{ signaling_upstream_ports }}"
+      loop_control:
+        label: "{{ item }}"
+      register: signaling_worker_health
+      # The first worker starts the others once it serves; each waits 2 s
+      # after its lease while another worker is live.
+      retries: 30
+      delay: 1
+      until: signaling_worker_health is succeeded
+
+    - name: Verify every worker answers as its service, with the expected build
+      assert:
+        that:
+          - item.json.status == "ok"
+          - item.json.protocolVersion == 7
+          - item.json.version == expected_server_version
+          - item.json.serverId in signaling_server_ids
+        fail_msg: >-
+          Signaling worker port {{ item.item }} reported an unexpected health
+          payload: {{ item.content | default('no response body') }}
+      loop: "{{ signaling_worker_health.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     # Caddy no longer routes new requests to obsolete ports. Retire their units
     # only after every desired process has passed the exact direct health gate,

@@ -278,7 +278,8 @@ refused request charges nothing. The limits per level, at the defaults
 | New memberships a minute  |          30 |        60 |           300 | 6,000 in the fleet: 100 aggregates or 20 coarse prefixes                                       |
 
 The address, aggregate and coarse-prefix columns are counted in the worker
-that serves the source (see "Several workers").
+that serves the source; with several workers on one shared port, each
+worker counts its share of them (see "Several workers").
 
 Frames before proof are no level's budget: each socket may send 4 in all
 (below).
@@ -333,19 +334,42 @@ fleet creation backstops. The Worker limits above are not shared, and no
 source address, prefix or hash of one is ever written to the database.
 
 **One service, several processes.** `SIGNALING_WORKERS=N` (1–64, default 1)
-makes one service run N processes of the same program on its one port. The
-process systemd starts serves first, then starts N − 1 copies of itself; all
-bind the port with `SO_REUSEPORT`, so on Linux the kernel spreads new
-connections over them and each runs its own event loop on its own core. It
-restarts a copy that exits (after 1 s, doubling with each exit within a
-minute, up to 30 s) and stops them all on SIGTERM; a copy whose first process
-is gone stops itself. Every worker of one service reports the first one's id
-as `serverId` in `/health`, so a health read through the proxy names the
-service a direct read on its port names. The roles that must run once per host,
-`introduce` and `relay`, are refused with N > 1: run them in their own
+makes one service run N processes of the same program. The process systemd
+starts serves first, then starts N − 1 copies of itself, each running its own
+event loop on its own core. It restarts a copy that exits (after 1 s,
+doubling with each exit within a minute, up to 30 s) and stops them all on
+SIGTERM; a copy whose first process is gone stops itself. Every worker of one
+service reports the first one's id as `serverId` in `/health`, so a health
+read through the proxy names the service a direct read on its port names.
+`relay` (it supervises coturn) is refused with N > 1: run it in its own
 service. Size N from the host's cores, leaving one for PostgreSQL when it
 shares the host and one for the proxy's TLS. The hosted deployment runs three
 on a 4-vCPU host whose PostgreSQL is elsewhere.
+
+Where the workers listen, `SIGNALING_PORT_PER_WORKER`:
+
+- `true`: worker i listens on `PORT` + i (3001 to 3003 in the hosted
+  deployment), for a proxy that sends every connection from one source to one
+  worker. The hosted Caddy (`deploy/ansible/templates/Caddyfile.j2`) hashes
+  each WebSocket's client address, as Caddy trusts it, down to its coarse
+  prefix (IPv4 /16, IPv6 /32), which contains its address key and its
+  aggregate, and picks the worker by that hash (`lb_policy header` on the
+  prefix; `client_ip_hash` would hash the whole address and split a /24 or a
+  /64 over workers). Every per-source limit is then counted whole in one
+  worker and holds exactly as with one worker. Every other request (health,
+  the operator directory, `/rpc`) goes to the first worker on `PORT`, which
+  alone runs `introduce` and `ledger` and publishes the directory entry; the
+  others serve WebSockets only. Space services' ports at least N apart.
+- `false` (the default): all workers bind `PORT` with `SO_REUSEPORT`, for a
+  deployment without such a proxy. On Linux the kernel spreads new
+  connections over them at random, so one source's connections reach every
+  worker. Each per-source limit (the address, aggregate and coarse-prefix
+  columns below and the departure budgets) is divided by N, rounding up, in
+  each worker: what one source gets in all is then the configured limit only
+  approximately, more when it spreads unevenly or N does not divide it (32
+  sockets an address becomes 11 a worker, 33 in all), less when its
+  connections happen to crowd one worker. `introduce` is refused in this
+  mode, since its requests could reach any worker.
 
 **Siblings.** Processes that share `SIGNALING_SIBLING_DIR` (the service's
 runtime directory, which the systemd unit sets; a private temporary directory
@@ -374,19 +398,19 @@ with a worker on another host live, it reads the target's claim, so a frame
 for a session that replaced the target there never reaches the replaced
 socket.
 
-**Sources and workers.** Behind one proxy address the kernel spreads a source's
-connections over the workers of a service at random, so each Worker limit
-applies per worker: a source that reaches N workers gets each of them N times
-over (32 × N sockets and 60 × N upgrades a minute per address, and so on),
-while each worker's own share of its table, its attempt rate and its memory
-are protected as before. Only the Fleet limits hold across them; the fleet
-creation backstops cap what the extra per-source allowance can create. Where
-that matters more than using the cores, run one process per port
-(`signaling_ports`) behind a proxy that routes by a hash of the client's
-address (Caddy: `lb_policy client_ip_hash`); then each source meets its
-limits in one worker, as documented. Sockets of one identity may still reach
-different workers (a second tab from another address), which the routing
-claim fences: the newest session wins.
+**Sources and workers.** With a port per worker behind the hosted proxy,
+each source meets its limits in one worker, as documented, and two sources
+of different coarse prefixes reach their workers the same way every time
+(`tests/db/proxyAffinity.throwaway.test.ts` renders the template and checks
+both through Caddy). A worker that restarts is skipped for 5 s, and its
+sources hash to the others meanwhile (Caddy's rendezvous hashing moves only
+those); until the sockets they opened there close, such a source can hold its
+limit in two workers. On a shared port the per-source limits
+are divided as above; each worker's own share of its table, its attempt rate
+and its memory are protected either way, and the Fleet limits hold across
+all. Sockets of one identity may still reach different workers (a second tab
+from another address), which the routing claim fences: the newest session
+wins.
 
 ### Creation budgets
 
@@ -787,11 +811,11 @@ different one fails closed rather than negotiating. `version` comes from
 rather than what a config file claims.
 
 `serverId` is fresh per service start. The reference production runs one
-service on port `3001` with three workers (`SIGNALING_WORKERS`), each
+service with three workers (`SIGNALING_WORKERS`) on ports 3001 to 3003, each
 answering with the first worker's id, so repeated calls report that one id
-until the service restarts. The deploy probes the port directly and then
-checks the same exact version, protocol, and id through public Caddy before
-succeeding.
+until the service restarts. The deploy probes every worker's port directly and
+then checks the same exact version, protocol, and id through public Caddy
+before succeeding.
 
 Services on several ports are supported too: configure more than one
 `signaling_ports` entry, and the deploy probes every configured port directly
@@ -801,10 +825,11 @@ liveness" for how a worker that stops is recovered from.
 
 Each signaling worker reads `connection_limit` from `DATABASE_URL` (1–256,
 default 10). Budget that many PostgreSQL connections for its request pool, one
-for routing notifications, one for its lease, and four more when the ledger is
-enabled, per worker. The startup schema check uses one short-lived connection
-and closes it before the serving pools start. At the default, three
-ledger-enabled workers can therefore use 48 serving connections in total.
+for routing notifications, one for its lease, and four more in each worker
+that runs the ledger (only the first, with a port per worker). The startup
+schema check uses one short-lived connection and closes it before the serving
+pools start. At the default, the hosted three workers with the ledger can
+therefore use 40 serving connections in total, 48 if all three ran it.
 Reserve additional connections for migrations, administration and other
 services.
 

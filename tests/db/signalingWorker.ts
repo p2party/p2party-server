@@ -186,6 +186,9 @@ export const login = (
     const ws = new WebSocket(`ws://${worker.host}/ws`, {
       headers: {
         "x-real-ip": options.ip,
+        // What a proxy that trusts this client would read (Caddy's
+        // client_ip_headers in tests/db/proxyAffinity); workers ignore it.
+        "x-forwarded-for": options.ip,
         ...(options.origin ? { origin: options.origin } : {}),
       },
     } as unknown as string[]);

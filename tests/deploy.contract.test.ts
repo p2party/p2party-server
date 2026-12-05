@@ -740,6 +740,56 @@ describe("production deployment contract", () => {
     expect(3 * (database.connection_limit + 2 + 4) + 12).toBeLessThan(100);
   });
 
+  test("each worker has its own loopback port, and Caddy sends one source's sockets to one of them", () => {
+    const environment = readAnsible("templates/signaling.env.j2");
+    const production = Bun.YAML.parse(
+      readAnsible("group_vars/production/vars.yml"),
+    ) as Record<string, unknown>;
+    expect(production.signaling_port_per_worker).toBe(true);
+    expect(environment).toContain(
+      "SIGNALING_PORT_PER_WORKER={{ 'true' if signaling_port_per_worker | default(false) | bool else 'false' }}",
+    );
+    expect(environment).toContain("SIGNALING_BIND_HOST=127.0.0.1");
+    // The same worker ports wherever they are derived.
+    const ports =
+      "| product(range((signaling_workers | default(1) | int)\n                              if (signaling_port_per_worker | default(false) | bool)\n                              else 1))\n              | map('sum') | list) }}";
+    expect(deploy).toContain(
+      "signaling_upstream_ports: >-\n          {{ (signaling_instance_ports\n              " +
+        ports,
+    );
+    expect(initialSetup).toContain(ports);
+    expect(readAnsible("playbooks/rendezvous.yml")).toContain(
+      "(signaling_ports | product(range((signaling_workers | default(1) | int) if (signaling_port_per_worker | default(false) | bool) else 1)) | map('sum') | list)",
+    );
+    // WebSockets hash on the client's coarse prefix (it contains the address
+    // key and the aggregate), from the address Caddy trusts; the rest go to
+    // the first worker.
+    expect(caddyfile).toContain("map {client_ip} {p2party_source} {");
+    expect(caddyfile).toContain(
+      '~^(?:::ffff:)?(\\d+)\\.(\\d+)\\.\\d+\\.\\d+$ "v4:${1}.${2}"',
+    );
+    expect(caddyfile).toContain(
+      "@signaling_socket expression path('/ws') || header_regexp('Upgrade', '(?i)^websocket$')",
+    );
+    expect(caddyfile).toContain("lb_policy header X-P2party-Source");
+    expect(caddyfile).toContain("header_up -X-P2party-Source");
+    expect(caddyfile).toContain("header_up X-Real-IP {client_ip}");
+    // Every worker answers health as its service before obsolete units retire.
+    const workerHealth = deploy.indexOf(
+      "- name: Read health from every worker of every signaling service",
+    );
+    expect(workerHealth).toBeGreaterThan(
+      deploy.indexOf(
+        "- name: Verify every signaling instance reports the expected build",
+      ),
+    );
+    expect(workerHealth).toBeLessThan(
+      deploy.indexOf("- name: Stop and disable obsolete signaling services"),
+    );
+    expect(deploy).toContain('loop: "{{ signaling_upstream_ports }}"');
+    expect(deploy).toContain("- item.json.serverId in signaling_server_ids");
+  });
+
   test("the metered role and the signed primary introduction publish the same configured lookup", () => {
     const owner = readAnsible("playbooks/hosted-relay.yml");
     const front = readAnsible("playbooks/rendezvous.yml");

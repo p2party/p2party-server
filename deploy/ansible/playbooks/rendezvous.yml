@@ -40,7 +40,8 @@
           - rendezvous_gateway_ports | unique | length == rendezvous_gateway_ports | length
           - rendezvous_gateway_ports | select('integer') | list | length == rendezvous_gateway_ports | length
           - rendezvous_gateway_ports | min >= 1024 and rendezvous_gateway_ports | max <= 65535
-          - rendezvous_gateway_ports | intersect([5911,5912,5920] + ([replica_port] if with_hazel else []) + signaling_ports) | length == 0
+          # Every signaling worker's port: p .. p + signaling_workers - 1 with a port per worker.
+          - rendezvous_gateway_ports | intersect([5911,5912,5920] + ([replica_port] if with_hazel else []) + (signaling_ports | product(range((signaling_workers | default(1) | int) if (signaling_port_per_worker | default(false) | bool) else 1)) | map('sum') | list)) | length == 0
     - name: Require the public inventory to contain only Hazel payment requests
       ansible.builtin.assert:
         that:

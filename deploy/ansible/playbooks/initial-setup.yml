@@ -121,6 +121,13 @@
         validate: caddy validate --config %s --adapter caddyfile
       vars:
         signaling_instance_ports: "{{ signaling_ports | default([app_port]) }}"
+        # As deploy.yml: with a port per worker, every worker's port.
+        signaling_upstream_ports: >-
+          {{ (signaling_ports | default([app_port])
+              | product(range((signaling_workers | default(1) | int)
+                              if (signaling_port_per_worker | default(false) | bool)
+                              else 1))
+              | map('sum') | list) }}
       notify: Reload Caddy
 
     - name: Keep Caddy's log files owned by caddy after validation
