@@ -6,7 +6,7 @@
 
 - name: Identify the verified native package
   set_fact:
-    coturn_new_version: 4.19.2-1p2party4~noble1
+    coturn_new_version: "4.19.2-1p2party4~{{ ansible_facts.distribution_release }}1"
     coturn_cache: /var/cache/p2party-coturn
 
 - name: Compute the package filename

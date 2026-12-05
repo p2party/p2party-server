@@ -1,7 +1,10 @@
 ---
-- name: Require the distribution used by the coturn package
+# The package is built for this host's Ubuntu release, from that release's own
+# coturn packaging; deploy/coturn/build-deb.sh pins the packaging of each
+# release it supports and refuses any other before it downloads anything.
+- name: Require the facts that name this host's Ubuntu release
   assert:
-    that: ansible_facts.distribution_release == 'noble'
+    that: ansible_facts.distribution_release is defined
 
 - name: Install chroot tooling without starting services
   apt:

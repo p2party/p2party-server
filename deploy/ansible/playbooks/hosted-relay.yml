@@ -96,7 +96,7 @@
       register: relay_arch
       changed_when: false
     - ansible.builtin.set_fact:
-        coturn_deb: "coturn_4.19.2-1p2party4~noble1_{{ relay_arch.stdout }}.deb"
+        coturn_deb: "coturn_4.19.2-1p2party4~{{ ansible_facts.distribution_release }}1_{{ relay_arch.stdout }}.deb"
     - name: Verify the tested package archive
       ansible.builtin.command: "sha512sum --check --strict {{ coturn_deb }}.sha512"
       args: {chdir: /var/cache/p2party-coturn}
