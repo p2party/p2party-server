@@ -1,9 +1,4 @@
-/**
- * Connections in the request pool: DATABASE_URL's connection_limit (1–256,
- * default 10). Read here, apart from the client (src/prismaClient.ts), so
- * that sizing what depends on it (src/utils/loginGate.ts) does not construct
- * a client.
- */
+/** Connections in the request pool: DATABASE_URL's connection_limit (1–256, default 10). */
 export const requestPoolConnections = (
   databaseUrl: string | undefined = process.env.DATABASE_URL,
 ): number => {

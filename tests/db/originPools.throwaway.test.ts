@@ -12,7 +12,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
-  joinRoom,
+  openDoor,
   login,
   roomLocator,
   startSignalingWorker,
@@ -75,7 +75,7 @@ describeWithThrowawayPostgres("origins", () => {
         ip: "198.51.100.7",
         origin: TRUSTED,
       });
-      expect((await joinRoom(client, roomLocator())).type).toBe("roomId");
+      expect((await openDoor(worker!.host, client)).type).toBe("doorOpened");
       client.close();
     } finally {
       for (const ws of page) ws.close();

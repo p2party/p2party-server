@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {
   contactSuites,
@@ -17,8 +18,25 @@ export interface SignalingIdentityPolicy {
 export const ed25519Only: SignalingIdentityPolicy = {
   suites: new Set(["Ed25519"]),
 };
-export const isSigningIdentity = (value: unknown) =>
-  !!readSigningIdentityId(value);
+const isSigningIdentity = (value: unknown) => !!readSigningIdentityId(value);
+
+/**
+ * The peer id of an identity public key, derived from the key alone: a UUIDv4
+ * wire shape over 122 domain-separated hash bits, not an authenticator. The
+ * login answer names it and `pong` and the relay frames carry it back.
+ */
+export const provisionalPeerId = (publicKey: string): string => {
+  if (!isSigningIdentity(publicKey))
+    throw new Error("Invalid identity public key");
+  const bytes = createHash("sha512")
+    .update("p2party/signaling/peer-id/v2\0")
+    .update(publicKey, "hex")
+    .digest();
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
 
 export function signalingIdentityConfig(env: NodeJS.ProcessEnv) {
   const executable = env.LEDGER_V2_WORKER;

@@ -2,8 +2,9 @@ import pg from "pg";
 
 import databaseDeadlines from "../db/deadlines.json";
 import { postgresConnection } from "../db/ssl";
-import { pgPool } from "../prismaClient";
+import { pgPool } from "../db/pool";
 import { SERVER_ID } from "../serverId";
+import { SiblingMesh } from "../siblings";
 import { describeError } from "../utils/logError";
 import { createIntervalReport } from "../utils/logCounters";
 import { DoorClock, DOOR_CLOCK_SYNC_MS } from "./clock";
@@ -40,23 +41,37 @@ const syncClock = () =>
     reportClockSync(describeError(error));
   });
 
-/** The sibling links, as pubsub.ts holds them. */
-export interface DoorSiblingLink {
-  send(worker: string, message: DoorWorkerMessage): boolean;
-}
-
 const CHANNEL = `door_${SERVER_ID}`;
 const SAFETY_POLL_MS = 2_000;
 const RETRY_MIN_MS = 100;
 const RETRY_MAX_MS = 3_000;
 
 /**
- * Start door mode's routing and heartbeat; resolves once this worker
- * listens on its channel. Returns the stop function.
+ * The links to the other workers of this host: SIGNALING_SIBLING_DIR, which
+ * the first of SIGNALING_WORKERS sets for the ones it starts
+ * (signalingWorkers.ts).
  */
-export const startDoors = async (
-  siblings: () => DoorSiblingLink | undefined,
-): Promise<() => Promise<void>> => {
+const startSiblingLinks = (): SiblingMesh | undefined => {
+  const dir = process.env.SIGNALING_SIBLING_DIR;
+  if (!dir) return undefined;
+  const mesh = new SiblingMesh(dir, SERVER_ID, {
+    message: (from, message) => {
+      doorRegistry.receive(from, message);
+    },
+    lost: (from) => {
+      doorRegistry.siblingLost(from);
+    },
+  });
+  mesh.start();
+  return mesh;
+};
+
+/**
+ * Start door mode: the sibling links, routing and the heartbeat; resolves
+ * once this worker listens on its channel. Returns the stop function.
+ */
+export const startDoors = async (): Promise<() => Promise<void>> => {
+  const mesh = startSiblingLinks();
   // No fallback: without DOOR_TAG_SECRET door mode does not start (tags.ts).
   doorTagSecret();
   // One chain of inserts per target worker: each commits before the next
@@ -65,7 +80,7 @@ export const startDoors = async (
   const chains = new Map<string, Promise<void>>();
   doorRegistry.attach({
     send: (worker, message) => {
-      if (siblings()?.send(worker, message)) return;
+      if (mesh?.send(worker, message)) return;
       const payload = JSON.stringify(message);
       const chain = (chains.get(worker) ?? Promise.resolve())
         .then(() => doorStore.signal(worker, SERVER_ID, payload))
@@ -161,6 +176,7 @@ export const startDoors = async (
     clearInterval(clock);
     if (retry) clearTimeout(retry);
     doorRegistry.stop();
+    mesh?.stop();
     await client?.end().catch(() => undefined);
   };
 };

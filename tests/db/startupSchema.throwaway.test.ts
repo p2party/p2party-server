@@ -7,7 +7,6 @@ import {
   startupDatabaseCheck,
   BUILD_MIGRATIONS,
 } from "../../src/db/schemaCheck";
-import { provisionalPeerId } from "../../src/utils/peerIdentity";
 import {
   describeWithThrowawayPostgres,
   freshDatabase,
@@ -84,38 +83,7 @@ afterEach(async () => {
 });
 
 describeWithThrowawayPostgres("the schema the server starts on", () => {
-  test("losing the startup re-key session reports an unknown outcome", async () => {
-    database = await freshDatabase();
-    await database.client.query("BEGIN");
-    await database.client.query('LOCK TABLE "Peer" IN ACCESS EXCLUSIVE MODE');
-    try {
-      const checking = startupDatabaseCheck(database.url, {
-        check: 2000,
-        rekey: 6000,
-      });
-      let terminated = false;
-      for (let i = 0; i < 100; i++) {
-        await database.client.query("SELECT pg_stat_clear_snapshot()");
-        const { rows } = await database.client.query<{ pid: number }>(
-          "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name='p2party-startup-check' AND wait_event_type='Lock'",
-        );
-        if (rows[0]) {
-          await database.client.query("SELECT pg_terminate_backend($1)", [
-            rows[0].pid,
-          ]);
-          terminated = true;
-          break;
-        }
-        await Bun.sleep(25);
-      }
-      expect((await checking).refusal).toContain("result may be unknown");
-      expect(terminated).toBe(true);
-    } finally {
-      await database.client.query("ROLLBACK");
-    }
-  }, 15_000);
-
-  test("the configured Prisma pool size caps concurrent PostgreSQL sessions", async () => {
+  test("the configured pool size caps concurrent PostgreSQL sessions", async () => {
     database = await freshDatabase([]);
     const url = new URL(database.url);
     url.searchParams.set("connection_limit", "2");
@@ -125,9 +93,9 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
         "--no-env-file",
         "-e",
         `
-      import {prisma} from "./src/prismaClient";
-      const rows=await Promise.all(Array.from({length:8},()=>prisma.$queryRawUnsafe("SELECT pg_backend_pid() AS pid FROM pg_sleep(0.1)")));
-      process.exit(new Set(rows.map(r=>r[0].pid)).size === 2 ? 0 : 1);`,
+      import {pgPool} from "./src/db/pool";
+      const rows=await Promise.all(Array.from({length:8},()=>pgPool.query("SELECT pg_backend_pid() AS pid FROM pg_sleep(0.1)")));
+      process.exit(new Set(rows.map(r=>r.rows[0].pid)).size === 2 ? 0 : 1);`,
       ],
       {
         cwd: repositoryRoot,
@@ -143,16 +111,16 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
     }
   }, 15_000);
 
-  test("the live Prisma pool cancels slow SQL and can serve the next query", async () => {
+  test("the live pool cancels slow SQL and can serve the next query", async () => {
     database = await freshDatabase([]);
     const probe = Bun.spawn(
       [
         process.execPath,
         "--no-env-file",
         "-e",
-        `import { prisma } from "./src/prismaClient";
-        try { await prisma.$queryRawUnsafe("SELECT 1 FROM pg_sleep(25)"); process.exit(2); }
-        catch { const [row] = await prisma.$queryRawUnsafe("SELECT 1 AS alive"); process.exit(row.alive === 1 ? 0 : 3); }`,
+        `import { pgPool } from "./src/db/pool";
+        try { await pgPool.query("SELECT 1 FROM pg_sleep(25)"); process.exit(2); }
+        catch { const { rows: [row] } = await pgPool.query("SELECT 1 AS alive"); process.exit(row.alive === 1 ? 0 : 3); }`,
       ],
       {
         cwd: repositoryRoot,
@@ -274,32 +242,19 @@ describeWithThrowawayPostgres("the schema the server starts on", () => {
 
   test("a start on the expected schema opens the listener", async () => {
     database = await freshDatabase();
-    // A row an unsupported writer (a server before 0.1.4) left with a random
-    // id after the migration: the start re-keys it before the listener opens.
-    const keys = [
-      "ab".repeat(32),
-      "01" + "ab".repeat(64),
-      "02" + "ab".repeat(64),
-    ];
-    for (const key of keys) {
-      await database.client.query(
-        'INSERT INTO "Peer" (id, "updatedAt", "lastPing", "publicKey") VALUES ($1, now(), 0, $2)',
-        [crypto.randomUUID(), key],
-      );
-    }
-    const unknownId = crypto.randomUUID();
-    await database.client.query(
-      'INSERT INTO "Peer" (id, "updatedAt", "lastPing", "publicKey") VALUES ($1, now(), 0, $2)',
-      [unknownId, "f0" + "ab".repeat(32)],
-    );
     const expected = await start(database.url);
     expect(expected.listening).toBe(true);
     expect(refusalLine(expected.stderr)).toBeUndefined();
-    const { rows } = await database.client.query<{ id: string }>(
-      'SELECT id FROM "Peer"',
+    // The protocol-7 tables are gone; the door tables are there.
+    const { rows } = await database.client.query<{ name: string }>(
+      `SELECT table_name AS name FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'
+       ORDER BY 1`,
     );
-    expect(rows.map((row) => row.id).sort()).toEqual(
-      [...keys.map(provisionalPeerId), unknownId].sort(),
-    );
+    expect(rows.map((row) => row.name)).toEqual([
+      "Door",
+      "DoorKnock",
+      "DoorSignal",
+    ]);
   }, 60_000);
 });

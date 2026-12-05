@@ -9,7 +9,6 @@ export const IDENTITY_MESSAGE_RATE_REASON = "Signaling message rate exceeded";
 export const UNPROVED_FRAMES_REASON = "Signaling frames before proof exceeded";
 
 export const handleSocketMessageIngress = (
-  clients: Map<string, P2PartyWSClient>,
   ws: P2PartyWSClient,
   message: P2PartyWSMsg,
   handle: (ws: P2PartyWSClient, message: P2PartyWSMsg) => Promise<void>,
@@ -25,7 +24,7 @@ export const handleSocketMessageIngress = (
     );
     return Promise.resolve();
   }
-  if (consumeProofOwnerPong(clients, ws, message)) return Promise.resolve();
+  if (consumeProofOwnerPong(ws, message)) return Promise.resolve();
   // Every frame but a heartbeat counts as activity for eviction order.
   ws.data.admission?.activity();
   return enqueueSocketMessage(ws, message, handle);

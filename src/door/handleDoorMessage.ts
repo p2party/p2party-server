@@ -10,7 +10,10 @@ import { VerifierBusyError } from "../ledger/v2/verifierPool";
 import { createIntervalReport, reportRefusedFrame } from "../utils/logCounters";
 import { requireSignalingHost } from "../utils/loginProof";
 import { MALFORMED_PROTOCOL_CLOSE_CODE } from "../utils/socketAuth";
-import { BUILD_MISMATCH_CLOSE_CODE } from "../utils/signalingProtocol";
+import {
+  BUILD_MISMATCH_CLOSE_CODE,
+  PROTOCOL_VERSION_MISMATCH_REASON,
+} from "../utils/signalingProtocol";
 import { verifyEd25519 } from "../utils/signalingProof";
 import { sendBounded } from "../utils/socketSend";
 
@@ -64,8 +67,6 @@ export interface DoorSocketState {
   closed?: true;
 }
 
-const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
-
 class MalformedDoorMessage extends Error {}
 class UnsupportedDoorVersion extends Error {}
 
@@ -87,8 +88,8 @@ const doorSocketOf = (
   deliver: (frame) => {
     sendBounded(ws, JSON.stringify(frame));
   },
-  joined: (tag) => ws.data.admission?.joinedRoom(tag),
-  left: (tag) => ws.data.admission?.leftRoom(tag),
+  joined: (tag) => ws.data.admission?.joinedDoor(tag),
+  left: (tag) => ws.data.admission?.leftDoor(tag),
 });
 
 /** Relay grants a closed door socket left that could not be returned. */
@@ -137,8 +138,8 @@ export const doorSocketClosed = (
 };
 
 /**
- * Log in a protocol-8 socket: the same challenge and proof as protocol 7,
- * answered with `protocolVersion: 8`. Nothing is written to PostgreSQL: the
+ * Log in a socket: answer the server's challenge with a proof of a signing
+ * key (README, "Authentication"). Nothing is written to PostgreSQL: the
  * identity is this socket's key, and its id the same derived UUID, kept in
  * memory while the socket is open. One key may have several such sockets
  * (MAX_CONNECTIONS_PER_IDENTITY); none replaces another.
@@ -308,10 +309,9 @@ const relay = async (
 };
 
 /**
- * Handle one frame of a protocol-8 socket (wsServer.ts routes a socket opened
- * on `/ws?protocol=8` here). The close-code contract is protocol 7's: 1003
- * for a frame of another version or the wrong shape, a bare close for any
- * other refusal, so the client retries.
+ * Handle one frame of a socket (wsServer.ts). The close codes: 1003 for a
+ * frame of another version or the wrong shape, which the SDK does not
+ * retry, a bare close for any other refusal, so the client retries.
  */
 const handleDoorMessage = async (
   ws: P2PartyWSClient,
@@ -476,7 +476,7 @@ const handleDoorMessage = async (
     // reaches a log.
     reportRefusedFrame(describeError(error));
     if (error instanceof UnsupportedDoorVersion)
-      ws.close(BUILD_MISMATCH_CLOSE_CODE, DOOR_VERSION_MISMATCH_REASON);
+      ws.close(BUILD_MISMATCH_CLOSE_CODE, PROTOCOL_VERSION_MISMATCH_REASON);
     else if (error instanceof MalformedDoorMessage)
       ws.close(MALFORMED_PROTOCOL_CLOSE_CODE, error.message);
     else ws.close();

@@ -1,8 +1,6 @@
 import { isUUID } from "./formats";
 import { hasExactKeys, isRecord } from "./frameShape";
 
-import { isCurrentProofOwnerSocket } from "./socketAuth";
-
 import type { P2PartyWSClient, P2PartyWSMsg } from "../wsServer";
 import type { WebSocketMessagePong } from "./interfaces";
 
@@ -34,13 +32,11 @@ const parseExactPong = (
 };
 
 /**
- * Heartbeats bypass slow signaling work only after cryptographic proof and
- * exact process-local ownership. Routing-claim activation may still be in
- * flight; unlike application signaling, pong must keep that proved transport
- * alive while the claim completes.
+ * A heartbeat bypasses the socket's message queue once the socket has logged
+ * in and the pong names its own peer id; anything else is queued and handled
+ * as a frame.
  */
 export const consumeProofOwnerPong = (
-  clients: Map<string, P2PartyWSClient>,
   ws: P2PartyWSClient,
   message: P2PartyWSMsg,
 ): boolean => {
@@ -48,7 +44,9 @@ export const consumeProofOwnerPong = (
   if (
     !pong ||
     pong.fromPeerId !== ws.data.peerId ||
-    !isCurrentProofOwnerSocket(clients, ws)
+    ws.readyState !== 1 ||
+    !ws.data.isVerified ||
+    ws.data.becameCurrent !== true
   )
     return false;
 

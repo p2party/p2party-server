@@ -23,18 +23,11 @@ describe("origin pools and allowlist", () => {
     for (let i = 0; i < 100; i++)
       guard.reserve("198.51.100.7", "untrusted")?.release();
     expect(guard.reserve("198.51.100.7", "untrusted")).toBeUndefined();
-    // It also spends the address's identity budget.
-    const page = guard.reserve("198.51.101.7", "untrusted")!;
-    expect(page.authenticate("page-key")).toBe(true);
-    while (page.newIdentity());
     // The real client from the same address, on the trusted origin.
     const client = guard.reserve("198.51.100.7", "trusted")!;
     expect(client).toBeDefined();
     expect(client.authenticate("client-key")).toBe(true);
-    expect(client.newIdentity()).toBe(true);
-    const sameAddress = guard.reserve("198.51.101.7", "trusted")!;
-    expect(sameAddress.authenticate("other-key")).toBe(true);
-    expect(sameAddress.newIdentity()).toBe(true);
+    expect(client.message()).toBe(true);
     // Each pool has the configured per-source limit.
     let trusted = 1;
     while (guard.reserve("198.51.100.7", "trusted")) trusted++;

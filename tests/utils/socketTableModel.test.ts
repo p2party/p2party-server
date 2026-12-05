@@ -17,26 +17,26 @@ const generator = (seed: number) => () => {
 
 interface Internals {
   tiers: Record<SocketTier, Map<TableEntry, true>>;
-  rooms: Map<string, Map<string, TableEntry>>;
+  doors: Map<string, Map<string, TableEntry>>;
 }
 
 /**
  * The invariant, recounted by brute force over the live entries: each entry's
- * `shared` is the number of its rooms that hold another identity's entry, is
- * never negative, and its tier follows; the room index holds exactly the live
- * entries that list the room, one per identity, and no empty room.
+ * `shared` is the number of its doors that hold another identity's entry, is
+ * never negative, and its tier follows; the door index holds exactly the live
+ * entries that list the door, one per identity, and no empty door.
  */
 const check = (table: SocketTable, live: readonly TableEntry[]): void => {
-  const { tiers, rooms } = table as unknown as Internals;
+  const { tiers, doors } = table as unknown as Internals;
   for (const entry of live) {
     let shared = 0;
-    for (const room of entry.rooms)
+    for (const door of entry.doors)
       if (
         live.some(
           (other) =>
             other !== entry &&
             other.identity !== entry.identity &&
-            other.rooms.has(room),
+            other.doors.has(door),
         )
       )
         shared++;
@@ -45,22 +45,22 @@ const check = (table: SocketTable, live: readonly TableEntry[]): void => {
     const tier: SocketTier =
       entry.identity === ""
         ? "pending"
-        : entry.rooms.size === 0
-          ? "roomless"
+        : entry.doors.size === 0
+          ? "doorless"
           : shared > 0
             ? "shared"
             : "alone";
     expect(entry.tier).toBe(tier);
     expect(tiers[tier].has(entry)).toBe(true);
-    for (const room of entry.rooms)
-      expect(rooms.get(room)?.get(entry.identity)).toBe(entry);
+    for (const door of entry.doors)
+      expect(doors.get(door)?.get(entry.identity)).toBe(entry);
   }
-  for (const [room, members] of rooms) {
+  for (const [door, members] of doors) {
     expect(members.size).toBeGreaterThan(0);
     for (const [identity, entry] of members) {
       expect(live).toContain(entry);
       expect(entry.identity).toBe(identity);
-      expect(entry.rooms.has(room)).toBe(true);
+      expect(entry.doors.has(door)).toBe(true);
     }
   }
   const tiered = Object.values(tiers).reduce((n, tier) => n + tier.size, 0);
@@ -68,7 +68,7 @@ const check = (table: SocketTable, live: readonly TableEntry[]): void => {
 };
 
 describe("socket table invariant", () => {
-  test("the reviewer's sequence: a successor joining its predecessor's only room, then a later joiner", () => {
+  test("the reviewer's sequence: a successor joining its predecessor's only door, then a later joiner", () => {
     const table = new SocketTable();
     const open = (identity: string) => {
       const entry = newTableEntry();
@@ -76,23 +76,23 @@ describe("socket table invariant", () => {
       table.authenticated(entry, identity);
       return entry;
     };
-    // The predecessor lingers in the table, alone in its room.
+    // The predecessor lingers in the table, alone in its door.
     const predecessor = open("a");
-    table.joined(predecessor, "room");
+    table.joined(predecessor, "door");
     const successor = open("a");
-    table.joined(successor, "room");
+    table.joined(successor, "door");
     check(table, [predecessor, successor]);
-    // B joins afterwards: both are in a room with another identity.
+    // B joins afterwards: both are in a door with another identity.
     const b = open("b");
-    table.joined(b, "room");
+    table.joined(b, "door");
     check(table, [predecessor, successor, b]);
     expect(successor.tier).toBe("shared");
     expect(b.tier).toBe("shared");
-    table.left(successor, "room");
+    table.left(successor, "door");
     check(table, [predecessor, successor, b]);
     expect(b.shared).toBe(0);
     const c = open("c");
-    table.joined(c, "room");
+    table.joined(c, "door");
     check(table, [predecessor, successor, b, c]);
     expect(b.tier).toBe("shared");
   });
@@ -112,7 +112,7 @@ describe("socket table invariant", () => {
           const roll = random();
           if (roll < 0.25 || live.length === 0) {
             // A new socket, with a small pool of identities so successors
-            // and predecessors of one identity meet in rooms.
+            // and predecessors of one identity meet in doors.
             const entry = newTableEntry();
             table.attach(entry, () => {});
             if (random() < 0.9)

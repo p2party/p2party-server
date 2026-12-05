@@ -22,13 +22,16 @@ import {
   migrationNames,
   throwawayServerUrl,
 } from "./db/throwawayPostgres";
+import { startSignalingWorker, freePort } from "./db/signalingWorker";
 import {
-  login,
-  joinRoom,
-  roomLocator,
-  startSignalingWorker,
-  freePort,
-} from "./db/signalingWorker";
+  arrive,
+  doorLogin,
+  newDoorKey,
+  newLocator,
+  openDoor,
+  serveDoor,
+  type DoorSession,
+} from "./door/doorClient";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -135,7 +138,8 @@ for (const withBinary of [false, true]) {
       const db = await freshDatabase(migrationNames);
       const dir = await mkdtemp(join(tmpdir(), "p2party-grant-e2e-"));
       let worker: Awaited<ReturnType<typeof startSignalingWorker>> | undefined;
-      let member: Awaited<ReturnType<typeof login>> | undefined;
+      let holder: DoorSession | undefined;
+      let member: DoorSession | undefined;
       try {
         await db.client.query("CREATE SCHEMA p2party_rendezvous");
         worker = await startSignalingWorker(db.url, {
@@ -168,8 +172,18 @@ for (const withBinary of [false, true]) {
             },
             body: JSON.stringify(body),
           });
-        member = await login(worker, { ip: "127.0.0.1" });
-        expect((await joinRoom(member, roomLocator())).type).toBe("roomId");
+        // Door grants go to a socket a door admitted, or to a holder while
+        // somebody it accepted is entering (security review of 6 December,
+        // H1): the member is an arrival its holder admitted with the PIN.
+        holder = await doorLogin(worker, { ip: "127.0.0.1" });
+        const locator = newLocator();
+        expect((await openDoor(holder, locator, newDoorKey())).type).toBe(
+          "doorOpened",
+        );
+        const door = serveDoor(holder, "2468");
+        member = await doorLogin(worker, { ip: "127.0.0.2" });
+        expect((await arrive(member, locator, "2468")).kind).toBe("admitted");
+        door.stop();
         expect(member.received.some((f) => "turnCredentials" in f)).toBe(false);
         const key = randomBytes(32).toString("base64url");
         const terms = { price: 0, maxCharge: 0 };
@@ -184,7 +198,7 @@ for (const withBinary of [false, true]) {
         expect((await post("activate", seat)).status).toBe(200);
         const frame = {
           fromPeerId: member.id.peerId,
-          protocolVersion: 7,
+          protocolVersion: 8,
           requestId: randomUUID(),
         };
         if (withBinary) {
@@ -200,7 +214,9 @@ for (const withBinary of [false, true]) {
           ).json();
           expect(anonymous.credential).toBeString();
           member.send({ ...frame, type: "relay-challenge" });
-          const challenge = (await member.next("relay-challenge")).result as {
+          const challenge = (
+            await member.next((f) => f.type === "relay-challenge")
+          ).result as {
             challenge: string;
             difficulty: number;
           };
@@ -216,7 +232,8 @@ for (const withBinary of [false, true]) {
             member.id.privateKey,
           ).toString("hex");
           member.send(request);
-          const result = (await member.next("relay-grant")).result as {
+          const result = (await member.next((f) => f.type === "relay-grant"))
+            .result as {
             username: string;
             credential: string;
           };
@@ -238,7 +255,9 @@ for (const withBinary of [false, true]) {
             username: result.username,
             credential: result.credential,
           });
-          expect((await member.next("relay-return")).result).toEqual({
+          expect(
+            (await member.next((f) => f.type === "relay-return")).result,
+          ).toEqual({
             returned: true,
           });
           expect(
@@ -250,7 +269,9 @@ for (const withBinary of [false, true]) {
           ).toBe(2);
         } else {
           member.send({ ...frame, type: "relay-challenge" });
-          expect((await member.next("relay-challenge")).result).toMatchObject({
+          expect(
+            (await member.next((f) => f.type === "relay-challenge")).result,
+          ).toMatchObject({
             code: "relay_busy",
           });
           const busy = await post("relay-grant", seat);
@@ -259,6 +280,7 @@ for (const withBinary of [false, true]) {
         }
       } finally {
         member?.close();
+        holder?.close();
         await worker?.stop();
         await db.drop();
         await rm(dir, { recursive: true, force: true });
@@ -285,7 +307,7 @@ local(
       generation = randomUUID();
     const frame = {
       fromPeerId: randomUUID(),
-      protocolVersion: 7,
+      protocolVersion: 8,
       requestId: randomUUID(),
     };
     try {

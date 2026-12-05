@@ -38,7 +38,7 @@ describe("health endpoint", () => {
 
       const body = (await res.json()) as Record<string, unknown>;
       expect(body.status).toBe("ok");
-      expect(body.protocolVersion).toBe(7);
+      expect(body.protocolVersion).toBe(8);
       expect(body.version).toBe(SERVER_VERSION);
       // Distinguishes instances behind the load balancer.
       expect(typeof body.serverId).toBe("string");

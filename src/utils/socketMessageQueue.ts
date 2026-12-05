@@ -1,23 +1,22 @@
 import { admissionLimits } from "./admission";
 import { describeError } from "./logError";
 import {
-  MAX_ICE_CANDIDATE_CHARS,
   MAX_SIGNALING_MESSAGE_CHARS,
+  SMALL_FRAME_CHARS,
 } from "./signalingProtocol";
 
-export const MAX_QUEUED_MESSAGES_PER_SOCKET = 64;
+const MAX_QUEUED_MESSAGES_PER_SOCKET = 64;
 /**
  * Bytes of inbound frames one socket may have queued, the frame in hand
- * included: 768 KiB. What one honest client needs is one frame at the
- * protocol's maximum, 512 KiB (MAX_SIGNALING_MESSAGE_CHARS of ASCII, the
- * largest SDP a description may carry), beside a full queue of frames at an
- * ICE candidate's maximum, 64 × 4 KiB. Every other frame an honest client
- * sends is smaller than a candidate's bound or rare (a `connection` with 64
- * labels is about 13 KB). A frame past it closes the socket with 1013.
+ * included: 768 KiB, one frame at MAX_SIGNALING_MESSAGE_CHARS beside a full
+ * queue of small frames. A protocol-8 frame is at most 64 KiB (a door frame
+ * of 16 KiB is under 22 Ki characters), so a holder relaying several knocks'
+ * frames at once stays far inside it. A frame past it closes the socket
+ * with 1013.
  */
 export const MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET =
   MAX_SIGNALING_MESSAGE_CHARS +
-  MAX_QUEUED_MESSAGES_PER_SOCKET * MAX_ICE_CANDIDATE_CHARS;
+  MAX_QUEUED_MESSAGES_PER_SOCKET * SMALL_FRAME_CHARS;
 /**
  * How long a socket the process-wide inbound budget stopped reading may stay
  * stopped before it is closed with 1013: two pings' worth. A stall of the
@@ -178,7 +177,7 @@ export const createInboundBudget = (
 export type InboundBudget = ReturnType<typeof createInboundBudget>;
 
 /** This process's budget: MAX_QUEUED_INBOUND_BYTES (admission.ts). */
-export const inboundBudget: InboundBudget = createInboundBudget(
+const inboundBudget: InboundBudget = createInboundBudget(
   admissionLimits.queuedInboundBytes,
 );
 

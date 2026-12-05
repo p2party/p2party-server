@@ -1,7 +1,7 @@
 {
   "name": "p2party-server",
   "version": "0.13.0",
-  "description": "Protocol-v7 signaling server for p2party WebRTC room meshes",
+  "description": "Protocol-8 signaling server for p2party: the words-and-PIN doors of one rooms",
   "private": true,
   "license": "Apache-2.0",
   "repository": {

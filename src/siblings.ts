@@ -7,49 +7,31 @@ import type { Socket, UnixSocketListener } from "bun";
 import type { DoorWorkerMessage } from "./door/registry";
 
 /**
- * The messages siblings exchange. Every one names its target peer; none
- * carries anything a PendingSignal row does not.
- *
- *   ["hello", serverId]                the writer's server id, first on a link
- *   ["d", peer, payload]               a frame for the peer's current socket
- *   ["r", peer, room, generation, payload]
- *                                      a relayed frame whose sender is a
- *                                      verified member of `room`; deliver
- *                                      only if the peer is too
- *   ["e", peer, generation]            close that socket: replaced elsewhere
- *   ["h", peer, generation]            the writer now holds the peer's socket
- *   ["g", peer, generation]            the writer no longer holds it
- *
- * and door mode's messages (door/registry.ts, DoorWorkerMessage): knocks
- * and their frames between the worker of a door's holder and the worker of
- * an arrival. They name a knock id, a door tag or instance, never a peer or
- * a locator, and nothing of them is written anywhere.
+ * What a link carries: ["hello", serverId], the writer's server id, first on
+ * every link, then door mode's messages (door/registry.ts, DoorWorkerMessage):
+ * knocks and their frames between the worker of a door's holder and the
+ * worker of an arrival. They name a knock id, a door tag or instance, never
+ * a peer or a locator, and nothing of them is written anywhere.
  */
-export type SiblingMessage =
-  | ["hello", string]
-  | ["d", string, string]
-  | ["r", string, string, string, string]
-  | ["e", string, string]
-  | ["h", string, string]
-  | ["g", string, string]
-  | DoorWorkerMessage;
+type LinkMessage = ["hello", string] | DoorWorkerMessage;
 
 export interface SiblingHandlers {
-  /** A message from the sibling `from`. */
-  message(from: string, message: SiblingMessage): void;
-  /** The link from `from` closed: what it announced no longer holds. */
+  /** A door message from the sibling `from`. */
+  message(from: string, message: DoorWorkerMessage): void;
+  /** The link from `from` closed: its knocks end (DoorRegistry.siblingLost). */
   lost(from: string): void;
-  /** This process's current sockets, announced first on every new link. */
-  presence(): Iterable<readonly [peer: string, generation: string]>;
 }
 
 /** A server id as SERVER_ID writes it: a lowercase UUID. */
 const SERVER_ID_FILE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.sock$/;
-/** Bytes one link may hold unsent before senders fall back to PostgreSQL. */
-export const SIBLING_LINK_MAX_QUEUED_BYTES = 32 * 1024 * 1024;
-/** The longest line a link accepts: a relayed description is under 1 MiB. */
-const MAX_LINE_CHARS = 4 * 1024 * 1024;
+/** Bytes one link may hold unsent before senders fall back to PostgreSQL (door/service.ts). */
+const SIBLING_LINK_MAX_QUEUED_BYTES = 32 * 1024 * 1024;
+/**
+ * The longest line a link accepts: the longest door message is a frame of
+ * 16 KiB as base64url (21,846 characters) in its envelope, under 32 KiB.
+ */
+const MAX_LINE_CHARS = 64 * 1024;
 const RESCAN_MS = 2_000;
 /** How long a socket file may refuse connections before it is removed. */
 const STALE_SOCKET_MS = 10_000;
@@ -167,12 +149,12 @@ export class SiblingMesh {
    * link to it or its link holds SIBLING_LINK_MAX_QUEUED_BYTES unsent, and
    * the caller takes the PostgreSQL path instead.
    */
-  send(serverId: string, message: SiblingMessage): boolean {
+  send(serverId: string, message: DoorWorkerMessage): boolean {
     const link = this.links.get(serverId);
     if (link?.open) return this.enqueue(link, message);
     // A server id this process has not met: a sibling that started since the
-    // last scan, or an instance on another host. A sibling creates its file
-    // before it claims any peer, so a claim naming an id with no file here
+    // last scan, or a worker on another host. A sibling creates its file
+    // before it holds any door, so a door row naming an id with no file here
     // names another host, for good.
     if (!link && !this.remote.has(serverId)) {
       if (existsSync(join(this.dir, `${serverId}.sock`)))
@@ -183,12 +165,6 @@ export class SiblingMesh {
       }
     }
     return false;
-  }
-
-  /** Queue `message` for every sibling with an open link. */
-  broadcast(message: SiblingMessage): void {
-    for (const link of this.links.values())
-      if (link.open) this.enqueue(link, message);
   }
 
   stop(): void {
@@ -252,10 +228,8 @@ export class SiblingMesh {
           current.lines = [];
           current.queuedBytes = 0;
           current.backlog = undefined;
-          // Who this is, then what it holds, before anything else it sends.
+          // Who this is, before anything else it sends.
           this.enqueue(current, ["hello", this.self]);
-          for (const [peer, generation] of this.handlers.presence())
-            this.enqueue(current, ["h", peer, generation]);
         },
         drain: () => {
           this.flush(current);
@@ -315,7 +289,7 @@ export class SiblingMesh {
     link.retry.unref();
   }
 
-  private enqueue(link: Outbound, message: SiblingMessage): boolean {
+  private enqueue(link: Outbound, message: LinkMessage): boolean {
     if (link.queuedBytes > SIBLING_LINK_MAX_QUEUED_BYTES) return false;
     const line = JSON.stringify(message) + "\n";
     link.lines.push(line);
@@ -361,9 +335,9 @@ export class SiblingMesh {
       if (end < 0) break;
       const line = state.rest.slice(start, end);
       start = end + 1;
-      let message: SiblingMessage;
+      let message: LinkMessage;
       try {
-        message = JSON.parse(line) as SiblingMessage;
+        message = JSON.parse(line) as LinkMessage;
       } catch {
         socket.end();
         return;

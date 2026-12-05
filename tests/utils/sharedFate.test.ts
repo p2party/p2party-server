@@ -70,7 +70,7 @@ test("an attempt refused for capacity charges its source nothing", () => {
     },
     () => 100000,
   );
-  // Four identities' sockets sharing a room: none can be evicted.
+  // Four identities' sockets sharing a door: none can be evicted.
   const held = ["192.0.2.1", "192.0.2.2", "203.0.113.1", "203.0.113.2"].map(
     (address, i) => {
       const lease = guard.reserve(address)!;
@@ -82,7 +82,7 @@ test("an attempt refused for capacity charges its source nothing", () => {
       );
       expect(lease.authenticate(`identity-${String(i)}`)).toBe(true);
       lease.current();
-      lease.joinedRoom("room");
+      lease.joinedDoor("door");
       return lease;
     },
   );

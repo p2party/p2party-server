@@ -44,17 +44,12 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     ["SIGNALING_WORKERS", "0"],
     ["SIGNALING_WORKERS", "65"],
     ["SIGNALING_PORT_PER_WORKER", "yes"],
-    ["MAX_LOGINS_IN_FLIGHT", "many"],
     ["SIGNALING_TRUSTED_ORIGINS", "p2party.com"],
     ["SIGNALING_ALLOWED_ORIGINS", "https://p2party.com/app"],
     [
       "DATABASE_URL",
       "postgresql://u:config-secret@127.0.0.1:1/app?sslmode=disable&connection_limit=0",
     ],
-    ["WORKER_HEARTBEAT_MS", "99"],
-    // The self-fence must come before the lease expires (default 30000).
-    ["WORKER_SELF_FENCE_MS", "30000"],
-    ["WORKER_LEASE_MS", "15000"],
   ] as const) {
     const result = check({ ...valid, [name]: value });
     expect(result.exitCode, name).toBe(1);
@@ -88,11 +83,8 @@ test("a port per worker needs every worker's port and takes the introduction rol
   ).toContain("introduce");
 });
 
-test("the worker lease timings default to 10, 20 and 30 seconds", async () => {
-  const lease = await import("../src/db/workerLease");
-  expect([
-    lease.WORKER_HEARTBEAT_MS,
-    lease.WORKER_SELF_FENCE_MS,
-    lease.WORKER_LEASE_MS,
-  ]).toEqual([10_000, 20_000, 30_000]);
+test("DOOR_TAG_SECRET shorter than 32 bytes is refused at start", () => {
+  const result = check({ ...valid, DOOR_TAG_SECRET: "too short" });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).not.toContain("too short");
 });

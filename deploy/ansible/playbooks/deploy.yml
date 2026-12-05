@@ -967,7 +967,7 @@
             port: "{{ item }}"
             host: 127.0.0.1
             delay: 3
-            timeout: "{{ ((startup_budget.historyMs + startup_budget.rekeyMs + startup_budget.rekeyGraceMs + 3 * startup_budget.listenMs) / 1000) | round(0, 'ceil') | int + (signaling_restart_seconds | int) + 5 }}"
+            timeout: "{{ ((startup_budget.historyMs + startup_budget.listenMs) / 1000) | round(0, 'ceil') | int + (signaling_restart_seconds | int) + 5 }}"
           loop: "{{ signaling_instance_ports }}"
           loop_control:
             label: "{{ item }}"
@@ -993,8 +993,7 @@
               database unreachable or not answering, or a database schema this
               build was not made for. For both database cases the server exits
               within 10s with one "p2party: refusing to start" line saying what
-              it found and what to run (a startup re-key that runs past its own
-              60s bound is reported the same way).
+              it found and what to run.
 
               {{ signaling_failure.stdout | default('no output captured') }}
 
@@ -1038,7 +1037,7 @@
       assert:
         that:
           - item.json.status == "ok"
-          - item.json.protocolVersion == 7
+          - item.json.protocolVersion == 8
           - item.json.version == expected_server_version
           - item.json.serverId is string
           - (item.json.serverId | trim | length) > 0
@@ -1086,7 +1085,7 @@
       assert:
         that:
           - item.json.status == "ok"
-          - item.json.protocolVersion == 7
+          - item.json.protocolVersion == 8
           - item.json.version == expected_server_version
           - item.json.serverId in signaling_server_ids
         fail_msg: >-
@@ -1165,7 +1164,7 @@
       assert:
         that:
           - public_health.status == "ok"
-          - public_health.protocolVersion == 7
+          - public_health.protocolVersion == 8
           - public_health.version == expected_server_version
           - public_health.serverId in signaling_server_ids
         fail_msg: >-

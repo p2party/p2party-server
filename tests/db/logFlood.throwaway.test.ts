@@ -15,7 +15,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
-  joinRoom,
+  openDoor,
   login,
   measurement,
   roomLocator,
@@ -46,10 +46,10 @@ const quiet = async (worker: SignalingWorker, quietMs = 1500) => {
   }
 };
 
-/** One honest client: logs in, joins a room, leaves. */
+/** One honest client: logs in, opens a door, leaves. */
 const honestVisit = async (worker: SignalingWorker, ip: string) => {
   const session = await login(worker, { ip });
-  const joined = await joinRoom(session, roomLocator());
+  const joined = await openDoor(worker.host, session);
   session.close();
   await session.closedAt;
   return joined.type;
@@ -93,7 +93,7 @@ describeWithThrowawayPostgres("log floods", () => {
       expect(reports).toBe(2);
       // What one honest visit writes on its own.
       before = worker.lines.length;
-      expect(await honestVisit(worker, "198.51.100.1")).toBe("roomId");
+      expect(await honestVisit(worker, "198.51.100.1")).toBe("doorOpened");
       await Bun.sleep(500);
       const honestLines = worker.lines.length - before;
       expect(honestLines).toBeGreaterThan(0);
@@ -103,7 +103,7 @@ describeWithThrowawayPostgres("log floods", () => {
       const flooding = flood(worker);
       const honest = honestVisit(worker, "198.51.100.2");
       expect(await flooding).toBe(200);
-      expect(await honest).toBe("roomId");
+      expect(await honest).toBe("doorOpened");
       await Bun.sleep(1000);
       const written = worker.lines.slice(before);
       measurement(

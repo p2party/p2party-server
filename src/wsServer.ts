@@ -4,7 +4,6 @@ import type { ServerDirectory } from "./directory";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import { openDoorIssuer } from "./door/relayIssuer";
 import type { RelayGrants } from "./relay/grants";
-import type { GrantSource } from "./relay/sourceGrants";
 import type { HostedGateway } from "./rendezvous/gateway";
 import { requireSignalingHost } from "./utils/loginProof";
 import {
@@ -19,22 +18,17 @@ import {
 import { mayLinger, noteSocketDrained } from "./utils/socketSend";
 
 import handleConnection from "./utils/handleConnection";
-import handleMessage from "./utils/handleMessage";
 import handleDoorMessage, {
   doorSocketClosed,
   isVerifiedDoorSocket,
   type DoorSocketState,
 } from "./door/handleDoorMessage";
-import { DOOR_PROTOCOL_QUERY, DOOR_PROTOCOL_VERSION } from "./door/protocol";
 import { doorRegistry } from "./door/service";
 import {
   closeSocketMessageQueue,
   type SocketMessage,
 } from "./utils/socketMessageQueue";
 import { handleSocketMessageIngress } from "./utils/socketMessageIngress";
-import { isCurrentVerifiedSocket } from "./utils/socketAuth";
-import { retireClosedSocketAndAnnounce } from "./utils/handlePeers";
-import { siblingSocketGone } from "./pubsub";
 import { healthServerId, reusesPort } from "./signalingWorkers";
 import {
   PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
@@ -46,14 +40,13 @@ import { SERVER_VERSION } from "./version";
 
 import type { Server, ServerWebSocket } from "bun";
 import type { SocketAuthState } from "./utils/socketAuth";
-import type { MembershipState } from "./utils/roomMembership";
 
 export type P2PartyWSMsg = SocketMessage;
 
-export interface P2PartyWSData extends SocketAuthState, MembershipState {
+export interface P2PartyWSData extends SocketAuthState {
   legacyUpgrade?: boolean;
-  /** Set on a socket that speaks protocol 8, door mode (door/). */
-  door?: DoorSocketState;
+  /** Every socket speaks protocol 8, door mode (door/). */
+  door: DoorSocketState;
   isAlive: boolean;
   pingInterval?: Timer;
   pongTimeout?: Timer;
@@ -62,8 +55,6 @@ export interface P2PartyWSData extends SocketAuthState, MembershipState {
   messageDrain?: Promise<void>;
   messageQueueClosed?: boolean;
   admission?: AdmissionLease;
-  /** The client's network source (admission.ts), for its relay grants. */
-  source?: GrantSource;
   authenticationTimeout?: Timer;
   authenticationDeadline?: number;
   /** Set once the socket became its identity's current socket. */
@@ -81,9 +72,7 @@ export interface P2PartyWSEvents {
 }
 
 /** Spread retries from one planned restart across half a second. */
-export const SHUTDOWN_STAGGER_MS = 500;
-
-export const wsClients = new Map<string, P2PartyWSClient>();
+const SHUTDOWN_STAGGER_MS = 500;
 
 export class P2PartyWS {
   private server: Server<P2PartyWSData>;
@@ -153,11 +142,7 @@ export class P2PartyWS {
           ws.data.authenticationDeadline =
             performance.now() + admissionLimits.authenticationTimeoutMs;
           ws.data.authenticationTimeout = setTimeout(() => {
-            if (
-              ws.data.door
-                ? !isVerifiedDoorSocket(ws)
-                : !isCurrentVerifiedSocket(wsClients, ws)
-            )
+            if (!isVerifiedDoorSocket(ws))
               ws.close(1013, "Authentication timed out");
           }, admissionLimits.authenticationTimeoutMs);
           handleConnection(ws);
@@ -169,12 +154,9 @@ export class P2PartyWS {
             return;
           }
           return handleSocketMessageIngress(
-            wsClients,
             ws,
             message,
-            ws.data.door
-              ? handleDoorMessageWithEvents
-              : handleMessageWithEvents,
+            handleDoorMessageWithEvents,
           );
         },
 
@@ -182,7 +164,7 @@ export class P2PartyWS {
           noteSocketDrained(ws);
         },
 
-        close: async (ws: P2PartyWSClient, _code: number, _message: string) => {
+        close: (ws: P2PartyWSClient, _code: number, _message: string) => {
           this.sockets.delete(ws);
           closeSocketMessageQueue(ws);
           // Bytes it may still hold stay counted until Bun frees them
@@ -193,29 +175,10 @@ export class P2PartyWS {
             clearTimeout(ws.data.authenticationTimeout);
           if (ws.data.pongTimeout) clearTimeout(ws.data.pongTimeout);
           if (ws.data.pingInterval) clearInterval(ws.data.pingInterval);
-          // A door-mode socket holds nothing in PostgreSQL and no identity
-          // claim: its doors keep their keys for the grace, its knocks end,
-          // its admission ends (door/registry.ts), its relay grants are
-          // returned (door/handleDoorMessage.ts).
-          if (ws.data.door) {
-            doorSocketClosed(ws, doorIssuer);
-            ws.terminate();
-            events.close(ws);
-            return;
-          }
-          // A reconnect can replace this peer's registry entry before the old
-          // socket's close event runs, or be committing its own claim while it
-          // does. Never evict that successor or clear its claim.
-          // releasePeer is guarded on SERVER_ID for the same reason: it must not
-          // clear a claim another instance has already taken. Only a release
-          // that cleared the claim, so the identity's last socket closed,
-          // announces the identity offline to its rooms (handlePeers.ts).
-          const wasCurrent = wsClients.get(ws.data.peerId) === ws;
-          if (this.stopping) {
-            if (wasCurrent) wsClients.delete(ws.data.peerId);
-          } else await retireClosedSocketAndAnnounce(ws);
-          if (wasCurrent)
-            siblingSocketGone(ws.data.peerId, ws.data.socketGeneration);
+          // Its doors keep their keys for the grace, its knocks end, its
+          // admission ends (door/registry.ts), its relay grants are returned
+          // (door/handleDoorMessage.ts).
+          doorSocketClosed(ws, doorIssuer);
           ws.terminate();
           events.close(ws);
         },
@@ -254,8 +217,8 @@ export class P2PartyWS {
           // Everything else here needs an authenticated socket, which means a
           // deploy could not be verified without a valid Ed25519 key. Report
           // the two things an operator has to check after a rollout, and
-          // nothing that describes who is using the service: no peer counts,
-          // no room counts, no identities.
+          // nothing that describes who is using the service: no socket or
+          // door counts, no identities.
           //
           // serverId distinguishes instances behind the load balancer, so
           // repeated calls confirm every worker was actually replaced rather
@@ -316,21 +279,17 @@ export class P2PartyWS {
                 headers: { "retry-after": "60" },
               });
 
-        // Until the site's cutover a socket chooses door mode in its URL
-        // (door/protocol.ts); its first frame already names protocol 8.
-        const door: DoorSocketState | undefined =
-          url.searchParams.get(DOOR_PROTOCOL_QUERY) ===
-          String(DOOR_PROTOCOL_VERSION)
-            ? { source: admissionSources(address!) }
-            : undefined;
+        // Its source, for the knock limits (door/knockLimits.ts). A query
+        // such as `?protocol=8`, which the SDK sent before the cutover, is
+        // ignored: every socket speaks protocol 8.
+        const door: DoorSocketState = { source: admissionSources(address!) };
         if (
           server.upgrade(req, {
             data: {
               publicKey: "",
-              ...(door && { door }),
+              door,
               legacyUpgrade: url.searchParams.has("publickey"),
               admission: lease,
-              source: admissionSources(address!),
               peerId: "",
               challengeNonce: "",
               challengeId: "",
@@ -361,20 +320,6 @@ export class P2PartyWS {
         signalingHost,
         identityPolicy,
         doorIssuer,
-      );
-    }
-
-    function handleMessageWithEvents(
-      ws: P2PartyWSClient,
-      message: P2PartyWSMsg,
-    ) {
-      return handleMessage(
-        ws,
-        message,
-        events,
-        signalingHost,
-        identityPolicy,
-        relay,
       );
     }
   }

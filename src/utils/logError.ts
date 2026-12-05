@@ -13,8 +13,8 @@ export class ServerRefusal extends Error {
 /**
  * What an operator log may say about a caught value: its class and, for a
  * database or driver error, its code. Never its message or its fields: a
- * Prisma validation error's message quotes the query's arguments, peer ids
- * and room ids included, and a driver error can carry the statement.
+ * driver error can carry the statement and its parameters, door tags and
+ * socket sessions included.
  */
 export const describeError = (error: unknown): string => {
   if (error instanceof ServerRefusal)

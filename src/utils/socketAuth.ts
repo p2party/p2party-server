@@ -1,12 +1,9 @@
-import { isSigningIdentity } from "./signalingIdentity";
 import crypto from "node:crypto";
 
 import {
   BUILD_MISMATCH_CLOSE_CODE,
   SIGNALING_PROTOCOL_VERSION,
 } from "./signalingProtocol";
-import { createIntervalReport } from "./logCounters";
-import { describeError, ServerRefusal } from "./logError";
 
 export interface SocketAuthState {
   peerId: string;
@@ -14,41 +11,19 @@ export interface SocketAuthState {
   challengeNonce: string;
   challengeId: string;
   /**
-   * Identifies THIS socket for the whole of its authenticated life.
-   *
-   * The database binds one stable peerId to an identity public key, so a
-   * second tab or a phrase-restored second device reconnects as the same
-   * peerId and evicts its predecessor with a bare close() that nothing is
-   * told about. Peers therefore had no way to learn that "peerId X" was now a
-   * different session and kept a transport bound to the evicted one forever
-   * (C1). The verified challenge id is already fresh per socket; it is
-   * preserved here rather than re-randomised.
-   *
-   * Empty until this socket proves ownership of the key, and empty again
-   * whenever a fresh challenge is issued on it.
+   * Identifies THIS socket for the whole of its authenticated life: the
+   * challenge id of its login, which a door's open proof binds
+   * (door/protocol.ts, doorOpenProof) and the door tables name as its
+   * session. Empty until this socket proves ownership of its key.
    */
   socketGeneration: string;
   isVerified: boolean;
   isAuthenticating: boolean;
 }
 
-export interface SocketAuthClient {
-  data: SocketAuthState;
-}
-
-export interface CurrentSocketAuthClient extends SocketAuthClient {
-  readyState: number;
-}
-
-export interface ReplaceableSocketAuthClient extends CurrentSocketAuthClient {
-  close: (code?: number, reason?: string) => unknown;
-}
-
 /**
- * Close code for a server-chosen refusal the client must never retry:
- * a challenge/signature/key refusal, or -- as used in registerVerifiedSocket
- * below -- an authenticated socket that a newer session for the same
- * identity has just superseded.
+ * Close code for a server-chosen refusal the client must never retry: a
+ * challenge, signature or key refusal.
  *
  * The SDK's reconnect ladder retries every close except 1003/1008/1010
  * chosen BY THE SERVER; a bare ws.close() reaches it as 1000 ("normal
@@ -72,33 +47,20 @@ export const PERMANENT_CLOSE_CODE = 1008;
 export const OVERLOADED_CLOSE_CODE = 1013;
 
 /**
- * A refusal caused by load or a budget; a socket it ends closes with
- * OVERLOADED_CLOSE_CODE and this fixed message as the reason.
- */
-export class OverloadRefusal extends ServerRefusal {}
-
-const reportCommitFailure = createIntervalReport("identity commit failures");
-
-/** The reason sent with PERMANENT_CLOSE_CODE to a socket a newer session replaced. */
-export const REPLACED_SESSION_CLOSE_REASON =
-  "Replaced by a newer session for this identity";
-
-/**
  * Close code for a message that is well-formed JSON, declares a protocol
- * version the server matches, but violates the exact protocol-v7 wire shape
+ * version the server matches, but violates the exact protocol-8 wire shape
  * for its `type` -- an extra/missing field, a wrong field type, or a value
- * outside the bounds an `isExact*`/`isBounded*` guard checks (handleMessage.ts,
- * signalingProtocol.ts). Retrying changes nothing: the same bytes fail the same
+ * outside the bounds a guard of door/protocol.ts checks. Retrying changes nothing: the same bytes fail the same
  * validator forever, so this is the SDK's 1003 ("unsupported data") case --
- * a build mismatch, not PERMANENT_CLOSE_CODE's "you were refused or
- * superseded" case. A frame that declares another protocol version, or none,
+ * a build mismatch, not PERMANENT_CLOSE_CODE's "you were refused" case. A frame that declares another protocol version, or none,
  * is the other build mismatch: it closes with this same code and the reason
  * PROTOCOL_VERSION_MISMATCH_REASON (signalingProtocol.ts). The server speaks one
  * version with no fallback, so the same build is refused on every socket.
  *
  * This must never be applied to a throw a healthy client can hit from a
- * transient or server-side cause: a stale/evicted socket sending a post-auth
- * frame, an oversized frame, or a database fault surfaced as an exception.
+ * transient or server-side cause: a socket sending a post-auth frame before
+ * its login completed, an oversized frame, or a fault surfaced as an
+ * exception.
  * Those keep closing with no code so the SDK's reconnect ladder keeps
  * retrying.
  */
@@ -147,26 +109,6 @@ export const isSocketChallengeBound = (
   state.challengeNonce === challenge &&
   state.challengeId.length > 0;
 
-/**
- * The wire form of a socket's generation: `undefined` when there is none.
- *
- * `SocketAuthState.socketGeneration` is `""` (not `undefined`) before a
- * socket has proved ownership of its key, and `""` again the instant a fresh
- * challenge is issued on it. That is a real runtime value of a `string`
- * field, not just a type-level possibility. The wire-facing fields it feeds
- * (`RoomPeer.socketGeneration`, `WebSocketMessagePeerConnectionResponse.
- * fromPeerSocketGeneration` in interfaces.ts) document only `undefined` as
- * "no information". A client comparing generations with a bare
- * `seen !== incoming` would treat an observed `""` as a real, different
- * generation and retire a healthy edge -- the exact class of bug (C1/C4)
- * this feature exists to fix. Every site that puts a generation on the wire
- * must route it through this function so `""` can never be mistaken for one.
- */
-export const wireSocketGeneration = (
-  state: Pick<SocketAuthState, "socketGeneration">,
-): string | undefined =>
-  state.socketGeneration.length > 0 ? state.socketGeneration : undefined;
-
 export const consumeSocketChallenge = (state: SocketAuthState): string => {
   const challengeId = state.challengeId;
   state.challengeNonce = "";
@@ -177,240 +119,4 @@ export const consumeSocketChallenge = (state: SocketAuthState): string => {
   state.isAuthenticating = false;
   state.isVerified = true;
   return challengeId;
-};
-
-export const registerVerifiedSocket = <T extends ReplaceableSocketAuthClient>(
-  clients: Map<string, T>,
-  ws: T,
-): boolean => {
-  if (
-    !ws.data.isVerified ||
-    !isSigningIdentity(ws.data.publicKey) ||
-    !isUuid(ws.data.peerId)
-  )
-    return false;
-
-  const predecessor = clients.get(ws.data.peerId);
-  clients.set(ws.data.peerId, ws);
-  if (predecessor && predecessor !== ws) {
-    // Change ownership before close() can schedule the predecessor's close
-    // callback. That callback is identity-guarded and cannot evict this
-    // successor. Clearing authentication first also makes every stale frame
-    // fail while the transport finishes closing.
-    predecessor.data.isVerified = false;
-    // A bare close() reaches the client as 1005, which its reconnect ladder
-    // deliberately retries. Without a permanent code here, the evicted
-    // predecessor reconnects, evicts whichever socket displaced it, and the
-    // two sockets evict each other forever. PERMANENT_CLOSE_CODE tells the
-    // predecessor's client "do not retry, another session has taken over
-    // this identity" -- correct even though this socket was never invalid,
-    // only superseded.
-    predecessor.close(PERMANENT_CLOSE_CODE, REPLACED_SESSION_CLOSE_REASON);
-  }
-  return true;
-};
-
-/**
- * Proved sockets of this process whose activation (identity persistence and
- * routing claim) is in flight, per registry and peer id. They are not in the
- * registry: the identity's current socket, if any, keeps working until one of
- * them commits.
- */
-const pendingActivations = new WeakMap<object, Map<string, Set<object>>>();
-/** The order in which sockets began activation in this process. */
-const activationOrder = new WeakMap<object, number>();
-let activationsBegun = 0;
-
-const isPendingActivation = (
-  clients: Map<string, unknown>,
-  ws: SocketAuthClient,
-): boolean =>
-  pendingActivations.get(clients)?.get(ws.data.peerId)?.has(ws) ?? false;
-
-/** Whether a socket for `peerId` is activating in this process. */
-export const hasPendingActivation = (
-  clients: Map<string, unknown>,
-  peerId: string,
-): boolean => (pendingActivations.get(clients)?.get(peerId)?.size ?? 0) > 0;
-
-/**
- * A proved socket that owns its identity here, or is activating to. Such a
- * socket's exact pong is accepted, so the transport stays alive while its
- * routing claim commits; it may send nothing else until it is current.
- */
-export const isCurrentProofOwnerSocket = <T extends CurrentSocketAuthClient>(
-  clients: Map<string, T>,
-  ws: T,
-): boolean =>
-  ws.readyState === 1 &&
-  ws.data.isVerified === true &&
-  (clients.get(ws.data.peerId) === ws || isPendingActivation(clients, ws));
-
-/** The registered, fully activated socket of its identity: the only one that may signal. */
-export const isCurrentVerifiedSocket = <T extends CurrentSocketAuthClient>(
-  clients: Map<string, T>,
-  ws: T,
-): boolean =>
-  ws.readyState === 1 &&
-  ws.data.isVerified === true &&
-  ws.data.isAuthenticating === false &&
-  clients.get(ws.data.peerId) === ws;
-
-export const unregisterSocketIfCurrent = <T extends SocketAuthClient>(
-  clients: Map<string, T>,
-  ws: T,
-): boolean => {
-  if (clients.get(ws.data.peerId) !== ws) return false;
-  return clients.delete(ws.data.peerId);
-};
-
-/**
- * Remove a closed socket and release its routing claim if it was current.
- *
- * The release compares the claim's owner token (this process and this
- * socket's generation) in one statement, so it clears only a claim this
- * socket wrote. A successor's claim, on this or another instance, survives a
- * release that lands after it, however late. A replaced socket is no longer
- * registered and releases nothing.
- *
- * Returns whether the identity is now offline: this socket was current here
- * and its release cleared the claim, so no successor holds one anywhere.
- */
-export const retireClosedSocket = async <T extends SocketAuthClient>(
-  clients: Map<string, T>,
-  ws: T,
-  releasePeer: (peerId: string, socketGeneration: string) => Promise<boolean>,
-): Promise<boolean> => {
-  if (!unregisterSocketIfCurrent(clients, ws)) return false;
-  return await releasePeer(ws.data.peerId, ws.data.socketGeneration);
-};
-
-/**
- * Close the socket of `peerId` whose generation is `socketGeneration`,
- * because a newer session of its identity committed elsewhere: registered or
- * still activating, it is deauthorized and closed with the contract's
- * replacement close. Returns whether such a socket was here.
- */
-export const evictSocket = <T extends ReplaceableSocketAuthClient>(
-  clients: Map<string, T>,
-  peerId: string,
-  socketGeneration: string,
-): boolean => {
-  if (socketGeneration.length === 0) return false;
-  const pending = pendingActivations.get(clients)?.get(peerId) ?? [];
-  const target = [clients.get(peerId), ...pending].find(
-    (ws): ws is T =>
-      ws !== undefined &&
-      (ws as T).data.socketGeneration === socketGeneration &&
-      (ws as T).data.isVerified,
-  );
-  if (!target) return false;
-  target.data.isVerified = false;
-  target.close(PERMANENT_CLOSE_CODE, REPLACED_SESSION_CLOSE_REASON);
-  return true;
-};
-
-/**
- * Commit a proved socket's identity and routing claim, then make it the
- * identity's current socket, closing any older one.
- *
- * Until `commit` succeeds the socket is not registered, so a failure at any
- * step leaves the existing socket for this identity working and untouched.
- * When two sockets of one identity activate at once, exactly one ends up
- * current: no await separates the final checks from registration. Here, a
- * socket that began activating earlier closes as replaced if the later one is
- * already current when it commits. But the order in which commits are
- * processed decides too: an earlier socket whose (retried) commit is
- * processed first registers, and the caller then closes the later socket
- * whose claim it replaced (evictReplacedClaim), while that one is still
- * committing.
- *
- * A socket that committed but does not become current hands what it wrote to
- * `undo`, which takes it back by owner token. Returns the commit's result for
- * the socket that became current, false otherwise.
- */
-export const activateVerifiedSocket = async <
-  T extends ReplaceableSocketAuthClient,
-  C extends object,
->(
-  clients: Map<string, T>,
-  ws: T,
-  commit: (peerId: string) => Promise<C | false>,
-  undo: (committed: C) => Promise<void>,
-  /** Called once, synchronously, the moment the socket has become current. */
-  becameCurrent: () => void = () => undefined,
-): Promise<C | false> => {
-  const { peerId } = ws.data;
-  if (
-    ws.readyState !== 1 ||
-    !ws.data.isVerified ||
-    !isSigningIdentity(ws.data.publicKey) ||
-    !isUuid(peerId)
-  ) {
-    ws.data.isVerified = false;
-    ws.data.isAuthenticating = false;
-    ws.close();
-    return false;
-  }
-
-  // Cryptographic proof is complete, but the socket is not authorized to send
-  // post-auth frames until its identity and routing claim have committed.
-  ws.data.isAuthenticating = true;
-  const order = ++activationsBegun;
-  activationOrder.set(ws, order);
-  let byPeer = pendingActivations.get(clients);
-  if (!byPeer) pendingActivations.set(clients, (byPeer = new Map()));
-  let pending = byPeer.get(peerId);
-  if (!pending) byPeer.set(peerId, (pending = new Set()));
-  pending.add(ws);
-
-  let committed: C | false = false;
-  let refusal: OverloadRefusal | undefined;
-  try {
-    committed = await commit(peerId);
-  } catch (error) {
-    committed = false;
-    if (error instanceof OverloadRefusal) refusal = error;
-    else reportCommitFailure(describeError(error));
-  } finally {
-    pending.delete(ws);
-    if (pending.size === 0 && byPeer.get(peerId) === pending)
-      byPeer.delete(peerId);
-  }
-
-  const owner = clients.get(peerId);
-  const replaced =
-    owner !== undefined &&
-    owner !== ws &&
-    (activationOrder.get(owner) ?? 0) > order;
-  if (committed && !replaced && ws.readyState === 1 && ws.data.isVerified) {
-    registerVerifiedSocket(clients, ws);
-    ws.data.isAuthenticating = false;
-    // The only place a socket becomes current: rows queued for it while it
-    // activated can be delivered now.
-    becameCurrent();
-    return committed;
-  }
-
-  // A socket evicted while it committed was closed with the replacement code
-  // already (evictSocket).
-  const evicted = !ws.data.isVerified;
-  ws.data.isVerified = false;
-  ws.data.isAuthenticating = false;
-  // A newer session took over while this one committed: final, like the
-  // eviction it would otherwise have suffered. A budget's refusal is
-  // overloaded, so the client backs off. Any other failure may retry.
-  if (!evicted) {
-    if (committed && replaced)
-      ws.close(PERMANENT_CLOSE_CODE, REPLACED_SESSION_CLOSE_REASON);
-    else if (refusal) ws.close(OVERLOADED_CLOSE_CODE, refusal.message);
-    else ws.close();
-  }
-  if (committed)
-    try {
-      await undo(committed);
-    } catch {
-      // The caller's undo logs its own failure; the socket is closed anyway.
-    }
-  return false;
 };

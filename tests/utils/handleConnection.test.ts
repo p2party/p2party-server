@@ -15,6 +15,7 @@ const socket = (): P2PartyWSClient & {
   const closeArgs: { code?: number; reason?: string }[] = [];
   let terminated = false;
   const data: P2PartyWSData = {
+    door: { source: { key: "192.0.2.1", aggregate: "192.0.2.0/24" } },
     peerId: "",
     publicKey: PUBLIC_KEY,
     challengeNonce: "",
@@ -58,7 +59,7 @@ test("the opening challenge discloses no identity and binds only a nonce", () =>
     {
       type: "authChallenge",
       challenge: expect.stringMatching(/^[0-9a-f]{64}$/),
-      protocolVersion: 7,
+      protocolVersion: 8,
     },
   ]);
   expect(ws.closeArgs).toEqual([]);

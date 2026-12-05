@@ -59,11 +59,14 @@ const fingerprint = async (client: pg.Client) => ({
        ORDER BY indexname`,
     )
   ).rows,
-  peers: (
-    await client.query(
-      `SELECT id, "publicKey" FROM "Peer" ORDER BY "publicKey"`,
-    )
-  ).rows,
+  // Gone after 20261207000000_retire_signaling_v7.
+  peers: (await client.query(`SELECT to_regclass('"Peer"') AS t`)).rows[0].t
+    ? (
+        await client.query(
+          `SELECT id, "publicKey" FROM "Peer" ORDER BY "publicKey"`,
+        )
+      ).rows
+    : [],
 });
 
 describeWithThrowawayPostgres("re-running a migration after a failure", () => {
@@ -84,6 +87,7 @@ describeWithThrowawayPostgres("re-running a migration after a failure", () => {
       "20261205000000_signaling_scale",
       "20261206000000_door_tables",
       "20261206000100_door_lineage",
+      "20261207000000_retire_signaling_v7",
     ]);
     for (const migration of added) {
       const before = migrationNames.slice(0, migrationNames.indexOf(migration));

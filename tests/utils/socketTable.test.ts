@@ -49,26 +49,26 @@ const evicted = (sockets: Socket[]) =>
   sockets.filter((s) => s.closes.length > 0).map((s) => s.name);
 
 describe("eviction from a full socket table", () => {
-  test("pending sockets go first, oldest first, then roomless, then alone; shared sockets never", () => {
+  test("pending sockets go first, oldest first, then doorless, then alone; shared sockets never", () => {
     const guard = controller();
     const sockets: Socket[] = [];
     let n = 0;
-    // 8 pairs sharing a room: protected.
+    // 8 pairs sharing a door: protected.
     for (let pair = 0; pair < 8; pair++) {
       const a = current(open(guard, `shared-${pair}a`, n++));
       const b = current(open(guard, `shared-${pair}b`, n++));
-      a.lease.joinedRoom(`room-${pair}`);
-      b.lease.joinedRoom(`room-${pair}`);
+      a.lease.joinedDoor(`door-${pair}`);
+      b.lease.joinedDoor(`door-${pair}`);
       sockets.push(a, b);
     }
     const alone = current(open(guard, "alone", n++));
-    alone.lease.joinedRoom("empty-room");
-    const roomlessOld = current(open(guard, "roomless-old", n++));
-    const roomlessNew = current(open(guard, "roomless-new", n++));
+    alone.lease.joinedDoor("empty-door");
+    const doorlessOld = current(open(guard, "doorless-old", n++));
+    const doorlessNew = current(open(guard, "doorless-new", n++));
     const pending = open(guard, "pending", n++);
-    sockets.push(alone, roomlessOld, roomlessNew, pending);
-    // roomless-old was active most recently: roomless-new is now longest idle.
-    roomlessOld.lease.activity();
+    sockets.push(alone, doorlessOld, doorlessNew, pending);
+    // doorless-old was active most recently: doorless-new is now longest idle.
+    doorlessOld.lease.activity();
     expect(guard.lastRefusal).toBeUndefined();
 
     const order: string[] = [];
@@ -76,11 +76,11 @@ describe("eviction from a full socket table", () => {
       const before = evicted(sockets);
       // Each newcomer logs in and joins one shared lobby.
       const newcomer = current(open(guard, `newcomer-${i}`, n++));
-      newcomer.lease.joinedRoom("lobby");
+      newcomer.lease.joinedDoor("hall");
       sockets.push(newcomer);
       order.push(...evicted(sockets).filter((name) => !before.includes(name)));
     }
-    expect(order).toEqual(["pending", "roomless-new", "roomless-old", "alone"]);
+    expect(order).toEqual(["pending", "doorless-new", "doorless-old", "alone"]);
     for (const name of order)
       expect(sockets.find((s) => s.name === name)!.closes).toEqual([
         { code: 1013, reason: EVICTED_CLOSE_REASON },
@@ -93,17 +93,17 @@ describe("eviction from a full socket table", () => {
     for (let pair = 0; pair < 10; pair++) {
       const a = current(open(guard, `a${pair}`, 2 * pair));
       const b = current(open(guard, `b${pair}`, 2 * pair + 1));
-      a.lease.joinedRoom(`room-${pair}`);
-      b.lease.joinedRoom(`room-${pair}`);
+      a.lease.joinedDoor(`door-${pair}`);
+      b.lease.joinedDoor(`door-${pair}`);
       sockets.push(a, b);
     }
     expect(guard.reserve("203.0.113.1")).toBeUndefined();
     expect(guard.lastRefusal).toBe("capacity");
     expect(evicted(sockets)).toEqual([]);
-    // One partner leaves its room: the other is alone, so evictable.
-    sockets[1]!.lease.leftRoom("room-0");
+    // One partner leaves its door: the other is alone, so evictable.
+    sockets[1]!.lease.leftDoor("door-0");
     expect(guard.reserve("203.0.113.1")).toBeDefined();
-    // The one that left is roomless, and roomless goes before alone.
+    // The one that left is doorless, and doorless goes before alone.
     expect(evicted(sockets)).toEqual(["b0"]);
   });
 
@@ -113,8 +113,8 @@ describe("eviction from a full socket table", () => {
     for (let pair = 0; pair < 10; pair++) {
       const a = current(open(guard, `a${pair}`, 2 * pair));
       const b = current(open(guard, `b${pair}`, 2 * pair + 1));
-      a.lease.joinedRoom(`room-${pair}`);
-      b.lease.joinedRoom(`room-${pair}`);
+      a.lease.joinedDoor(`door-${pair}`);
+      b.lease.joinedDoor(`door-${pair}`);
       sockets.push(a, b);
     }
     sockets[0]!.lease.release();
@@ -130,17 +130,17 @@ describe("eviction from a full socket table", () => {
     const sockets: Socket[] = [];
     for (let i = 0; i < 19; i++) {
       const s = current(open(guard, `s${i}`, i));
-      s.lease.joinedRoom(`room-${i}`);
+      s.lease.joinedDoor(`door-${i}`);
       sockets.push(s);
     }
-    // A second socket of s0's identity joins s0's room: it takes s0's place
-    // there instead of sharing the room with it.
+    // A second socket of s0's identity joins s0's door: it takes s0's place
+    // there instead of sharing the door with it.
     const successor = open(guard, "successor", 19);
     expect(successor.lease.authenticate("identity-s0")).toBe(true);
     successor.lease.current();
-    successor.lease.joinedRoom("room-0");
+    successor.lease.joinedDoor("door-0");
     sockets.push(successor);
-    // s0 is roomless now; the successor is alone, as every other socket.
+    // s0 is doorless now; the successor is alone, as every other socket.
     expect(guard.reserve("203.0.113.1")).toBeDefined();
     expect(evicted(sockets)).toEqual(["s0"]);
     expect(guard.reserve("203.0.113.2")).toBeDefined();

@@ -24,6 +24,7 @@ import {
   newDoorKey,
   newLocator,
   openDoor,
+  sendEnd,
   sendKnock,
   serveDoor,
   type DoorSession,
@@ -80,7 +81,7 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
       CREATE TABLE queued_rows (n integer);
       CREATE FUNCTION count_queued_row() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN INSERT INTO queued_rows VALUES (1); RETURN NULL; END $$;
-      CREATE TRIGGER count_queued_row AFTER INSERT ON "PendingSignal"
+      CREATE TRIGGER count_queued_row AFTER INSERT ON "DoorSignal"
         FOR EACH ROW EXECUTE FUNCTION count_queued_row();`);
     queuedRows = async () =>
       Number(
@@ -104,9 +105,34 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
         if (attempt > 400) throw new Error(`worker ${String(i)} never served`);
         await Bun.sleep(50);
       }
-    // Let the sibling links form; door traffic takes the database until
-    // they do, so nothing here depends on it.
-    await Bun.sleep(500);
+    // Wait until every worker reaches every other over a sibling link: a
+    // round of knocks from each worker to a door on each other one then
+    // routes nothing through the database. Until the links form, door
+    // traffic takes "DoorSignal" rows, which work but are not what R4.3
+    // measures.
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const before = await queuedRows();
+      for (let holderAt = 0; holderAt < WORKERS; holderAt++) {
+        const holder = await on(holderAt);
+        const locator = newLocator();
+        await openDoor(holder, locator, newDoorKey());
+        for (let at = 0; at < WORKERS; at++) {
+          if (at === holderAt) continue;
+          const arrival = await on(at);
+          const knockId = sendKnock(arrival, locator);
+          await holder.next(forKnock(knockId, "doorKnocked"));
+          sendEnd(arrival, knockId, "gone");
+          await holder.next(forKnock(knockId, "doorEnd"));
+          arrival.close();
+        }
+        holder.close();
+      }
+      if ((await queuedRows()) === before) break;
+      if (Date.now() > deadline) throw new Error("sibling links never formed");
+      await Bun.sleep(250);
+    }
+    await database!.client.query("DELETE FROM queued_rows");
   }, 90_000);
 
   afterAll(async () => {
@@ -115,7 +141,7 @@ describeWithThrowawayPostgres("door mode across three workers", () => {
     await database?.drop();
   });
 
-  test("R4.3: the holder on worker 1 admits an arrival on worker 2, with no PendingSignal row", async () => {
+  test("R4.3: the holder on worker 1 admits an arrival on worker 2, with no database-routed frame", async () => {
     const holder = await on(1);
     const locator = newLocator();
     const opened = await openDoor(holder, locator, newDoorKey());

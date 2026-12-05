@@ -15,7 +15,7 @@ import {
   type SignalingIdentityPolicy,
 } from "../../src/utils/signalingIdentity";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { provisionalPeerId } from "../../src/utils/peerIdentity";
+import { provisionalPeerId } from "../../src/utils/signalingIdentity";
 import { describe, expect, spyOn, test } from "bun:test";
 
 import handleChallenge from "../../src/utils/handleChallenge";
@@ -32,6 +32,7 @@ const fakeSocket = () => {
   let terminated = false;
   const closeArgs: { code?: number; reason?: string }[] = [];
   const data: P2PartyWSData = {
+    door: { source: { key: "192.0.2.1", aggregate: "192.0.2.0/24" } },
     peerId: "",
     publicKey: "",
     challengeNonce: "",

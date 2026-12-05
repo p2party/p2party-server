@@ -6,7 +6,7 @@
  * `doorOpen`; an arrival that typed the words knocks with `doorKnock`, and
  * the server relays the PIN handshake between the two sockets as opaque
  * `doorFrame`s until one end sends `doorEnd`. Login, `ping`, `pong` and the
- * relay frames keep their protocol-7 shapes with `protocolVersion: 8`.
+ * relay frames are the server's general frames, with `protocolVersion: 8`.
  *
  * Every byte field is unpadded base64url; the locator alone is 128 hex
  * digits, as the room index has always sent it. The frames are only checked
@@ -15,17 +15,10 @@
  */
 import { isUUID } from "../utils/formats";
 import { hasExactKeys, isRecord } from "../utils/frameShape";
-import { isRoomLocator } from "../utils/roomIdentifier";
+import { SIGNALING_PROTOCOL_VERSION } from "../utils/signalingProtocol";
 
-/** The protocol version of door mode. */
-export const DOOR_PROTOCOL_VERSION = 8;
-
-/**
- * Until the site's cutover, a socket opened on `/ws?protocol=8` speaks
- * protocol 8 and any other speaks 7; the first frame the server sends
- * (`authChallenge`) already carries the socket's version.
- */
-export const DOOR_PROTOCOL_QUERY = "protocol";
+/** The protocol version of door mode: the server's only one. */
+export const DOOR_PROTOCOL_VERSION = SIGNALING_PROTOCOL_VERSION;
 
 /** The fixed bounds of door mode (spec sections 2.2, 2.3 and 3.3). */
 export const DOOR_LIMITS = Object.freeze({
@@ -122,7 +115,9 @@ export const frameDataBytes = (value: unknown): number => {
   return Math.floor((value.length * 3) / 4);
 };
 
-const isLocator = isRoomLocator;
+/** A room locator: the 64-byte SHA-512 the SDK derives, as 128 hex digits. */
+const isLocator = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{128}$/.test(value);
 /** A knock id: 16 random bytes, unpadded base64url (22 characters). */
 const isKnockId = (value: unknown): value is string =>
   decodeFixed(value, 16) !== undefined;

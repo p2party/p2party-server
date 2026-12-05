@@ -3,8 +3,8 @@ import { sendBounded } from "./socketSend";
 import type { P2PartyWSClient } from "../wsServer";
 
 // Configuration for ping-pong mechanism
-export const PING_INTERVAL = 10000; // Send ping every 10 seconds
-export const PONG_TIMEOUT = 5000; // Wait 5 seconds for pong response
+const PING_INTERVAL = 10000; // Send ping every 10 seconds
+const PONG_TIMEOUT = 5000; // Wait 5 seconds for pong response
 
 const handleInterval = (ws: P2PartyWSClient) => {
   return setInterval(() => {

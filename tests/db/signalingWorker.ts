@@ -18,7 +18,9 @@ import { freePort } from "./freePort";
 export { freePort };
 
 import { loginProof } from "../../src/utils/loginProof";
-import { provisionalPeerId } from "../../src/utils/peerIdentity";
+import { doorOpenProof } from "../../src/door/protocol";
+import { provisionalPeerId } from "../../src/utils/signalingIdentity";
+import { SIGNALING_PROTOCOL_VERSION } from "../../src/utils/signalingProtocol";
 import { repositoryRoot } from "./throwawayPostgres";
 
 import type { Subprocess } from "bun";
@@ -155,11 +157,45 @@ const challengeResponse = (host: string, id: Identity, nonce: string) => ({
   signature: crypto
     .sign(null, loginProof(host, nonce), id.privateKey)
     .toString("hex"),
-  protocolVersion: 7,
+  protocolVersion: SIGNALING_PROTOCOL_VERSION,
 });
 
 /** A random room locator: 64 bytes as 128 hex digits. */
 export const roomLocator = (): string => crypto.randomBytes(64).toString("hex");
+
+/**
+ * Open a door on `session` with a fresh door key; resolves to `doorOpened`,
+ * `doorHeld`, `doorRefused` or an `error` frame. `host` is the authority the
+ * proof binds: the worker's SIGNALING_HOST.
+ */
+export const openDoor = (
+  host: string,
+  session: {
+    challengeId?: string;
+    send(frame: object): void;
+    next(type: readonly string[], ms?: number): Promise<Frame>;
+  },
+  locator: string = roomLocator(),
+  ms = 10000,
+): Promise<Frame> => {
+  const key = crypto.generateKeyPairSync("ed25519");
+  const requestId = crypto.randomUUID();
+  session.send({
+    type: "doorOpen",
+    protocolVersion: SIGNALING_PROTOCOL_VERSION,
+    requestId,
+    locator,
+    doorKey: key.publicKey.export({ format: "jwk" }).x,
+    proof: crypto
+      .sign(
+        null,
+        doorOpenProof(host, session.challengeId ?? "", locator, requestId),
+        key.privateKey,
+      )
+      .toString("base64url"),
+  });
+  return session.next(["doorOpened", "doorHeld", "doorRefused", "error"], ms);
+};
 
 export type Frame = Record<string, unknown> & { type: string };
 
@@ -278,35 +314,6 @@ export const login = (
     ws.onerror = () => {};
   });
 
-export const roomRequest = (session: Pick<Session, "id">, locator: string) => ({
-  type: "room",
-  fromPeerId: session.id.peerId,
-  roomLocator: locator,
-  roomRequestId: crypto.randomUUID(),
-  protocolVersion: 7,
-});
-
-/** A relayed ICE candidate from `from` to `to`, told apart by `marker`. */
-export const candidateFrame = (
-  from: Pick<Session, "id">,
-  to: Pick<Session, "id">,
-  roomId: string,
-  marker: string,
-) => ({
-  type: "candidate",
-  fromPeerId: from.id.peerId,
-  toPeerId: to.id.peerId,
-  roomId,
-  candidate: { candidate: `candidate:${marker}`, sdpMid: "0" },
-  protocolVersion: 7,
-});
-
-/** Whether `frame` is the candidate `candidateFrame` sent with `marker`. */
-export const isCandidate = (frame: Frame, marker: string): boolean =>
-  frame.type === "candidate" &&
-  (frame.candidate as { candidate?: string } | undefined)?.candidate ===
-    `candidate:${marker}`;
-
 /**
  * When (Date.now()) a received frame first matched `matches`, polling every
  * 5 ms; undefined if none did within `ms`.
@@ -322,16 +329,6 @@ export const arrival = async (
     if (Date.now() > deadline) return undefined;
     await Bun.sleep(5);
   }
-};
-
-/** Join a room; resolves to the `roomId` frame or the request's error frame. */
-export const joinRoom = async (
-  session: Session,
-  locator: string,
-  ms = 10000,
-): Promise<Frame> => {
-  session.send(roomRequest(session, locator));
-  return session.next(["roomId", "error"], ms);
 };
 
 // ------------------------------------------------------------- raw client
@@ -490,14 +487,6 @@ export const rawLogin = (
       }
     });
   });
-
-export const rawJoin = async (
-  session: RawSession,
-  locator: string,
-): Promise<Frame> => {
-  session.sendJson(roomRequest(session, locator));
-  return session.next("roomId");
-};
 
 /** An upgrade attempt's HTTP status, without completing a WebSocket. */
 export const upgradeStatus = async (

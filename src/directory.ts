@@ -21,7 +21,7 @@ import {
 export { descriptorPath };
 
 const hour = 3600000;
-export const maxDirectoryPeers = 32;
+const maxDirectoryPeers = 32;
 type Endpoint = { url: string };
 export type DirectoryRoles = {
   signal?: Endpoint;

@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { SiblingMesh, type SiblingMessage } from "../src/siblings";
+import type { DoorWorkerMessage } from "../src/door/registry";
+import { SiblingMesh } from "../src/siblings";
 import { eventually } from "./db/signalingWorker";
 
 const A = "00000000-0000-4000-8000-00000000000a";
@@ -23,13 +24,12 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
-const node = (dir: string, id: string, presence: [string, string][] = []) => {
-  const received: [string, SiblingMessage][] = [];
+const node = (dir: string, id: string) => {
+  const received: [string, DoorWorkerMessage][] = [];
   const lost: string[] = [];
   const mesh = new SiblingMesh(dir, id, {
     message: (from, message) => received.push([from, message]),
     lost: (from) => lost.push(from),
-    presence: () => presence,
   });
   meshes.push(mesh);
   return { mesh, received, lost };
@@ -42,10 +42,10 @@ const directory = () => {
 };
 
 describe("links between the signaling processes of one host", () => {
-  test("each sibling announces what it holds first, then frames arrive in the order sent", async () => {
+  test("frames arrive in the order sent, each way", async () => {
     const dir = directory();
-    const a = node(dir, A, [["peer-1", "gen-1"]]);
-    const b = node(dir, B, [["peer-2", "gen-2"]]);
+    const a = node(dir, A);
+    const b = node(dir, B);
     a.mesh.start();
     b.mesh.start();
     await eventually(
@@ -54,26 +54,30 @@ describe("links between the signaling processes of one host", () => {
       "both linked",
     );
     for (let i = 0; i < 1_000; i++)
-      expect(a.mesh.send(B, ["d", "peer-2", `frame ${String(i)}`])).toBe(true);
-    await eventually(() => b.received.length >= 1_001, 5_000, "frames");
-    expect(b.received[0]).toEqual([A, ["h", "peer-1", "gen-1"]]);
-    expect(b.received.slice(1).map(([, m]) => m[2])).toEqual(
+      expect(
+        a.mesh.send(B, ["F", "knock", i % 64, `frame ${String(i)}`, "a"]),
+      ).toBe(true);
+    expect(b.mesh.send(A, ["R", "instance-b", "key-b"])).toBe(true);
+    await eventually(() => b.received.length >= 1_000, 5_000, "frames");
+    expect(b.received.every(([from]) => from === A)).toBe(true);
+    expect(b.received.map(([, m]) => m[3])).toEqual(
       Array.from({ length: 1_000 }, (_, i) => `frame ${String(i)}`),
     );
-    expect(a.received[0]).toEqual([B, ["h", "peer-2", "gen-2"]]);
+    await eventually(() => a.received.length === 1, 5_000, "the reply");
+    expect(a.received[0]).toEqual([B, ["R", "instance-b", "key-b"]]);
   });
 
-  test("a relayed description of half a megabyte arrives whole", async () => {
+  test("a door frame at its 16 KiB bound arrives whole", async () => {
     const dir = directory();
     const a = node(dir, A);
     const b = node(dir, B);
     a.mesh.start();
     b.mesh.start();
     await eventually(() => a.mesh.linked(B), 5_000, "linked");
-    const payload = JSON.stringify({ sdp: "x\r\n".repeat(170_000) });
-    expect(a.mesh.send(B, ["r", "peer", "room", "gen", payload])).toBe(true);
+    const payload = Buffer.alloc(16 * 1024, 7).toString("base64url");
+    expect(a.mesh.send(B, ["F", "knock", 0, payload, "h"])).toBe(true);
     await eventually(() => b.received.length === 1, 5_000, "frame");
-    expect(b.received[0]![1][4]).toBe(payload);
+    expect(b.received[0]![1][3]).toBe(payload);
   });
 
   test("a sibling's socket file that refuses connections while it starts is kept", async () => {
@@ -103,20 +107,22 @@ describe("links between the signaling processes of one host", () => {
   test("a sibling that stops is reported lost, and found again when it returns", async () => {
     const dir = directory();
     const a = node(dir, A);
-    const first = node(dir, B, [["peer-2", "gen-2"]]);
+    const first = node(dir, B);
     a.mesh.start();
     first.mesh.start();
-    await eventually(() => a.mesh.linked(B), 5_000, "linked");
-    await eventually(() => a.received.length === 1, 5_000, "presence");
+    await eventually(() => first.mesh.linked(A), 5_000, "linked");
+    expect(first.mesh.send(A, ["R", "first", "key"])).toBe(true);
+    await eventually(() => a.received.length === 1, 5_000, "a message");
     first.mesh.stop();
     await eventually(() => a.lost.includes(B), 5_000, "lost");
     await eventually(() => !a.mesh.linked(B), 5_000, "unlinked");
-    expect(a.mesh.send(B, ["d", "peer-2", "frame"])).toBe(false);
-    const second = node(dir, B, [["peer-2", "gen-3"]]);
+    expect(a.mesh.send(B, ["R", "frame", "key"])).toBe(false);
+    const second = node(dir, B);
     second.mesh.start();
-    await eventually(() => a.mesh.linked(B), 5_000, "linked again");
-    await eventually(() => a.received.length === 2, 5_000, "presence again");
-    expect(a.received[1]).toEqual([B, ["h", "peer-2", "gen-3"]]);
+    await eventually(() => second.mesh.linked(A), 5_000, "linked again");
+    expect(second.mesh.send(A, ["R", "second", "key"])).toBe(true);
+    await eventually(() => a.received.length === 2, 5_000, "a message again");
+    expect(a.received[1]).toEqual([B, ["R", "second", "key"]]);
   });
 
   test("an id with no socket file here is another host's, and a dead sibling's file is removed", async () => {
@@ -144,7 +150,7 @@ describe("links between the signaling processes of one host", () => {
     const a = node(dir, A);
     a.mesh.start();
     expect(
-      a.mesh.send("00000000-0000-4000-8000-00000000000d", ["d", "p", "f"]),
+      a.mesh.send("00000000-0000-4000-8000-00000000000d", ["R", "f", "key"]),
     ).toBe(false);
     await eventually(
       () => !readdirSync(dir).includes(`${stale}.sock`),

@@ -10,8 +10,8 @@ import {
   type InboundTimers,
 } from "../../src/utils/socketMessageQueue";
 import {
-  MAX_ICE_CANDIDATE_CHARS,
   MAX_SIGNALING_MESSAGE_CHARS,
+  SMALL_FRAME_CHARS,
 } from "../../src/utils/signalingProtocol";
 
 /** Timers that fire only when the test says so. */
@@ -72,7 +72,7 @@ const deferred = () => {
 describe("the inbound queue's bounds", () => {
   test("one socket may queue one maximum frame beside 64 candidate-sized ones, 768 KiB", () => {
     expect(MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET).toBe(
-      MAX_SIGNALING_MESSAGE_CHARS + 64 * MAX_ICE_CANDIDATE_CHARS,
+      MAX_SIGNALING_MESSAGE_CHARS + 64 * SMALL_FRAME_CHARS,
     );
     expect(MAX_QUEUED_MESSAGE_BYTES_PER_SOCKET).toBe(768 * 1024);
   });

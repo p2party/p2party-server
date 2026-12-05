@@ -6,21 +6,10 @@ import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import type { LedgerRole } from "./ledger/role";
 import { requireSignalingHost } from "./utils/loginProof";
 import { P2PartyWS } from "./wsServer";
-import { prisma } from "./prismaClient";
-import { dedicatedLeaseConnection, startWorkerLease } from "./db/workerLease";
-import { postgresConnection } from "./db/ssl";
 import { startupDatabaseCheck } from "./db/schemaCheck";
 import { peerLogTag } from "./utils/logTag";
 import { reportUnauthenticatedClose } from "./utils/logCounters";
-import {
-  awaitFleetNotice,
-  doorSiblingLink,
-  FLEET_NOTICE_MS,
-  initPubSub,
-  shutdownPubSub,
-} from "./pubsub";
 import { startDoors } from "./door/service";
-import { startRoomRetention } from "./utils/roomRetention";
 
 import type {
   P2PartyWSMsg,
@@ -59,10 +48,6 @@ export async function checkSchema() {
     console.error(startup.refusal);
     process.exit(1);
   }
-  if (startup.rekeyed)
-    console.warn(
-      `p2party: startup re-keyed ${String(startup.rekeyed)} identity row(s) to their derived id`,
-    );
 }
 
 export async function startSignaling(
@@ -74,35 +59,15 @@ export async function startSignaling(
   publicGrants?: PublicRelay,
   ledger?: LedgerRole,
 ) {
-  // Cross-instance routing must be live before the first socket is accepted:
-  // a peer that connects before this process can be reached by the others is a
-  // peer whose signals they silently drop. initPubSub throws rather than starting
-  // degraded, because the degraded mode is invisible at runtime.
-  let wsServer: P2PartyWS | undefined;
-  // Renewed on its own connection, never behind the request pool: a saturated
-  // pool must not fence a worker that is merely busy (workerLease.ts).
-  const workerLease = await startWorkerLease(
-    prisma,
-    () => wsServer?.fence(),
-    dedicatedLeaseConnection(
-      postgresConnection(process.env.DATABASE_URL ?? ""),
-    ),
-    FLEET_NOTICE_MS,
-  );
-  await initPubSub();
-  // Door mode: its channel and heartbeat (door/service.ts).
-  const stopDoors = await startDoors(doorSiblingLink);
-  // Not before every other worker has read this one's lease (pubsub.ts,
-  // localRegistryTrusted).
-  await awaitFleetNotice();
-  const roomRetention = startRoomRetention();
-
-  wsServer = new P2PartyWS(
+  // Door mode's channel and sibling links are live before the first socket
+  // is accepted, so a knock routed here from another worker is not lost.
+  const stopDoors = await startDoors();
+  const wsServer = new P2PartyWS(
     port,
     events,
     signalingHost,
     ledger?.fetch,
-    workerLease.allowsTraffic,
+    () => true,
     ledger?.bodyBytes,
     identityPolicy,
     relay,
@@ -111,14 +76,8 @@ export async function startSignaling(
     publicGrants,
   );
 
-  // A surviving worker recovers leases left by an interrupted shutdown.
   return async () => {
-    const renewalsStopped = workerLease.stop();
-    clearInterval(roomRetention);
-    await Promise.all([
-      wsServer?.drain(),
-      Promise.resolve(renewalsStopped).then(shutdownPubSub),
-    ]);
+    await wsServer.drain();
     await stopDoors();
   };
 }

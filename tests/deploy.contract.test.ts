@@ -472,8 +472,9 @@ describe("production deployment contract", () => {
       at("Verify the executable of each running signaling worker"),
     ).toBeLessThan(at("Read health from every signaling instance"));
     expect(play.vars?.startup_budget).toContain("src/db/deadlines.json");
+    // The schema check, then the door channel's LISTEN (door/service.ts).
     expect(deploy).toContain(
-      "startup_budget.rekeyMs + startup_budget.rekeyGraceMs",
+      "startup_budget.historyMs + startup_budget.listenMs",
     );
   });
 
@@ -763,9 +764,9 @@ describe("production deployment contract", () => {
     expect(production.signaling_max_connections).toBe(2000);
     expect((3 * 2000 * 1824) / 1024 / 1024).toBeLessThan(11.6);
     const database = production.database as { connection_limit: number };
-    // Each worker: its pool, the routing, door and lease connections, and
-    // four for the ledger, under PostgreSQL's 100 with the gateways' 12.
-    expect(3 * (database.connection_limit + 3 + 4) + 12).toBeLessThan(100);
+    // Each worker: its pool, its door channel, and four for the ledger,
+    // under PostgreSQL's 100 with the gateways' 12.
+    expect(3 * (database.connection_limit + 1 + 4) + 12).toBeLessThan(100);
     // Every worker and host sharing the database derives door tags from one
     // secret, kept in the vault.
     expect(environment).toContain(

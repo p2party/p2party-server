@@ -69,7 +69,7 @@ const limitsUnder = (env: Record<string, string>) => {
       "--no-env-file",
       "-e",
       `const a = await import(${JSON.stringify(join(import.meta.dir, "../src/utils/admission.ts"))});
-       console.log(JSON.stringify({ ...a.admissionLimits, departures: a.MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE, aggregateDepartures: a.MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE, coarseDepartures: a.MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE }));`,
+       console.log(JSON.stringify(a.admissionLimits));`,
     ],
     { env: { PATH: process.env.PATH ?? "", ...env } },
   );
@@ -80,19 +80,8 @@ const exact = [
   "connectionsPerIp",
   "attemptsPerIpPerMinute",
   "attemptsPerAggregatePerMinute",
-  "newIdentitiesPerSourcePerMinute",
-  "newIdentitiesPerAggregatePerMinute",
-  "newMembershipsPerSourcePerMinute",
-  "newMembershipsPerAggregatePerMinute",
-  "departures",
-  "aggregateDepartures",
 ];
-const coarse = [
-  "attemptsPerCoarsePrefixPerMinute",
-  "newIdentitiesPerCoarsePrefixPerMinute",
-  "newMembershipsPerCoarsePrefixPerMinute",
-  "coarseDepartures",
-];
+const coarse = ["attemptsPerCoarsePrefixPerMinute"];
 
 describe("per-source limits of several workers", () => {
   test("on a shared port, every level is divided by the workers, rounded up", () => {
@@ -137,7 +126,6 @@ describe("per-source limits of several workers", () => {
         "coarseSharePercent",
         "connectionsPerIdentity",
         "messagesPerIdentityPerMinute",
-        "newIdentitiesPerMinute",
       ])
         expect({ name, value: several[name] }).toEqual({
           name,

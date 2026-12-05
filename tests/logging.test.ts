@@ -3,8 +3,6 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createHandlePeerAcceptsConnection } from "../src/utils/handlePeerAcceptsConnection";
-
 import type { P2PartyWSClient } from "../src/wsServer";
 
 const srcRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
@@ -121,48 +119,8 @@ const captureInfoLogs = async (body: () => Promise<unknown>) => {
 };
 
 describe("operator logs", () => {
-  test("info logs contain no full peer id", async () => {
-    // Behaviour: the dropped-acceptance line names a pair of peers.
-    const ws = {
-      data: {
-        peerId: FROM,
-        publicKey: "ab".repeat(32),
-        isVerified: true,
-        isAuthenticating: false,
-      },
-      readyState: 1,
-      getBufferedAmount: () => 0,
-      send: () => {
-        throw new Error("the drop path sends nothing");
-      },
-    } as unknown as P2PartyWSClient;
-    const handle = createHandlePeerAcceptsConnection({} as never, {
-      clients: new Map([[FROM, ws]]),
-      findRoomPeers: (async () => false) as never,
-      sendToPeer: async () => false,
-    });
-
-    const lines = await captureInfoLogs(async () => {
-      await handle(FROM, TO, ROOM, ws);
-      await handle(FROM, TO, ROOM, ws);
-    });
-
-    expect(lines).toHaveLength(2);
-    for (const line of lines) {
-      expect(line).not.toContain(FROM);
-      expect(line).not.toContain(TO);
-      expect(line).not.toContain("ab".repeat(32));
-    }
-    const pair =
-      /^peer acceptance dropped: no current room pair for ([0-9a-f]{8}) -> ([0-9a-f]{8})$/.exec(
-        lines[0]!,
-      );
-    expect(pair).not.toBeNull();
-    // A tag links lines about one peer and tells two peers apart.
-    expect(pair![1]).not.toBe(pair![2]);
-    expect(lines[1]).toBe(lines[0]!);
-
-    // Structure: no info-level call in src names a peer id, public key, room
+  test("no info-level call in src names a peer id, key, locator or address", () => {
+    // No info-level call in src names a peer id, public key, room
     // identifier or locator, address or TURN credential, except peer ids
     // through peerLogTag.
     const leaks = sourceFiles(srcRoot).flatMap((file) =>

@@ -79,8 +79,6 @@ type Side = "a" | "h";
  *   ["R", instance, doorKey]             that door instance was taken over,
  *                                        now under `doorKey`
  *
- * Upper case, so they never meet protocol 7's sibling messages.
- *
  * None carries a locator.
  */
 export type DoorWorkerMessage =
@@ -89,14 +87,6 @@ export type DoorWorkerMessage =
   | ["F", string, number, string, Side]
   | ["X", string, DoorEndReason, Side]
   | ["R", string, string];
-
-export const DOOR_SIBLING_TAGS: ReadonlySet<string> = new Set([
-  "K",
-  "N",
-  "F",
-  "X",
-  "R",
-]);
 
 /** How a message reaches another worker (service.ts). */
 export interface DoorRouter {

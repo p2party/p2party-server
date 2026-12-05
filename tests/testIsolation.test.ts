@@ -11,20 +11,20 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 
 /**
- * Under `bun test`, the shared Prisma client must not be configured from the
+ * Under `bun test`, the shared pool must not be configured from the
  * DATABASE_URL a `.env` names. The proof never reads this repository's `.env`:
  * it runs `bun test` in a scratch copy holding a sentinel `.env` whose
  * DATABASE_URL points at a socket this test listens on, makes the shared
- * client query, and counts connections to the sentinel.
+ * pool query, and counts connections to the sentinel.
  */
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const probeTest = `
 import { test } from "bun:test";
-import { prisma } from "./src/prismaClient";
-test("the shared client queries", async () => {
+import { pgPool } from "./src/db/pool";
+test("the shared pool queries", async () => {
   const configured = process.env.DATABASE_URL ?? "";
-  await prisma.peer.count().catch(() => undefined);
+  await pgPool.query("SELECT 1").catch(() => undefined);
   console.log("PROBE " + JSON.stringify({ sentinel: configured.includes("sentinel") }));
 });
 `;

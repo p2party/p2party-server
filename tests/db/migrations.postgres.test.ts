@@ -43,53 +43,17 @@ describe("prisma migrations", () => {
     expect(lockProvider).toBe(schemaProvider);
   });
 
-  test("every model in the schema has a table in the migrations", () => {
-    const models = [...schema.matchAll(/^model\s+(\w+)\s*\{/gm)].map(
-      (m) => m[1],
-    );
-    expect(models).toContain("Peer");
-    expect(models).toContain("Room");
-    expect(models).toContain("Challenge");
-    expect(models).toContain("PendingSignal");
-
-    // A migration added since 0.1.4 must be able to run again after a
-    // failure (tests/db/migrationRerun.throwaway.test.ts), so it creates its
-    // table only if it is missing.
-    for (const model of models)
-      expect(migrationSql).toMatch(
-        new RegExp(`CREATE TABLE (IF NOT EXISTS )?"${model}"`),
+  test("the schema declares no model: the tables live in plain SQL", () => {
+    // Protocol 8 keeps its doors in UNLOGGED tables, which Prisma cannot
+    // declare; 20261207000000_retire_signaling_v7 drops every protocol-7
+    // table, and nothing at runtime uses a Prisma client.
+    expect([...schema.matchAll(/^model\s+(\w+)\s*\{/gm)]).toEqual([]);
+    for (const table of ["Door", "DoorKnock", "DoorSignal"])
+      expect(migrationSql).toContain(
+        `CREATE UNLOGGED TABLE IF NOT EXISTS "${table}"`,
       );
-  });
-
-  test("the multi-instance routing columns exist", () => {
-    // Without these, two signaling instances silently cannot reach each
-    // other's peers: a signal is written for a peer nobody delivers to.
-    expect(schema).toContain("serverId");
-    expect(migrationSql).toMatch(/ALTER TABLE "Peer" ADD COLUMN\s+"serverId"/);
-    expect(migrationSql).toContain(
-      'CREATE INDEX "Peer_serverId_idx" ON "Peer"("serverId")',
-    );
-    expect(migrationSql).toContain(
-      'CREATE INDEX "PendingSignal_targetServerId_idx" ON "PendingSignal"("targetServerId")',
-    );
-  });
-
-  test("deleting a peer cascades to its challenges", () => {
-    // nonce and signature are UNIQUE; orphaned challenges would pin those
-    // values forever and reject a re-registering peer.
-    expect(schema).toContain("onDelete: Cascade");
-    expect(migrationSql).toMatch(
-      /ALTER TABLE "Challenge" ADD CONSTRAINT "Challenge_peerId_fkey"[\s\S]*?ON DELETE CASCADE/,
-    );
-  });
-
-  test("the uniqueness the auth path depends on is enforced in SQL", () => {
-    for (const index of [
-      'CREATE UNIQUE INDEX "Peer_publicKey_key" ON "Peer"("publicKey")',
-      'CREATE UNIQUE INDEX "Room_identifier_key" ON "Room"("identifier")',
-      'CREATE UNIQUE INDEX "Challenge_nonce_key" ON "Challenge"("nonce")',
-    ])
-      expect(migrationSql).toContain(index);
+    for (const table of ["Peer", "Room", "PendingSignal", "Worker"])
+      expect(migrationSql).toContain(`DROP TABLE IF EXISTS "${table}"`);
   });
 
   test("no SQLite artefacts survive the switch", () => {

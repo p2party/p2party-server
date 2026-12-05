@@ -4,13 +4,10 @@ import {
   AdmissionController,
   admissionAddress,
   admissionLimits,
-  MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE,
-  MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT,
   type AdmissionLease,
 } from "../../src/utils/admission";
 
 const v6 = (address: string) => admissionAddress(address, null, false)!;
-const established = new Date(0);
 
 /**
  * Scaled down: 50 address and aggregate entries, 20 coarse ones; the coarse
@@ -54,8 +51,7 @@ describe("the coarse prefix and the overflow bucket", () => {
     const fresh = guard.reserve("198.51.100.9")!;
     expect(fresh).toBeDefined();
     expect(fresh.authenticate("fresh")).toBe(true);
-    expect(fresh.newIdentity()).toBe(true);
-    expect(fresh.newMembership(established)).toBe(true);
+    expect(fresh.message()).toBe(true);
 
     // (b) The flooding prefix's untracked aggregates share its coarse
     // attempts (3000 a minute, 400 spent) and its coarse sockets (15% of
@@ -83,23 +79,6 @@ describe("the coarse prefix and the overflow bucket", () => {
     let messages = 0;
     while (unproved.message() && messages < 100000) messages++;
     expect(messages).toBe(admissionLimits.unprovedFramesPerSocket);
-
-    // (d) Departure frames from untracked sources stop at the coarse limit.
-    let frames = 0;
-    for (let i = 0; i < 200; i++) {
-      const lease = guard.reserve(
-        v6(`2001:db8:${(20000 + i).toString(16)}::1`),
-      );
-      if (!lease) break;
-      expect(lease.authenticate(`leaver-${i}`)).toBe(true);
-      if (lease.departureFrames(MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT))
-        frames += MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT;
-      lease.release();
-    }
-    expect(frames).toBeLessThanOrEqual(
-      MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE,
-    );
-    expect(frames).toBeGreaterThan(0);
   });
 
   test("with all three tables full, a new source is charged to the overflow bucket and tracked sources keep their own", () => {
@@ -118,7 +97,7 @@ describe("the coarse prefix and the overflow bucket", () => {
     const fresh = guard.reserve(v6("2001:aaaa::1"))!;
     expect(fresh).toBeDefined();
     expect(fresh.authenticate("fresh")).toBe(true);
-    expect(fresh.newIdentity()).toBe(true);
+    expect(fresh.message()).toBe(true);
     fresh.release();
     // Untracked sources share the overflow bucket's coarse-sized limits.
     let admitted = 0;

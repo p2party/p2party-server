@@ -1,127 +1,20 @@
 // Prisma schema for the p2party signaling server.
 //
-// Postgres, not SQLite. Signaling is the one component that must tolerate more
-// than one process: a SQLite file cannot be shared across instances, and
-// `PendingSignal` below exists so two instances can hand signals to each other.
-// See src/pubsub.ts.
+// Prisma is the migration runner only (deploy.yml runs `prisma migrate
+// deploy`); nothing at runtime uses a Prisma client. Signaling protocol 8
+// keeps its doors in UNLOGGED tables, which Prisma cannot declare, so they
+// are created in plain SQL (prisma/migrations/20261206000000_door_tables)
+// and queried as plain SQL (src/door/store.ts). The protocol-7 models are
+// dropped by 20261207000000_retire_signaling_v7.
 
 generator client {
-  // The `prisma-client` generator (not `prisma-client-js`) emits ESM into the
-  // source tree, so `bun build --compile` can statically resolve and embed it.
-  // The legacy generator is reached through a runtime require() of a bare
-  // specifier, which the bundler cannot see — the compiled binary then dies with
-  // "Cannot find module '@prisma/client' from '/$bunfs/root/...'", because
-  // there is no node_modules inside the binary's virtual filesystem.
+  // Kept so `prisma generate` (bun run check, the build scripts) has an
+  // output; the generated client is empty and imported by nothing.
   provider = "prisma-client"
   output   = "../src/generated/prisma/client"
 }
 
 datasource db {
-  // Prisma 7 moved the connection URL out of the schema; it is supplied by
-  // prisma.config.ts for CLI work (migrate, generate) and by the pg driver
-  // adapter at runtime. See src/prismaClient.ts.
+  // Prisma 7 reads the connection URL from prisma.config.ts for CLI work.
   provider = "postgresql"
-}
-
-model Peer {
-  id        String   @id @default(uuid()) @db.Uuid
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  lastPing  BigInt
-  publicKey String   @unique
-
-  /// Which signaling instance currently holds this peer's socket. Null when the
-  /// peer is not connected. Used to route a signal to the right process.
-  serverId         String? @db.VarChar(36)
-  /// Which socket of that instance holds the claim: its socket generation.
-  /// Together with serverId it is the claim's owner token, so a socket can
-  /// release or restore only a claim it wrote itself.
-  socketGeneration String? @db.VarChar(36)
-  /// The generation of the identity's last socket, kept when its claim is
-  /// released: membership retention names it when it removes an idle
-  /// identity's memberships (src/utils/roomRetention.ts).
-  lastSocketGeneration String? @db.VarChar(36)
-
-  challenges Challenge[]
-  rooms      Room[]      @relation("PeerRooms")
-
-  @@index([serverId])
-  // lastPing holds the epoch milliseconds of the last authenticated login.
-  @@index([lastPing, id])
-}
-
-model Room {
-  protocolVersion Int @default(7) @db.SmallInt
-  id         String   @id @default(uuid()) @db.Uuid
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  identifier String   @unique @db.VarChar(128)
-
-  peers Peer[] @relation("PeerRooms")
-}
-
-model Challenge {
-  id        String   @id @default(uuid()) @db.Uuid
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  nonce     String   @unique @db.VarChar(64)
-  signature String?  @unique
-  peerId    String   @db.Uuid
-
-  /// Cascade: a deleted peer's challenges are meaningless, and leaving them
-  /// would pin the unique nonce and signature forever.
-  peer Peer @relation(fields: [peerId], references: [id], onDelete: Cascade)
-}
-
-/// A signal produced on one instance for a peer whose socket lives on another.
-/// The producer writes the row and pg_notify("server_<targetServerId>") in one
-/// statement on its pool (src/pubsub.ts queueForServer); the
-/// owner drains and deletes. These rows are transient routing state, not history:
-/// the age sweep (src/pubsub.ts) deletes any row older than 120 seconds through
-/// the createdAt index.
-model PendingSignal {
-  protocolVersion Int @default(7) @db.SmallInt
-  sequence       BigInt   @default(autoincrement())
-  id             String   @id @default(uuid()) @db.Uuid
-  createdAt      DateTime @default(now())
-  targetServerId String   @db.VarChar(36)
-  targetPeerId   String   @db.Uuid
-  /// "frame": a serialized frame for the target's socket. "evict": an order
-  /// to close the target's socket whose generation is the payload, because a
-  /// newer session on another instance replaced it.
-  kind           String   @default("frame") @db.VarChar(16)
-  payload        String
-
-  @@unique([targetServerId, sequence])
-  @@index([targetServerId])
-  @@index([createdAt])
-}
-
-/// Lease maintained over the request pool. All workers use the database clock.
-model Worker {
-  serverId   String   @id @db.VarChar(36)
-  startedAt  DateTime @default(now()) @db.Timestamptz()
-  lastSeenAt DateTime @default(now()) @db.Timestamptz()
-
-  @@index([lastSeenAt])
-}
-
-/// Aggregate creation counters. No request or network identifiers are stored.
-/// One minute's count is split over shards whose caps add up to the limit
-/// (src/db/creationWindow.ts).
-model CreationWindow {
-  kind   String   @db.VarChar(16)
-  minute DateTime @db.Timestamptz()
-  shard  Int      @db.SmallInt
-  count  Int
-
-  @@id([kind, minute, shard])
-}
-
-/// The number of identity rows, kept by statement triggers on "Peer"
-/// (migration 20261205000000_signaling_scale) and spread over 64 rows, one
-/// per connection slot; only the sum is meaningful (src/db/identityCount.ts).
-model IdentityCount {
-  shard Int    @id @db.SmallInt
-  count BigInt
 }

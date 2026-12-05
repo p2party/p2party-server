@@ -1,8 +1,8 @@
 /**
  * Runs before any test file is imported (bunfig.toml, `[test] preload`).
  *
- * Bun loads `.env` for `bun test` as for `bun run`, and src/prismaClient.ts
- * configures the shared client from DATABASE_URL when it is first imported. A
+ * Bun loads `.env` for `bun test` as for `bun run`, and src/db/pool.ts
+ * configures the shared pool from DATABASE_URL when it is first imported. A
  * test that reached that client by mistake would query the developer's
  * database. DATABASE_URL is replaced here, whatever `.env` or the shell set,
  * with an address nothing listens on, so no test can open a connection to a

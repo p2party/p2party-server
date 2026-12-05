@@ -16,9 +16,10 @@ import { checkServerIdentity } from "node:tls";
  * DEPTH_ZERO_SELF_SIGNED_CERT. The ssl parameters therefore have to be removed
  * from the string, not merely overridden.
  *
- * Both consumers use this: the LISTEN client in src/pubsub.ts and the Prisma
- * adapter in src/prismaClient.ts. Fixing only one is not hypothetical — that is
- * exactly what happened once already.
+ * Every PostgreSQL client of this server takes its connection from here: the
+ * request pool (src/db/pool.ts), the door channel (src/door/service.ts), the
+ * startup schema check, the relay grants, the ledger and the introduction
+ * stores. Fixing only one is not hypothetical: it happened once already.
  */
 
 export type PostgresSslOptions =

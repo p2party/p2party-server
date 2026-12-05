@@ -7,7 +7,7 @@ import { RELAY_LIMITS, relayConfig } from "./grants";
 import { RelayPermits } from "./permits";
 import peerPolicy from "./peer-policy.conf" with { type: "text" };
 
-export const RELAY_BUILD = "4.19.2-p2party4";
+const RELAY_BUILD = "4.19.2-p2party4";
 type RelayConfig = NonNullable<ReturnType<typeof relayConfig>>;
 const configValue = (s: string) => {
   if (!s || /[\r\n\0]/.test(s) || s.trim() !== s)

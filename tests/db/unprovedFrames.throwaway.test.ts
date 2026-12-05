@@ -12,7 +12,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
-  joinRoom,
+  openDoor,
   login,
   measurement,
   roomLocator,
@@ -53,7 +53,7 @@ const flooder = (ip: string, frames: number) =>
           publicKey: crypto.randomBytes(32).toString("hex"),
           challenge: frame.challenge,
           signature: crypto.randomBytes(64).toString("hex"),
-          protocolVersion: 7,
+          protocolVersion: 8,
         }),
       );
       for (let i = 0; i < frames; i++)
@@ -80,7 +80,7 @@ describeWithThrowawayPostgres("frames before proof", () => {
     );
     expect(codes).toHaveLength(270);
     const session = await login(worker!, { ip: "198.18.7.1" });
-    expect((await joinRoom(session, roomLocator())).type).toBe("roomId");
+    expect((await openDoor(worker!.host, session)).type).toBe("doorOpened");
     session.close();
   }, 60_000);
 });

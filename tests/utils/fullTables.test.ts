@@ -7,7 +7,6 @@ import {
 } from "../../src/utils/admission";
 
 const v6 = (address: string) => admissionAddress(address, null, false)!;
-const established = new Date(0);
 
 /** Fill the address table with entries used within the last minute. */
 const floodAddresses = (guard: AdmissionController, count: number) => {
@@ -50,8 +49,7 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
     const fresh = guard.reserve("198.51.100.9");
     expect(fresh).toBeDefined();
     expect(fresh!.authenticate("fresh")).toBe(true);
-    expect(fresh!.newIdentity()).toBe(true);
-    expect(fresh!.newMembership(established)).toBe(true);
+    expect(fresh!.message()).toBe(true);
     // The aggregate's socket share (1% of 1000 = 10) bounds the untracked
     // address: it cannot hold more than its /24 may.
     let held = 1;
@@ -71,7 +69,6 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
         trackedAddresses: 100,
         connections: 1000,
         unauthenticatedSharePercent: 100,
-        newIdentitiesPerCoarsePrefixPerMinute: 3,
       },
       () => now,
     );
@@ -82,14 +79,6 @@ describe("a full accounting table is never by itself a reason to refuse", () => 
     const fresh = guard.reserve("203.0.113.9");
     expect(fresh).toBeDefined();
     expect(fresh!.authenticate("fresh")).toBe(true);
-    // Its coarse prefix's budgets still bind.
-    let identities = 0;
-    for (let i = 0; i < 10; i++) {
-      const lease = guard.reserve(`203.0.${114 + i}.9`)!;
-      expect(lease.authenticate(`untracked-${i}`)).toBe(true);
-      if (lease.newIdentity()) identities++;
-    }
-    expect(identities).toBe(3);
     // Untracked aggregates of one /16 share its socket share (15% of 1000):
     // the /16 is refused past it, and nobody is evicted for it.
     let admitted = 0;

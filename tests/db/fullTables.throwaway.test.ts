@@ -12,7 +12,7 @@ import {
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
 import {
-  joinRoom,
+  openDoor,
   login,
   roomLocator,
   startSignalingWorker,
@@ -84,11 +84,11 @@ describeWithThrowawayPostgres("full accounting tables", () => {
 
     // Never seen: its /24 and its address have no entry, and fit none.
     const fresh = await login(worker!, { ip: "203.0.113.77" });
-    expect((await joinRoom(fresh, roomLocator())).type).toBe("roomId");
+    expect((await openDoor(worker!.host, fresh)).type).toBe("doorOpened");
     fresh.close();
     // Never seen, in a tracked /24: counted on that /24 alone.
     const neighbour = await login(worker!, { ip: "192.0.2.99" });
-    expect((await joinRoom(neighbour, roomLocator())).type).toBe("roomId");
+    expect((await openDoor(worker!.host, neighbour)).type).toBe("doorOpened");
     neighbour.close();
 
     // No entry was evicted, so no budget was reset.

@@ -1,8 +1,11 @@
 import { VerifierBusyError } from "../ledger/v2/verifierPool";
 import { readSigningIdentityId } from "../../vendor/p2party-contact-verifier/contact-verifier.mjs";
-import { ed25519Only, type SignalingIdentityPolicy } from "./signalingIdentity";
+import {
+  ed25519Only,
+  provisionalPeerId,
+  type SignalingIdentityPolicy,
+} from "./signalingIdentity";
 import { loginProof, requireSignalingHost } from "./loginProof";
-import { provisionalPeerId } from "./peerIdentity";
 import {
   signingProofFits,
   verifySignalingProof,

@@ -15,14 +15,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { freePort, login, newIdentity, type Session } from "./signalingWorker";
+import { freePort, login, openDoor, type Session } from "./signalingWorker";
 import {
   describeWithThrowawayPostgres,
   freshDatabase,
   repositoryRoot,
   type ThrowawayDatabase,
 } from "./throwawayPostgres";
-import { provisionalPeerId } from "../../src/utils/peerIdentity";
 
 import type { Subprocess } from "bun";
 import { TEST_DOOR_TAG_SECRET } from "./signalingWorker";
@@ -286,25 +285,22 @@ const rawUpgrade = (
     }).catch(reject);
   });
 
-/** The worker (SERVER_ID) holding each identity's claim. */
-const claims = async (ids: string[]) =>
-  (
-    await database!.client.query<{ serverId: string }>(
-      `SELECT "serverId" FROM "Peer" WHERE id = ANY($1::uuid[])`,
-      [ids],
-    )
-  ).rows.map(({ serverId }) => serverId);
-
-/** The one worker holding the identities `count` fresh logins from `ip` claim. */
+/**
+ * The one worker serving `count` fresh logins from `ip`: each opens a door,
+ * and the door table names the worker (SERVER_ID) holding it.
+ */
 const holderOf = async (ip: string, count = 2) => {
-  const ids = Array.from({ length: count }, newIdentity);
   const opened = await Promise.all(
-    ids.map((id) => login({ host: proxyHost }, { ip, id })),
+    Array.from({ length: count }, () => login({ host: proxyHost }, { ip })),
   );
   sessions.push(...opened);
-  const holders = new Set(
-    await claims(ids.map(({ publicKey }) => provisionalPeerId(publicKey))),
+  for (const session of opened)
+    expect((await openDoor(proxyHost, session)).type).toBe("doorOpened");
+  const { rows } = await database!.client.query<{ holderWorker: string }>(
+    `SELECT "holderWorker" FROM "Door" WHERE "holderSocket" = ANY($1::uuid[])`,
+    [opened.map((session) => session.challengeId)],
   );
+  const holders = new Set(rows.map(({ holderWorker }) => holderWorker));
   for (const session of opened) session.close();
   // Every socket of one source on one worker.
   expect({ ip, workers: holders.size }).toEqual({ ip, workers: 1 });

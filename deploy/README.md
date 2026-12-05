@@ -53,17 +53,12 @@ The binary also checks the schema itself. Before it opens its listener it reads
 Prisma's migration history, on its own connection, within 8 seconds, and exits
 with one `p2party: refusing to start` line when the database does not answer,
 cannot be reached, is empty, lacks a migration the build ships, has one it does
-not ship, or holds a failed migration. It then re-runs the identity re-key
-statement within its own bound of 60 seconds (normally a no-op); a re-key that
-runs past it is cancelled, changes nothing, and ends the start with the same
-kind of line. A lost connection can leave the result unknown. Once the
-database is reachable the idempotent re-key can run again. The service
-retries after 5 seconds with no fixed retry count. The deploy waits up to
-113 seconds per worker for the schema check, re-key, LISTEN setup and restart.
-Once LISTEN is ready, cleanup of expired routing state runs in the background;
-a failed pass retries after 30 seconds. The worker pool allows 5 seconds to
-acquire a connection, 8 seconds per SQL statement and 10 seconds to receive
-its response.
+not ship, or holds a failed migration. It then opens its door channel (a
+`LISTEN` on `door_<SERVER_ID>`) within 10 seconds. The service retries after
+5 seconds with no fixed retry count. The deploy waits up to 28 seconds per
+worker for the schema check, the door channel and the restart. The worker
+pool allows 5 seconds to acquire a connection, 8 seconds per SQL statement and
+10 seconds to receive its response.
 
 Deploy server 0.2.0 before SDK 0.15.0. Verify that every direct
 worker and the public `/health` endpoint report `version: "0.2.0"` and
@@ -579,8 +574,8 @@ obtained and returned a grant. Browser fallback, confirmation of direct
 delivery by both peers, and a connection between physical networks still
 require end-to-end verification.
 
-The server can serve named-room requests, hosted booking requests and the
-relay from the same process. Set `P2PARTY_ROLES=signal,introduce,lookup,relay`,
+The server can serve doors, hosted booking requests and the relay from the
+same process. Set `P2PARTY_ROLES=signal,introduce,lookup,relay`,
 an absolute `P2PARTY_STATE_DIR`, `COTURN_URLS` and a randomly generated
 `COTURN_SECRET` of at least 32 bytes. For a TLS endpoint set
 `P2PARTY_TURN_CERT` and `P2PARTY_TURN_KEY` to absolute paths. UDP and TLS
@@ -589,17 +584,17 @@ differ. The supervisor reads the packaged executable at `/usr/bin/turnserver`.
 
 The introduction endpoint accepts a live seat from its primary origin. Set
 `RENDEZVOUS_ORIGINS` to the two public HTTPS store origins and
-`RENDEZVOUS_STORE_PORTS` to the two existing local stores. A named client
+`RENDEZVOUS_STORE_PORTS` to the two existing local stores. A signaling client
 uses the authenticated socket's challenge ID when signing the grant request.
 Both clients solve a fresh puzzle before the server issues credentials. Four
-grants per rolling hour can be issued to a named account, and, whatever the
+grants per rolling hour can be issued to an account, and, whatever the
 account, key or seat, four to one client address (IPv4, or IPv6 /64) and eight
 to its /24 or /48. The socket of an arrival a door admitted may draw door
 grants for as long as that socket stays open, and a door holder's socket
 while somebody is entering through its door; a socket's grants are returned
 when it closes ([Protocol 8](../README.md#protocol-8-the-words-and-pin-door)).
-With the secret unset, named rooms, doors and sponsored introductions can
-still open and a relay request receives `relay_busy` with a retry time.
+With the secret unset, doors and sponsored introductions still open and a
+relay request receives `relay_busy` with a retry time.
 
 An allocation may not reach private, loopback, link-local, shared,
 documentation, benchmarking, multicast or reserved addresses, the unspecified
@@ -680,7 +675,7 @@ No door table names a locator. A door is keyed by an HMAC-SHA-512 of its locator
 
 ### Before deploying 0.13.0
 
-Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. It is required: a signaling service without it, or with a shorter one, refuses to start, and `--check-config` fails. The migrations `20261206000000_door_tables` and `20261206000100_door_lineage` create the three tables and let a door's instance own its next day's row. Like every migration, they run with every worker stopped.
+Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. It is required: a signaling service without it, or with a shorter one, refuses to start, and `--check-config` fails. The migrations `20261206000000_door_tables` and `20261206000100_door_lineage` create the three tables and let a door's instance own its next day's row. Like every migration, they run with every worker stopped. The release built at the site's cutover also applies `20261207000000_retire_signaling_v7`, which drops every protocol-7 table: from then on SDK 0.23.0 clients are refused with 1003, so deploy it together with the site that ships the protocol-8 SDK.
 
 ## Cutover to protocol 8 (0.13.0)
 

@@ -19,9 +19,11 @@ Community voting is a separate ledger application under design. A cooperative co
 Hazel, originally Testnet 1, uses its existing genesis and switches payment rules automatically at height 4. The first ordinary payment from an older unit proves ownership and pays the recipient. Wallets may stay offline throughout. [Wire format, replay and prior art](src/ledger/v2/TESTNET1.md) · [Wallet](https://p2party.com/wallet/)
 
 As of December 4, 2026, the hosted operator runs p2party-server v0.11.1.
-Its signaling role uses protocol 7 for WebRTC rooms. It authenticates each WebSocket with a fresh signing challenge, coordinates room
-membership, and forwards bounded WebRTC descriptions and ICE candidates only
-between authenticated peers in the same room.
+From the site's cutover, its signaling role uses protocol 8: the words-and-PIN
+doors of one rooms. It authenticates each WebSocket with a fresh signing
+challenge, keeps each open door in an UNLOGGED table under a daily HMAC of the
+room's locator, and relays the PIN handshake between a door's holder and each
+arrival. Members keep their rooms; the server keeps no member list.
 
 Browsers send end-to-end encrypted messages and files over WebRTC. If a direct
 connection fails, the hosted TURN role can relay messages and small files while
@@ -32,11 +34,11 @@ Hazel can retire a spending signature in two steps. Stop new outputs to that sui
 
 Blind discovery now runs through two gateway workers sharing PostgreSQL. The public store pair reserves eight introduction seats, and connected chats continue directly after that minute. A volunteer can also introduce two people privately through Account or room settings. A separate local graph study explores multi-hop delivery and future capped fees. [Hosted capacity and worker deployment](deploy/rendezvous/README.md) · [Volunteer signaling design and measurements](docs/peer-signaling-overlay.md)
 
-Private groups keep their roster on the participants’ devices. The browser manages routes and successor selection when a guest chooses **Join group**. A standalone group creates zero signaling registrations. Starting one inside a named room keeps the founder’s existing named membership. The integration fixture counts actual connections and database writes during admission, delivery and coordinator replacement. [Browser and database results](tools/peer-signaling/private-group.md)
+Private groups keep their roster on the participants’ devices. The browser manages routes and successor selection when a guest chooses **Join group**. A standalone group creates zero signaling registrations. The integration fixture counts actual connections and database writes during admission, delivery and coordinator replacement. [Browser and database results](tools/peer-signaling/private-group.md)
 
-## How a returning peer finds its room
+## How an arrival finds a room's door
 
-Signaling workers keep their socket connections locally and record ownership in PostgreSQL. After a worker dies, another worker can retire its lease and route subsequent messages to the new owner. The retention clock lets an offline identity return for 90 days by default. New logins at capacity use that same window. JSON-RPC clients read ledger history over HTTP. Browsers exchange offers and ICE candidates in both directions over WebSocket. The public Testnet 1 service uses its native v2 verifier for whole-unit payments from height 4. [Fette and Melnikov, _The WebSocket Protocol_, RFC 6455 (2011), §1.1](https://www.rfc-editor.org/rfc/rfc6455#section-1.1) · [PostgreSQL, _Explicit Locking_, §13.3.5](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS) · [Project field note](https://p2party.com/blog/recovering-transfers-and-verifying-ledger-moves/)
+A room's members keep the room. When the room's words-and-PIN door is on, one member's socket holds it on a signaling server. The door is a row in an UNLOGGED PostgreSQL table, keyed by a daily HMAC of the room's locator, and every worker and host sharing the database finds the same row. An arrival that typed the words knocks on any of them. The server routes the knock to the holder's worker, over a Unix-socket link on the same host or through the database across hosts, and relays the PIN handshake. It keeps no member list. A client picks the instance for a room by ranking the signed directory's signal-role entries. [Protocol 8](#protocol-8-the-words-and-pin-door) · [Fette and Melnikov, _The WebSocket Protocol_, RFC 6455 (2011), §1.1](https://www.rfc-editor.org/rfc/rfc6455#section-1.1)
 
 ## Production and public testnet
 
@@ -78,23 +80,17 @@ that have not run yet and does not reset the database. Use a disposable local
 database for development; production migrations belong to a reviewed deploy. Environment files and compiled server binaries are gitignored and
 must never be committed.
 
-Postgres rather than SQLite keeps routing state out of any one process. The
-schema carries `Peer.serverId` and a durable `PendingSignal` table so an
-instance can hand a signal to the instance that currently claims the target
-peer's socket. `LISTEN`/`NOTIFY` is the low-latency wake-up, not the durable
-authority: the row remains authoritative if a notification is missed. A row
-and its `pg_notify` are one statement on the Prisma pool, so a send never
-waits on the worker's dedicated LISTEN connection, which only receives. The same
-path carries session fencing between workers: a login on one worker closes the
-identity's older socket on another (see "Protocol-v7 authentication"). Joins
-and leaves lock the authenticated peer's database claim and then the shared
-room, so a worker can change membership only while its socket owns the claim.
+Postgres rather than SQLite keeps door state out of any one process: every
+worker and host sharing the database sees the same door table, whose unique
+key settles races. `LISTEN`/`NOTIFY` on a worker's door channel is the wake-up
+for door traffic from another host; the `DoorSignal` row is the authority if a
+notification is missed.
 
 For an Internet-facing deployment, terminate TLS in front of this process and
 expose the WebSocket over `wss://`. The hosted servers accept TLS 1.3 with the
 post-quantum hybrid X25519MLKEM768 only, so a client needs a current browser,
 Bun, or Node or another tool built on OpenSSL 3.5 or later
-([Public TLS](deploy/README.md#public-tls)). The signaling server exchanges connection details. Its room protocol has no message or attachment delivery method.
+([Public TLS](deploy/README.md#public-tls)). The signaling server relays a door's PIN handshake. It has no message or attachment delivery method.
 
 Run the release checks with:
 
@@ -113,10 +109,11 @@ Ansible vault and inventory under `deploy/` (`tests/formatScripts.test.ts`).
 
 ### Testing against PostgreSQL
 
-The tests in `tests/db/*.throwaway.test.ts` need a real PostgreSQL: the
-one-time identity re-key migration, routing claims and their owner token,
-identity charges, the relay's membership query, and two workers fencing one
-identity. They are skipped unless `P2PARTY_TEST_POSTGRES_URL` names a
+The tests in `tests/db/*.throwaway.test.ts` and `tests/door/*.throwaway.test.ts`
+need a real PostgreSQL: the migrations, the door tables and their races,
+workers and hosts sharing one database, and what a door leaves behind.
+Set `P2PARTY_TEST_POSTGRES_LOG` to the throwaway server's log file to have the
+privacy test grep PostgreSQL's own log for the locator as well. They are skipped unless `P2PARTY_TEST_POSTGRES_URL` names a
 throwaway server; `DATABASE_URL` is never used for them. The URL must name a
 loopback address and a port above 5000 other than 5432, or the tests refuse to
 run. Each test file creates its own `p2party_test_<random>` database there,
@@ -164,7 +161,7 @@ The directory format is version 1. The native Ed25519 signature covers the UTF-8
 
 | Variable          | Required     | Meaning                                                                                                                                                                                                                                                                                                                     |
 | ----------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`    | yes          | Prisma `postgresql://` URL. A `file:` URL is rejected at startup.                                                                                                                                                                                                                                                           |
+| `DATABASE_URL`    | yes          | A `postgresql://` URL. Any other scheme is refused at startup.                                                                                                                                                                                                                                                              |
 | `PORT`            | no           | WebSocket listener port; defaults to `3001`.                                                                                                                                                                                                                                                                                |
 | `SIGNALING_HOST`  | yes          | Public WebSocket URL.host (including a non-default port) for login signatures. Set this to the authority clients actually use.                                                                                                                                                                                              |
 | `DOOR_TAG_SECRET` | for `signal` | At least 32 bytes on one line, the same on every worker and host sharing the database: the key the daily door tags derive from ([What the server stores](#what-the-server-stores)). There is no fallback: without it, or with a shorter one, a server with the signaling role refuses to start, and `--check-config` fails. |
@@ -198,28 +195,13 @@ open to any origin, so third-party sites that use the SDK keep working.
 
 ## Admission and database security
 
-This build speaks signaling protocol 7.
-Unproved sockets do no database work and cannot create durable peer records:
-the peer id a socket is bound to is derived from its public key alone, so the
-answer before the signature verdict is the same whether or not the key has an
-identity row. A successful signature is followed by a database transaction
-before routing activation.
-
-Every stored row has that derived id. Servers before 0.1.4 stored random ids;
-migration `20261127000000_rekey_peers_to_derived_ids` re-keys every such row
-once, in one statement, before this release starts (`deploy.yml` stops every
-worker, applies the migrations, and only then installs and starts the new
-binary). **The peer id of an identity first
-stored by an older server therefore changes once, at this upgrade.** Its room
-memberships, challenges and queued signals move with it, and peers see it
-under the new id from then on, so a client must identify peers by public key,
-never by the server-assigned peer id. No code that runs per connection reads
-or rewrites a stored id.
+This build speaks signaling protocol 8. Unproved sockets do no database work,
+and a login writes nothing: the peer id a socket is bound to is derived from
+its public key alone. The door's own limits are in
+[Protocol 8](#protocol-8-the-words-and-pin-door).
 
 The following positive-integer environment variables tune the defaults. Restart
 the process after changing them. The Scope column says where each limit holds.
-**Fleet** limits are enforced in PostgreSQL, in the transaction that the
-limit protects, so they hold however many workers share the database.
 **Worker** limits protect one process (its sockets, memory and event loop)
 and are counted in that process alone; with several workers, each has its own
 (see "Several workers" below). **Socket** limits hold for each connection.
@@ -238,32 +220,11 @@ and are counted in that process alone; with several workers, each has its own
 | `MAX_CONNECTIONS_PER_IDENTITY`                     |         4 | Worker | Concurrent sockets that proved the same key (minimum 2 for replacement overlap)                                                   |
 | `MESSAGES_PER_IDENTITY_PER_MINUTE`                 |      2400 | Worker | Frames per proved identity                                                                                                        |
 | `UNPROVED_FRAMES_PER_SOCKET`                       |         4 | Socket | Frames one socket may send before it proves an identity, in all                                                                   |
-| `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE`           |        60 | Worker | Join/leave requests per proved identity                                                                                           |
-| `NEW_IDENTITIES_PER_SOURCE_PER_MINUTE`             |         6 | Worker | New proved identities per address key, refilling continuously                                                                     |
-| `NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE`          |        12 | Worker | New proved identities per IPv4 /24 or IPv6 /48                                                                                    |
-| `NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE`      |        60 | Worker | New proved identities per IPv4 /16 or IPv6 /32                                                                                    |
-| `NEW_IDENTITIES_PER_MINUTE`                        |      1200 | Fleet  | Backstop for new identities across the fleet, per UTC minute (100 aggregates' worth)                                              |
-| `NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE`            |        30 | Worker | New room memberships per address key, refilling continuously                                                                      |
-| `NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE`         |        60 | Worker | New room memberships per IPv4 /24 or IPv6 /48                                                                                     |
-| `NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE`     |       300 | Worker | New room memberships per IPv4 /16 or IPv6 /32                                                                                     |
-| `NEW_MEMBERSHIPS_PER_MINUTE`                       |      6000 | Fleet  | Backstop for new memberships across the fleet, per UTC minute (100 aggregates' worth)                                             |
-| `NEW_MEMBERSHIPS_PER_NEW_IDENTITY`                 |         8 | Worker | New memberships an identity created now may make at once; one more a minute                                                       |
-| `MEMBERSHIP_ALLOWANCE_PER_HOUR_OF_AGE`             |         8 | Worker | How much that allowance grows per full hour of the identity's age, up to `MAX_ROOMS_PER_IDENTITY`                                 |
-| `MAX_PERSISTENT_IDENTITIES`                        |    100000 | Fleet  | Hard cap on durable peer rows of any age; existing identities can reconnect at capacity                                           |
-| `MAX_ROOMS_PER_IDENTITY`                           |        64 | Fleet  | Room memberships per identity                                                                                                     |
-| `MAX_PEERS_PER_ROOM`                               |       128 | Fleet  | Members including offline peers; also the room requests that can wait for one room's membership lock in one worker                |
 | `MAX_TRACKED_ADDRESSES`                            |    100000 | Worker | Entries in each address-key, aggregate and identity accounting table                                                              |
 | `MAX_TRACKED_COARSE_PREFIXES`                      |    150000 | Worker | Entries in the coarse-prefix accounting table, both pools' keys together                                                          |
-| `AUTHENTICATION_TIMEOUT_MS`                        |     15000 | Socket | Deadline for proof and routing activation                                                                                         |
-| `MAX_LOGINS_IN_FLIGHT`                             |  4 × pool | Worker | Logins verifying and committing at once (four per pooled connection: 40 at `connection_limit=10`); see "Login admission"          |
-| `MAX_QUEUED_LOGINS`                                |      4096 | Worker | Logins waiting for a turn, each at most 3 s; past it a login closes with 1013 at once                                             |
+| `AUTHENTICATION_TIMEOUT_MS`                        |     15000 | Socket | Deadline for the login proof                                                                                                      |
 | `MAX_SOCKET_BACKLOG_BYTES`                         |   1048576 | Socket | Server-originated bytes one socket may have queued and unread; at least 524288                                                    |
 | `MAX_QUEUED_INBOUND_BYTES`                         | 134217728 | Worker | Queued inbound bytes of all sockets together; past it the sockets over their fair share stop being read (see the per-socket FIFO) |
-| `ROSTER_SNAPSHOT_INTERVAL_MS`                      |      2000 | Worker | One membership snapshot per identity per interval, after a burst                                                                  |
-| `ROSTER_SNAPSHOT_BURST`                            |        16 | Worker | Membership snapshots one identity may receive at once                                                                             |
-| `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE`           |       240 | Worker | `peers` requests per identity, after a burst of `MAX_ROOMS_PER_IDENTITY`; counted apart from other frames                         |
-| `INTRODUCTIONS_PER_TARGET_PER_MINUTE`              |       120 | Worker | Introductions one member's requests send to each other member of one room, after a burst                                          |
-| `INTRODUCTION_BURST`                               |         8 | Worker | Introductions one member's requests may send into one room at once                                                                |
 
 The address key is the IPv4 address, or the /64 prefix of an IPv6 address; an
 IPv4-mapped IPv6 address counts as its IPv4 address. Its aggregate is the IPv4
@@ -277,9 +238,6 @@ refused request charges nothing. The limits per level, at the defaults
 | ------------------------- | ----------: | --------: | ------------: | ---------------------------------------------------------------------------------------------- |
 | Upgrade attempts a minute |          60 |       600 |         3,000 | none: the worker's socket table and its eviction order                                         |
 | Open sockets              |          32 |   85 (5%) |     255 (15%) | 1,700 a worker; reached by 20 aggregates or 7 coarse prefixes in one pool, 10 or 4 across both |
-| Departure frames a minute |      48,768 |    97,536 |       487,680 | none; 6 announcements per identity                                                             |
-| New identities a minute   |           6 |        12 |            60 | 1,200 in the fleet: 100 aggregates or 20 coarse prefixes                                       |
-| New memberships a minute  |          30 |        60 |           300 | 6,000 in the fleet: 100 aggregates or 20 coarse prefixes                                       |
 
 The address, aggregate and coarse-prefix columns are counted in the worker
 that serves the source; with several workers, each counts its share of the
@@ -298,10 +256,7 @@ of its coarse prefix's, on average. The per-minute columns are fixed windows
 that start at each bucket's own first use, so a finer level's window does not
 line up with its parent's: across the boundary of two of its own windows, one
 address can charge its aggregate up to twice its column within one of the
-aggregate's windows (119 attempts against 60, measured). The creation columns
-are refilling buckets that hold a minute's worth, so in any 60 seconds a
-source can take its full bucket and a minute's refill, twice its column too.
-The windows are not aligned with their parents' on purpose: a parent's roll
+aggregate's windows (119 attempts against 60, measured). The windows are not aligned with their parents' on purpose: a parent's roll
 would then reset every finer level at once, and a level's decision would
 depend on another level's clock. Using up one coarse prefix's budget takes at
 least, on average and in the worst single window:
@@ -310,8 +265,6 @@ least, on average and in the worst single window:
 | ---------------- | ---------------------- | -------------------- | --------------------------------------- |
 | Upgrade attempts | 50 addresses in 5 /24s | 25 addresses in 3    | 3,000 / 60 and / 600; / 120 and / 1,200 |
 | Open sockets     | 8 addresses in 3 /24s  | the same (no window) | 255 / 32 and / 85                       |
-| New identities   | 10 addresses in 5 /24s | 5 addresses in 3     | 60 / 6 and / 12; / 12 and / 24          |
-| New memberships  | 10 addresses in 5 /24s | 5 addresses in 3     | 300 / 30 and / 60; / 60 and / 120       |
 
 Every column is per origin pool (see "Origins"): a client outside a browser
 can send either pool's `Origin`, so it holds two of each, and every number of
@@ -320,23 +273,21 @@ sources above halves for it.
 The sources then refused are that prefix's own; every other prefix keeps its
 budget. The overflow bucket (below) has the same column and is used up by the
 same numbers, and only the sources it counts, of coarse prefixes a full coarse
-table cannot hold, share it. Departure frames are shared the same way; a
-skipped announcement is recoverable (see "Departures").
+table cannot hold, share it.
 
 A university or a carrier concentrated in one /16 can hold 255 sockets per
-pool, 15% of this deployment's table, make 50 upgrades a second and create 60
-identities a minute; taking the fleet's creation budget needs 20 such
-prefixes. That is the accepted cost of keeping a few sources from holding the
+pool, 15% of this deployment's table, and make 50 upgrades a second. That is
+the accepted cost of keeping a few sources from holding the
 service; operators with large shared networks may need higher limits for
 their audience.
 
 ### Several workers
 
-Several workers may share one database. What two workers must agree on is in
-PostgreSQL: routing claims and their owner tokens, worker leases (see "Worker
-liveness"), room membership and its limits, the identity ceiling and the two
-fleet creation backstops. The Worker limits above are not shared, and no
-source address, prefix or hash of one is ever written to the database.
+Several workers, and several hosts, may share one database. What they must
+agree on is in PostgreSQL: the door table and its knocks
+([Protocol 8](#protocol-8-the-words-and-pin-door)). The Worker limits above
+are not shared, and no source address, prefix or hash of one is ever written
+to the database.
 
 **One service, several processes.** `SIGNALING_WORKERS=N` (1–64, default 1)
 makes one service run N processes of the same program. The process systemd
@@ -363,8 +314,7 @@ Where the workers listen, `SIGNALING_PORT_PER_WORKER`:
   limits are then counted whole in one worker and hold exactly as with one
   worker. A coarse prefix (IPv4 /16, IPv6 /32) is not kept on one worker, so
   that a carrier's NAT pool, often a few /16s, spreads over all of them
-  instead of filling one worker's table: each coarse-prefix limit (attempts,
-  new identities, new memberships, departure frames) is divided by N,
+  instead of filling one worker's table: each coarse-prefix limit is divided by N,
   rounding up, in each worker, and holds in total only approximately, as on a
   shared port. Every other request (health, the operator directory, `/rpc`)
   goes to the first worker on `PORT`, which alone runs `introduce` and
@@ -374,7 +324,7 @@ Where the workers listen, `SIGNALING_PORT_PER_WORKER`:
   deployment without such a proxy. On Linux the kernel spreads new
   connections over them at random, so one source's connections reach every
   worker. Each per-source limit (the address, aggregate and coarse-prefix
-  columns below and the departure budgets) is divided by N, rounding up, in
+  columns below) is divided by N, rounding up, in
   each worker: what one source gets in all is then the configured limit only
   approximately, more when it spreads unevenly or N does not divide it (32
   sockets an address becomes 11 a worker, 33 in all), less when its
@@ -396,29 +346,10 @@ reaches a worker's budgets. The operator directory publishes
 **Siblings.** Processes that share `SIGNALING_SIBLING_DIR` (the service's
 runtime directory, which the systemd unit sets; a private temporary directory
 when it is unset and N > 1) listen there on `<serverId>.sock` and connect to
-each other. A frame for a peer whose claim names a sibling goes over that
-link instead of a `PendingSignal` row and a NOTIFY, and each sibling announces
-which identities' sockets it holds, so a relayed frame between two members
-held by two siblings is answered from memory, as within one process: the
-process holding the sender checks the sender's membership, the one holding
-the target checks the target's. Evictions take the same links. A sibling
-whose link is down, and every worker on another host, are reached through
-PostgreSQL, as before. The directory is the trust boundary: mode 0700, owned
-by the service's user.
-
-**Fencing.** One identity's sessions and one room's membership are fenced by
-PostgreSQL, whichever processes hold them: a login commits its claim only
-where the claim it read is still there (`peerIdentity.ts`), a join or leave
-locks the identity's row and checks that this socket still holds its claim,
-then takes the room's advisory lock (`membershipTransaction.ts`), and a socket
-whose claim another process took is evicted, over a sibling link at once or
-through PostgreSQL. The per-process queues of room mutations only keep one
-process's waiters from holding pool connections on those locks. A process
-answers a relayed frame for a target it holds from memory only while every
-live worker in the fleet is itself or a linked sibling (re-read every second);
-with a worker on another host live, it reads the target's claim, so a frame
-for a session that replaced the target there never reaches the replaced
-socket.
+each other. A knock, its frames and its end go over that link to the holder's
+worker; a sibling whose link is down, and every worker on another host, get
+them as `DoorSignal` rows and a NOTIFY on their own channel. The directory is
+the trust boundary: mode 0700, owned by the service's user.
 
 **Sources and workers.** With a port per worker behind the hosted proxy,
 each address and each aggregate meets its limits in one worker, as
@@ -430,58 +361,9 @@ aggregates hash to the others meanwhile (Caddy's rendezvous hashing moves
 only those); until the sockets they opened there close, such an aggregate can
 hold its limit in two workers. On a shared port the per-source limits are
 divided as above; each worker's own share of its table, its attempt rate and
-its memory are protected either way, and the Fleet limits hold across all.
-Sockets of one identity may still reach different workers (a second tab from
-another address), which the routing claim fences: the newest session wins.
-
-### Creation budgets
-
-New identities and new room memberships are charged, all or none, to
-continuously refilling buckets in the worker, each holding one minute's
-worth: the address key's, its aggregate's and its coarse prefix's. There is no
-shared window whose start a set of sources can race for: twenty sources at
-full speed each take their own 6 identities and 30 memberships a minute and
-leave every other source's buckets full. As a backstop, PostgreSQL also counts
-each kind across the fleet per UTC minute (`CreationWindow`), charged by an
-upsert in the same transaction that creates the identity or the membership,
-so a creation that rolls back is not charged; the routing sweep deletes
-finished minutes. A minute is split into min(16, limit) shards whose caps add
-up to the limit: a connection charges its own shard and moves to another with
-room only when that one is full, so no more than the limit is ever charged,
-and a creation is refused only once every shard is full, while creations no
-longer queue on one row. The database stores only the kind, the minute, the
-shard and the count. The backstops sit well
-above the sources' own limits: 1,200 identities and 6,000 memberships a minute are reached only
-by 100 aggregates spread over 20 coarse prefixes at their full rates (1,200 /
-12 and / 60, 6,000 / 60 and / 300). PostgreSQL absorbs 100 membership inserts
-a second.
-
-Each new membership is also charged to the identity, from a bucket that refills
-one membership a minute and holds more the older the identity is:
-`NEW_MEMBERSHIPS_PER_NEW_IDENTITY` (8) for an identity created now, 8 more per
-full hour of its age, and `MAX_ROOMS_PER_IDENTITY` (64) from seven hours on. A
-fresh identity cannot join 30 rooms in a second; an established one can join
-every room it may hold at once. Rejoining a room the identity is already a
-member of is not a new membership and is never charged, so a client rejoins
-its rooms after a reconnect or a server restart. Allowances are kept in
-memory and start full when the process starts.
-
-A first login refused by a creation budget, or by the identity ceiling below,
-closes with 1013 and reason `Identity admission capacity reached`.
-
-### Login admission
-
-A login costs a signature verification and a transaction on the request
-pool. At most `MAX_LOGINS_IN_FLIGHT` run at once in a worker, in arrival
-order; up to `MAX_QUEUED_LOGINS` more wait, each for at most 3 seconds. A
-login past both, or one whose wait runs out, is closed with 1013 and reason
-`Signaling server busy; retry`, as is one whose transaction could not get a
-pooled connection in time. The SDK backs off on its reconnect ladder (1, 2,
-4, 8, 15 and 30 s, each up to a quarter longer at random), which it resets
-only once a login succeeds, so a reconnect storm spreads itself out instead
-of queueing thousands of transactions behind the pool. Ed25519 proofs are
-verified by libsodium on one WebAssembly instance kept for the process, not a
-new one per login.
+its memory are protected either way. Sockets of one identity may reach
+different workers (a second tab from another address); each socket is its
+own session, and no socket replaces another.
 
 ### Socket table
 
@@ -491,7 +373,7 @@ cost: 2,048 idle authenticated sockets added 61 MiB to the worker's resident
 set, about 30 KiB each (18.6 KiB each at 4,096), so 32 KiB a socket. On top
 of that each socket may hold `MAX_SOCKET_BACKLOG_BYTES` (1 MiB) of unsent
 frames and 768 KiB of queued inbound frames (the per-socket FIFO under
-"Protocol-v7 authentication"): 1,824 KiB a socket. A full table of 1,700 sockets and the
+"Shutdown"): 1,824 KiB a socket. A full table of 1,700 sockets and the
 lingering share's 34, which hold unsent bytes only, is 3,062 MiB, inside 3 GiB
 of a 4 GB worker. A larger host can raise `MAX_CONNECTIONS` by the same
 arithmetic.
@@ -503,8 +385,7 @@ never fill it and fewer than 5 hold less than half (within one pool, fewer
 than 20 and fewer than 10). One coarse prefix holds at most
 `MAX_SHARE_PERCENT_PER_COARSE_PREFIX` per pool, 30% across both: fewer than 4
 can never fill it.
-Sockets that have not become current (proved their key and committed their
-claim) hold at most `MAX_UNAUTHENTICATED_SHARE_PERCENT`; a newcomer past that
+Sockets that have not become current (proved their key) hold at most `MAX_UNAUTHENTICATED_SHARE_PERCENT`; a newcomer past that
 share evicts the oldest of them.
 
 When the table is full, a newcomer that passes its own source's limits evicts
@@ -513,14 +394,14 @@ reason `Signaling server is at capacity`, in this order
 ([`src/utils/socketTable.ts`](src/utils/socketTable.ts)):
 
 1. sockets that have not become current, oldest first;
-2. current sockets that joined no room, longest idle first;
-3. current sockets whose rooms hold no other identity's current socket on this
-   process, longest idle first.
+2. current sockets that hold no door and knock at none, longest idle first;
+3. current sockets whose doors involve no other identity's current socket on
+   this process, longest idle first.
 
-A socket that shares a room with another identity's current socket is never
-evicted to admit a newcomer. Joined means a `room` request on this socket that
-was admitted and not left since; the SDK rejoins every open room after it
-reconnects. Idle means no frame other than `pong`. Only when no socket is
+A socket that shares a door with another identity's current socket, a holder
+and an arrival in a knock at its door, is never evicted to admit a newcomer.
+A socket shares a door from its `doorOpened`, or from its knock reaching the
+holder, until the door closes or the knock ends. Idle means no frame other than `pong`. Only when no socket is
 evictable is the upgrade refused, with HTTP 503 and `Retry-After: 30`.
 
 Bytes a socket may still hold are counted until they are freed. Bun keeps a
@@ -589,35 +470,8 @@ challenge answer.
 
 A source past its own limits gets HTTP 429 with `Retry-After: 60`, as does an
 upgrade whose client address cannot be parsed (for example an IPv6 zone id).
-Neither response depends on whether the key has an identity row. Socket
-rate and authentication-deadline refusals use retryable close code 1013. Room
-capacity refusals return a request error and leave the authenticated socket
-open, as does a room request when 8 of the same peer's, or `MAX_PEERS_PER_ROOM`
-for the same room, are already waiting. A new membership is charged only once
-the room-full check has passed, so a join refused because the room is full
-spends none of the membership budget. Accounting does not scan the peer
-population.
-
-The server counts durable identities when admitting someone new. At the ceiling
-it can reclaim an expired identity only if its connection has closed, it
-belongs to no room, and it has no unexpired routing frame. Creation, the last
-authentication and the last disconnect must each precede the configured
-retention cutoff (90 days by default). The count is kept by triggers on the
-identity table in 64 rows (`IdentityCount`), so reading it does not scan the
-table. It is read under an advisory lock, shared while the count is further
-below the ceiling than PostgreSQL's `max_connections` (creations then run
-side by side, and at most that many can be in flight), exclusive nearer the
-ceiling (one creation at a time, after every one in flight has ended): the
-ceiling holds exactly either way. The lookup and replacement happen inside the
-creation transaction, and the delete checks again that each identity it
-removes is still offline, in no room and expired. When healthy users occupy every
-slot, the newcomer receives a retryable 1013 close. An existing identity can
-still reconnect. With a lowered ceiling each transaction reclaims at most
-1,000 expired rows.
-
-The periodic sweep uses the same retention window. An expired membership
-queues a departure for the room's online members before its removal commits.
-A live routing claim protects a connected member on any worker.
+Socket rate and authentication-deadline refusals use retryable close code 1013. Accounting does not scan the socket population, and nothing of it is
+written to the database.
 
 Sockets that close without ever becoming current, and frames the message
 handler refuses, are counted rather than logged one line each: each kind is
@@ -626,11 +480,9 @@ identifiers ([`src/utils/logCounters.ts`](src/utils/logCounters.ts)), and the
 first event after a quiet minute is reported at once. 200 sockets that each
 sent one malformed frame make two lines, not 400.
 
-The retention clock gives an identity the full configured period after its
-last authentication or disconnection, whichever happened later. Cleanup runs at
-startup and every minute, up to 1,000 identities per pass. Removing an identity
-also removes its obsolete authentication challenges. Messages and files live
-on clients; the ledger has independent identities and storage.
+The server keeps no identity: a signing key is known only while one of its
+sockets is open. Messages and files live on clients; the ledger has
+independent identities and storage.
 
 ### Clients that stop reading
 
@@ -639,8 +491,8 @@ server sends goes through one function
 ([`src/utils/socketSend.ts`](src/utils/socketSend.ts)) that adds the frame's
 bytes to what the socket already holds. A frame that would pass
 `MAX_SOCKET_BACKLOG_BYTES` is not queued; the socket is closed with 1013. The
-largest frame an honest client is sent is a relayed description of about
-512 KiB (a 524,288-character frame of ASCII), so the 1 MiB default holds two.
+largest frame an honest client is sent is a relayed `doorFrame`, under 32 KiB,
+so the 1 MiB default holds a burst of them.
 The same value is Bun's `backpressureLimit`, with `closeOnBackpressureLimit`, as
 a backstop. A closed socket's unsent bytes stay in the process until the client
 reads them or Bun's close timeout ends the connection (16 to 20 seconds
@@ -651,18 +503,6 @@ closing socket can therefore hold at most `MAX_SOCKET_BACKLOG_BYTES`. Stopping
 the server (`P2PartyWS.stop`) ends every connection, which frees every
 socket's bytes, so its own closes release their leases at once and every
 lease still lingering is released then, its timer cleared.
-
-A membership snapshot lists every member of a room (about 24 KB for 128
-members) in answer to a request of about 170 bytes. Snapshots are a
-continuously refilling bucket per identity: `ROSTER_SNAPSHOT_BURST` at once,
-then one per `ROSTER_SNAPSHOT_INTERVAL_MS`. The defaults serve a reconnect into
-16 rooms at once (about 375 KB for 16 full rooms, inside the backlog limit) and
-then one snapshot every two seconds, the SDK's own minimum interval between
-two requests of one kind for one room. A request with no snapshot left is
-served as if it had no `rosterRequestId`: the other members are introduced and
-their acceptances reach the requester as `peers` deltas. The SDK applies a
-snapshot only when one arrives for its current request, so its known
-membership stays as it was until a later request.
 
 ### Ledger RPC limits
 
@@ -812,11 +652,12 @@ The TLS handshake regressions also require the `openssl` command.
 
 The Caddy configuration allows the public changelog at `https://p2party.com`
 to read `GET /health` without cookies or a referrer. The response gives the
-running versions and worker ID. It contains no room or participant records.
+running versions and worker ID. It contains no door or participant records.
 
 Use HTTPS for `GET /health` and the optional ledger routes `POST /rpc` and
-`GET /rpc/health`. Live room signaling uses a WebSocket. Offers, answers and
-ICE candidates travel in both directions over the authenticated connection.
+`GET /rpc/health`. A door uses a WebSocket: the PIN handshake's frames travel
+in both directions over the authenticated connections of its holder and an
+arrival.
 An EventSource stream would still need upstream HTTP requests and a way to
 bind them to the same session. It suits a future read-only chain-head feed.
 [WebSocket protocol](https://www.rfc-editor.org/rfc/rfc6455) · [HTML EventSource](https://html.spec.whatwg.org/multipage/server-sent-events.html)
@@ -832,8 +673,8 @@ OpenSSL 3.5 or later works ([Public TLS](deploy/README.md#public-tls)).
 ```json
 {
   "status": "ok",
-  "protocolVersion": 7,
-  "version": "0.2.0",
+  "protocolVersion": 8,
+  "version": "0.13.0",
   "serverId": "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 }
 ```
@@ -853,34 +694,42 @@ before succeeding.
 Services on several ports are supported too: configure more than one
 `signaling_ports` entry, and the deploy probes every configured port directly
 and rejects duplicate ids before checking the public route. See "Several
-workers" for what is shared and the routing the proxy must do, and "Worker
-liveness" for how a worker that stops is recovered from.
+workers" for what is shared and the routing the proxy must do; a worker that
+stops stops renewing its doors, which enter their grace (Protocol 8).
 
 Each signaling worker reads `connection_limit` from `DATABASE_URL` (1–256,
 default 10). Budget that many PostgreSQL connections for its request pool, one
-for routing notifications, one for its lease, and four more in each worker
-that runs the ledger (only the first, with a port per worker). The startup
-schema check uses one short-lived connection and closes it before the serving
-pools start. At the default, the hosted three workers with the ledger can
-therefore use 40 serving connections in total, 48 if all three ran it.
+for its door channel (the `LISTEN` on `door_<SERVER_ID>`), and four more in
+each worker that runs the ledger (only the first, with a port per worker).
+The startup schema check uses one short-lived connection and closes it before
+the serving pools start. At the default, the hosted three workers with the
+ledger can therefore use 37 serving connections in total, 45 if all three ran
+it.
 Reserve additional connections for migrations, administration and other
 services.
 
-The response carries no peer counts, room counts, or identities. It says which
-build is running and nothing about who is using it.
+The response carries no socket or door counts and no identities. It says
+which build is running and nothing about who is using it.
 
 ## WebSocket API
 
-The reference client uses `/ws`, so a local connection starts with:
+Clients connect to `/ws`, so a local connection starts with:
 
 ```text
 ws://localhost:3001/ws
 ```
 
-The URL carries no identity key. The server sends an `authChallenge` on open.
-The client replies with its signing identity and a proof bound to that socket. Admitted
+The URL carries no identity key; a query such as `?protocol=8`, which clients
+sent before the cutover, is ignored. The server sends an `authChallenge` on
+open, and the client replies with its signing identity and a proof bound to
+that socket ("Authentication" below). Every frame but `pong` carries
+`protocolVersion: 8`. After login, a client holds or knocks at doors
+([Protocol 8](#protocol-8-the-words-and-pin-door)) and may ask for relay
+grants (`relay-challenge`, `relay-grant`, `relay-return`, each with
+`fromPeerId` and a UUIDv4 `requestId`), which are counted per socket. Admitted
 upgrades containing the former `publickey` parameter close immediately with
-code 1003 and the version refusal. Both reference Caddy loggers drop request URIs.
+code 1003 and the version refusal. Both reference Caddy loggers drop request
+URIs.
 
 ### Signing identities
 
@@ -889,291 +738,6 @@ The same challenge accepts Ed25519, ML-DSA-65 and SLH-DSA-SHA2-192s. An Ed25519 
 Set `SIGNALING_IDENTITY_SUITES` to a comma-separated list such as `ML-DSA-65,SLH-DSA-SHA2-192s` to refuse Ed25519 at login. With no override, a signaling worker offers Ed25519 and enables both post-quantum suites when its native worker is pinned through `LEDGER_V2_WORKER` and `LEDGER_V2_SHA512`. A signaling-only host can use those same two settings. Each signaling process opens two bounded native verification processes independently of Hazel’s payments. A busy verifier asks the client to retry. An unsupported or disabled suite cannot authenticate.
 
 The SDK owns the canonical encoding, fingerprint domain and proof parser. To update the standalone verifier, run `tools/sync-contact-verifier.sh <sdk.tgz> <release-sha512>` with the published SDK archive and its verified checksum. The server bundles the resulting ESM entry and uses its public declarations for type checking.
-
-Every client frame except `pong` carries `protocolVersion: 7`.
-Authenticated requests carry the socket-bound `fromPeerId`.
-
-| Client message   | Purpose                                                                |
-| ---------------- | ---------------------------------------------------------------------- |
-| `challenge`      | Prove possession of the selected identity key for this socket.         |
-| `room`           | Create or join the room represented by a 128-hex room locator.         |
-| `leaveRoom`      | Idempotently remove this authenticated peer from one room.             |
-| `peers`          | Request introductions and optionally a correlated membership snapshot. |
-| `peerConnection` | Accept a room peer introduction.                                       |
-| `connection`     | Request signaling for the listed DataChannel labels.                   |
-| `description`    | Forward a bounded WebRTC session description to a room peer.           |
-| `candidate`      | Forward a bounded ICE candidate to a room peer.                        |
-| `pong`           | Answer the server heartbeat.                                           |
-
-### Server messages
-
-The server emits these. Every one except `ping` and `error` carries `protocolVersion: 7`.
-
-| Server message   | Sent when                                                            |
-| ---------------- | -------------------------------------------------------------------- |
-| `authChallenge`  | A socket connects and receives its fresh nonce.                      |
-| `challenge`      | The challenge signature verified; authentication is complete.        |
-| `roomId`         | A `room` request created or joined a room.                           |
-| `roomLeft`       | The requested membership is absent after an idempotent leave.        |
-| `peers`          | An acceptance delta, or an explicitly requested membership snapshot. |
-| `peerConnection` | Another peer asked to be introduced to you.                          |
-| `peerLeft`       | Another member left a room you are in, or its last socket closed.    |
-| `connection`     | A peer requested DataChannel signaling with you.                     |
-| `description`    | A relayed WebRTC session description.                                |
-| `candidate`      | A relayed ICE candidate.                                             |
-| `ping`           | Heartbeat. **Carries no `protocolVersion` and no `fromPeerId`.**     |
-| `error`          | Any rejection; the socket may or may not be closed.                  |
-
-> The interfaces in [`src/utils/interfaces.ts`](src/utils/interfaces.ts) are the
-> starting point, not a complete schema. Handlers construct responses with an
-> `as` cast, which bypasses TypeScript's excess-property check, so a frame can
-> carry fields the interface does not declare — the human-readable `message`
-> string on relayed `description` and `candidate` frames
-> (`handleDescription.ts:36`, `handleCandidate.ts:35`), and `fromPeerPublicKey`
-> on a relayed `connection` frame (`handlePeerConnection.ts:59`). Read the
-> handler alongside the interface before writing a client. `handlePeers`
-> emits explicitly requested snapshots; `handlePeerAcceptsConnection` emits
-> acceptance deltas. Clients must distinguish the two by `rosterKind`.
-
-### Message flow
-
-Membership snapshots are opt-in. Requests without `rosterRequestId` retain
-the earlier introduction-and-acceptance flow.
-
-1. **`authChallenge`** (server → client) carries a fresh 32-byte nonce.
-2. **`challenge`** (client → server) carries the identity public key and the
-   signature over the host-bound login message below.
-3. **`challenge`** (server → client) returns the proved peer id and challenge id
-   after the routing claim commits.
-4. **`room`** (client → server) with a 128-hex room locator and a UUIDv4
-   `roomRequestId`; **`roomId`** (server → client) echoes both and carries the
-   room's server-side UUID.
-5. **`peers`** (client → server) with that room UUID. If it includes a UUIDv4
-   `rosterRequestId`, the server first answers with **`peers`** carrying
-   `rosterKind: "snapshot"`, that request ID, the room UUID and every _other_
-   member. It then sends **`peerConnection`** introductions naming the requester
-   — `{ id, publicKey, socketGeneration }` — to the selected room members.
-   Without the optional request ID, the requester receives no direct snapshot
-   reply.
-6. **`peerConnection`** (existing member → server) accepts the introduction; the
-   server sends the joiner a **`peers`** frame with `rosterKind: "delta"` whose
-   array holds exactly one entry, the accepting peer. One accepted peer per
-   frame, one frame per acceptance.
-7. **`connection`**, **`description`** and **`candidate`** are relayed to
-   `toPeerId` after one query (`findRoomPeers.ts`) finds the target's row as a
-   member of that room, with the sender's peer id and proved key a member of
-   the same room. It loads only the target's routing claim, never the room's
-   membership; for a `description` or `candidate` that claim also routes the
-   frame without a second lookup: to the socket here that the claim names,
-   or to the worker that holds the claim. A socket still registered here
-   that another worker's session replaced gets nothing. A frame that fails the
-   check is dropped with no reply and the socket stays open, whether the room
-   is missing, the target is missing, or either peer is not a member, so a
-   sender cannot use a relay to learn whether a key ever registered. The
-   relayed copy drops `toPeerId` and carries the sender's `fromPeerId`.
-
-An acceptance delta is additive; treating it as the whole roster would delete
-every other member. A snapshot can replace the membership view only after the
-client verifies its current socket, room UUID and outstanding
-`rosterRequestId`. An empty snapshot means the database read found no other
-members; an empty delta is not a departure signal.
-
-### Membership snapshots and targeted repair
-
-An authenticated room member can request a snapshot without introducing itself
-to anyone:
-
-```json
-{
-  "type": "peers",
-  "fromPeerId": "<socket-bound peer UUID>",
-  "roomId": "<joined room UUID>",
-  "rosterRequestId": "<fresh UUIDv4>",
-  "targetPeerIds": [],
-  "protocolVersion": 7
-}
-```
-
-The snapshot contains the room's complete membership except the requester,
-including offline members. It is not proof that a listed peer is online or
-accepted a connection. A member's optional `socketGeneration` is included
-exactly when its routing claim names a worker whose lease is live (see
-"Worker liveness"), on this worker or another, and it is the claim's
-generation. The server sends the snapshot immediately after its room lookup and
-ownership check, before awaiting introduction routing.
-
-`targetPeerIds` is an optional UUID array with at most 64 entries. Omit it to
-introduce the requester to every other room member, or send an empty array to
-request only the snapshot. Clients keep PIN and policy failures locally.
-Targeting introductions does not change the returned membership snapshot.
-Snapshots are rate-limited per identity; a request past the limit is answered
-as one without `rosterRequestId` (see "Clients that stop reading").
-
-A `peers` request introduces its sender to every other member, and each
-introduction makes that member send an acceptance, so requests are limited
-apart from other frames. `PEERS_REQUESTS_PER_IDENTITY_PER_MINUTE` (240, after a
-burst of one per room the identity may hold) bounds them; a request past it is
-dropped before any database work. Each requester also has a bucket per room
-for its rounds of introductions: `INTRODUCTION_BURST` (8) at once, then
-`INTRODUCTIONS_PER_TARGET_PER_MINUTE` (120) a minute. A request past it gets
-its snapshot, if it asked for one, and introduces no one. Each other member
-of a room therefore receives at most 8 + 2 per second introductions from one
-member, whatever it sends: 1,200 requests over 34 seconds introduced their
-sender 70 times at each member, not 1,200. The SDK asks for peers in one room
-at most once per 2 seconds for a join and for a redial and once per 4 seconds
-for an empty-room reconcile, 75 a minute at the most, below both limits. A
-member that has no routing claim in the room read is offline and is sent
-nothing, with no further lookup.
-
-The requester must still own the exact current verified socket and remain a
-member in the room lookup. Ownership is rechecked after database awaits and
-before each introduction, so a displaced request cannot reply or continue
-introducing its predecessor. A snapshot describes one database read, not a
-globally ordered membership revision: it has no revision counter, lease or
-cross-process ordering guarantee. Clients must correlate responses and request
-a fresh snapshot to discover later membership changes.
-
-### Departures
-
-The server tells a room's other members when a member leaves it or goes
-offline, in one frame per room:
-
-```json
-{
-  "type": "peerLeft",
-  "roomId": "<room UUID>",
-  "peerId": "<the departing member's peer UUID>",
-  "reason": "left",
-  "socketGeneration": "<UUIDv4 of the socket that left or closed>",
-  "protocolVersion": 7
-}
-```
-
-- **`reason: "left"`**: the member's `leaveRoom` removed its membership. Sent
-  after the membership row is gone and after the leaver's `roomLeft`, from
-  inside that peer's membership lock and its socket's message queue
-  (`src/utils/handleLeaveRoom.ts`). A leave of a room the peer is not in, and
-  the second of two concurrent identical leaves, send nothing.
-- **`reason: "offline"`**: the identity's last socket closed. The close
-  handler (`src/wsServer.ts`, `createRetireClosedSocket` in
-  `src/utils/handlePeers.ts`) announces only when the closing socket was the
-  identity's current one on this process and its routing-claim release cleared
-  the claim, so no other socket of the identity holds it on any process. One
-  identity has at most one current socket: a newer session replaces the older
-  one. The membership is then read together with the claim, and nothing is
-  sent if a successor socket has committed a claim by that read. Any close of
-  the current socket announces, whatever closed it (the client, a lost
-  connection, the heartbeat, a rate or queue limit, a malformed frame). A
-  socket that never authenticated, was refused admission, failed or lost its
-  activation, or was replaced by a newer session (`1008` "Replaced by a newer
-  session", on this process or by an eviction from another) announces nothing;
-  neither does an identity in no room. A shutdown or a fenced worker retires
-  its own claims, and a sweep an expired worker's, in the same statement that
-  queues one `peerLeft` with reason `offline` per remaining online member (see
-  "Worker liveness" and "Shutdown").
-
-Recipients are the room's other members whose rows hold a routing claim when
-the membership is read, which is how the server knows they are online. A
-recipient's socket on this process gets the frame directly; one on another
-process gets it through that process's `PendingSignal` queue, the path relayed
-`description` and `candidate` frames take. Offline members get nothing, then
-or later.
-
-Cost: a leave sends at most `MAX_PEERS_PER_ROOM` - 1 frames (127 at the
-default) and counts against `ROOM_MUTATIONS_PER_IDENTITY_PER_MINUTE`; a leave
-announces only a membership it removed, so after the first minute each one
-also costs a join. An offline announcement sends at most
-`MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT` = `MAX_ROOMS_PER_IDENTITY` ×
-(`MAX_PEERS_PER_ROOM` - 1) frames (8,128 at the defaults). Three bounds, in
-[`src/utils/admission.ts`](src/utils/admission.ts), each per process:
-
-- `MAX_OFFLINE_ANNOUNCEMENTS_PER_IDENTITY_PER_MINUTE` (6): closes of one
-  identity announced per minute, checked before the membership read.
-- `MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE` (6 × 8,128 = 48,768): the
-  departure frames, `left` and `offline` together, that all identities of one
-  source key may cause per minute. The source key is the one the connection
-  limits use: an IPv4 address (an IPv4-mapped IPv6 address counts as its IPv4
-  address) or an IPv6 /64. It is what one identity may cause with its offline
-  announcements; without it, an address would cause more the more identities
-  it holds (6 new ones a minute, kept), up to its 60 connection attempts a
-  minute: 60 × 8,128 = 487,680 frames.
-- `MAX_DEPARTURE_FRAMES_PER_AGGREGATE_PER_MINUTE` (97,536): the same for all
-  addresses of an IPv4 /24, or all 65,536 /64s of an IPv6 /48, together:
-  twice a source key's.
-- `MAX_DEPARTURE_FRAMES_PER_COARSE_PREFIX_PER_MINUTE` (487,680): the same for
-  an IPv4 /16 or an IPv6 /32, and for the overflow bucket: five aggregates'
-  worth.
-
-An announcement is charged whole, after the membership read and before any
-frame is handed on. One a budget cannot hold is skipped whole and nothing else
-changes: the leave is still acknowledged, the socket is still retired and its
-claim released, and members learn of the departure only from their own edges,
-as before this frame existed. Skips are counted and reported at warn level at
-most once a minute (`p2party: skipped N departure announcement(s) of M
-frame(s) over the per-source departure budget`), with no identifiers.
-
-Worst sustained departure frames per minute per process, at the defaults:
-
-| Sender           | Frames per minute | Bound                                                                                                                                                                           |
-| ---------------- | ----------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One identity     |            52,578 | 6 offline × 8,128 = 48,768, plus 30 leave-and-rejoin cycles × 127 = 3,810, from a second source (from one source both fit in its 48,768); 60 leaves, 7,620, in the first minute |
-| One IPv4 address |            48,768 | Its source budget, however many identities and sockets it uses                                                                                                                  |
-| One IPv6 /64     |            48,768 | Its source budget                                                                                                                                                               |
-| One IPv6 /48     |            97,536 | Its /48 budget, across all of its /64s; each /64 at most 48,768                                                                                                                 |
-
-Each worker keeps its own counts, so a source that reaches several workers
-gets these budgets once on each (see "Several workers").
-
-A source's budget is shared by every identity behind it: everyone behind one
-NAT address or in one /64 shares the source budget, and everyone in one /48
-the /48 budget. One member there that uses it up, by leaving many rooms or by
-going offline repeatedly from rooms with many members, stops the others'
-departure pushes for the rest of that minute. What they lose is the advisory
-push only: their room-mates still see each departure in the next snapshot
-they request (a missing member, or a missing socket generation)
-and on their own edges, which close when a member really goes.
-
-A `peerLeft` frame is a report from the signaling server, which clients cannot
-verify. The reference client never closes a connected WebRTC edge because of
-one: it removes a departed member it holds no connected edge to, keeps a
-connected edge, and stops asking for introductions to a departed member until
-the server names that member again (see the `p2party-js` protocol notes).
-
-**Ordering.** A departure and the member's quick return can reach a recipient
-in either order: the `offline` announcement is sent after the claim release
-and a membership read, while a new socket of the same identity, here or on
-another process, may already be introducing itself; and frames of different
-processes travel through different queues. `socketGeneration` orders them. A
-return on a new socket reaches members in frames that name the new socket's
-generation (`peerConnection` introductions, acceptance deltas, `connection`),
-so a departure that names an older generation is recognised as stale. A leave
-and a rejoin on the same socket carry the same generation; they are ordered
-because the leave's frames are handed on inside that socket's message queue,
-before the rejoin is processed, and because each process delivers its queue
-in order and once: `createPendingSignalDrain` (`src/pubsub.ts`) runs one pass
-at a time (a NOTIFY, a safety poll or a socket becoming current during a pass
-asks for exactly one more), keeps a recipient's later rows behind one of its
-rows that could not be delivered yet, and does not deliver again a row whose
-delete failed. A pass that has not ended after
-`PENDING_SIGNAL_PASS_DEADLINE_MS` (10 seconds, twice the safety poll) is
-abandoned, with one error line, and the next wake-up starts a fresh one: the
-Prisma pool has no query timeout, and a statement hung on a half-open
-connection would otherwise stop the drain until restart. The abandoned pass
-sends and deletes nothing more. Rows kept for a socket that is still
-activating are delivered as soon as it becomes current, because becoming
-current wakes the drain (`activateVerifiedSocket` in
-`src/utils/socketAuth.ts`); a frame sent straight to that socket during the
-one pass that follows can still arrive before them. Frames
-queued by different processes are delivered in `createdAt` order, a
-millisecond timestamp taken at insert; rows of the same millisecond have no
-defined order, and a row whose insert commits after a pass has read the queue
-reaches the next pass even if its timestamp is earlier. Those reorderings,
-and a frame sent straight to a socket on its own process overtaking queued
-ones, remain: `socketGeneration` makes one harmless when the two frames name
-different sockets, not when they name the same one.
-
-The membership row survives a disconnect. An offline member remains listed until
-an explicit leave, expiry, or capacity eviction.
 
 ### Heartbeat and timeouts
 
@@ -1188,47 +752,32 @@ Bun's own socket limits sit behind that: `idleTimeout` 60 seconds,
 the backstop for a connection that sends nothing at all; in practice the
 10-second ping loop closes a dead socket first.
 
-The ping loop starts before authentication, and a `pong` is accepted only from a
-socket that already holds the proof — the fast path checks current process-local
-ownership (`handlePong.ts`), the queued path requires a current verified socket
-(`handleMessage.ts`). A socket that has not completed the challenge therefore
+The ping loop starts once the socket has logged in, and a `pong` is accepted
+only from a socket that holds the proof and names its own peer id
+(`handlePong.ts`, `door/handleDoorMessage.ts`). A socket that has not completed the challenge therefore
 cannot answer its first ping, and is closed roughly 10 to 15 seconds after
 connecting.
 
 ### Enforced bounds
 
-Enforced bounds live in
-[`src/utils/signalingProtocol.ts`](src/utils/signalingProtocol.ts): 524,288 characters per
-signaling message, 262,144 characters in the SDP string, 4,096 characters in
-the ICE candidate string, 256 characters each in `sdpMid` and
-`usernameFragment`, and at most 64 DataChannel labels of 193 characters each.
-Peer requests additionally limit the target list to 64 UUIDs and
-require UUIDv4 when the optional `rosterRequestId` is present. A relayed
-`description` must be exactly `{type, sdp}` and a relayed `candidate` may hold
-only `candidate`, `sdpMid`, `sdpMLineIndex` (an integer from 0 to 65535, or
-null) and `usernameFragment`. Any other own key, `__proto__` included, closes
-the sender with 1003 like any other malformed frame. The relay forwards an
-object rebuilt from those validated fields alone, so the SDP and candidate
-bounds bound what the target receives.
-Malformed, downgraded, cross-room, or cross-identity signaling fails closed.
+A frame is at most 64 KiB (`MAX_DOOR_MESSAGE_CHARS`, `src/door/protocol.ts`),
+and every frame must have exactly its documented keys: a missing, extra or
+mistyped field closes the sender with 1003. The door bounds are in
+[Protocol 8](#protocol-8-the-words-and-pin-door).
 
-A frame that fails validation in `handleMessage` closes the socket from that
-function's `catch` without sending an `error` frame; the `error` frames listed
-above come from individual handlers, most of which also close or terminate the
-socket after sending one. Their `error.message` is fixed text chosen by the
-server, never a library's error text or a caught error object. The close codes
-are:
+A frame that fails validation closes the socket without an `error` frame;
+`error` frames come only from a refused login. Their `error.message` is fixed
+text chosen by the server, never a library's error text or a caught error
+object. The close codes are:
 
-| Code   | Reason sent                                                            | Meaning                                                                                                                                                                            | Client retries |
-| ------ | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `1003` | `Unsupported signaling protocol version; this server speaks version 7` | The frame declares another `protocolVersion`, or none (only `pong` carries none)                                                                                                   | no             |
-| `1003` | `Malformed protocol-v7 <message>`                                      | The frame breaks the exact protocol-v7 shape for its `type`                                                                                                                        | no             |
-| `1008` | `Challenge response signature cannot be verified`                      | The signature does not verify for the socket's key                                                                                                                                 | no             |
-| `1008` | `Replaced by a newer session for this identity`                        | A newer socket of the same identity committed its authentication                                                                                                                   | no             |
-| `1008` | `Peer identity does not match this socket`                             | A proved socket's identity row no longer matches its key                                                                                                                           | no             |
-| `1011` | `Could not initialize WebSocket identity`, `Signaling handler failed`  | A server-side fault                                                                                                                                                                | yes            |
-| `1013` | rate, queue, admission and authentication-deadline reasons             | A limit in "Admission and database security"                                                                                                                                       | yes            |
-| none   |                                                                        | A stale challenge, a malformed signature encoding or a verifier exception; a stale or replaced socket's frame; an oversized frame; a failed authentication commit; a handler fault | yes            |
+| Code   | Reason sent                                                            | Meaning                                                                                                                              | Client retries |
+| ------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
+| `1003` | `Unsupported signaling protocol version; this server speaks version 8` | The frame declares another `protocolVersion`, or none (only `pong` carries none)                                                     | no             |
+| `1003` | `Malformed protocol-8 <message>`                                       | The frame breaks the exact protocol-8 shape for its `type`                                                                           | no             |
+| `1008` | `Challenge response signature cannot be verified`                      | The signature does not verify for the socket's key                                                                                   | no             |
+| `1011` | `Could not initialize WebSocket identity`, `Signaling handler failed`  | A server-side fault                                                                                                                  | yes            |
+| `1013` | rate, queue, admission and authentication-deadline reasons             | A limit in "Admission and database security"                                                                                         | yes            |
+| none   |                                                                        | A stale challenge, a malformed signature encoding or a verifier exception; a frame before login; an oversized frame; a handler fault | yes            |
 
 The SDK's reconnect ladder stops on 1003, 1008 and 1010 from the server and
 retries every other close. The constants are in
@@ -1236,27 +785,7 @@ retries every other close. The constants are in
 mismatch, beside `SIGNALING_PROTOCOL_VERSION` in
 [`src/utils/signalingProtocol.ts`](src/utils/signalingProtocol.ts).
 
-### Room correlation
-
-Every `room` request carries a mandatory UUIDv4 `roomRequestId`. The
-corresponding `roomId` response repeats the exact `roomLocator` and
-`roomRequestId`, so clients can reject unsolicited or stale responses. A
-missing or malformed request ID is rejected; there is no alternate legacy
-shape or server-generated fallback. This nonce provides response correlation,
-not room privacy: the server still sees the locator and membership
-described in the privacy boundary below.
-
-A protocol-v7 room leave is an exact-shape request with `type` equal to
-`"leaveRoom"`, the socket-bound `fromPeerId`, the same 128-hex `roomLocator` used
-to join, a fresh UUIDv4
-`roomLeaveId`, and `protocolVersion: 7`. The server removes the authenticated
-peer's membership before returning the same `roomLocator` and `roomLeaveId` in an
-exact `roomLeft` acknowledgement. This works even before the client has
-received a server-assigned `roomId`. Leaving a room that is already absent or
-does not exist returns the same acknowledgement, so the operation is
-retry-safe and does not expose room existence.
-
-## Protocol-v7 authentication
+## Authentication
 
 The server sends a fresh 32-byte nonce on each admitted socket.
 
@@ -1264,7 +793,7 @@ The server sends a fresh 32-byte nonce on each admitted socket.
 {
   "type": "authChallenge",
   "challenge": "<64 lowercase hex>",
-  "protocolVersion": 7
+  "protocolVersion": 8
 }
 ```
 
@@ -1279,133 +808,42 @@ An Ed25519 key signs them directly.
   "publicKey": "<signing identity in lowercase hex>",
   "challenge": "<same 64 lowercase hex>",
   "signature": "<socket proof in lowercase hex>",
-  "protocolVersion": 7
+  "protocolVersion": 8
 }
 ```
 
-After proof, the server derives the peer id, charges the identity's socket
-budget, commits the routing claim and registers the socket. It replies with
+After proof, the server derives the peer id and charges the identity's socket
+budget (`MAX_CONNECTIONS_PER_IDENTITY`). Nothing is written to the database.
+It replies with
 
 ```json
 {
   "type": "challenge",
   "peerId": "<derived uuid>",
   "challengeId": "<fresh uuid>",
-  "protocolVersion": 7
+  "protocolVersion": 8
 }
 ```
 
 The heartbeat starts on verified sockets.
 
-When the same identity authenticates twice on one server process, the new
-socket deauthorizes and closes its predecessor with `1008` and the reason
-`Replaced by a newer session for this identity`, synchronously, once its own
-identity row and routing claim have committed. Until then the predecessor
-keeps working, and if the new socket fails at any step (signature, admission,
-identity row and claim, or its own close) the predecessor is not touched and
-the new socket closes bare, so its client may retry. The heartbeat begins after the new socket receives its success frame.
-If two new sockets of one identity commit around the same time, exactly one
-becomes current and the other closes with the same `1008`. Usually that is the
-one that began activating later. But when their commits conflict, the earlier
-socket's retried commit can be processed first: it registers, and closing the
-socket whose claim it replaced then closes the later socket while that one is
-still committing.
-
-The identity row and the routing claim are written by one statement in one
-transaction, and the claim names its owner: the process
-(`Peer.serverId`) and the socket (`Peer.socketGeneration`). A socket releases
-or restores only a claim that carries its own owner token, compared in the
-same statement, so a late release from a replaced socket cannot clear a
-successor's claim on any worker. A socket that committed but does not become
-current takes back what it wrote: a row it created is deleted and its creation
-charge refunded; otherwise the claim it replaced is put back. If that undo
-itself fails (the database unreachable, say), the claim and any row the socket
-created stay: the claim still names this instance, so frames for the identity
-still reach it, and the failure is logged by peer tag and error class. A new identity
-is charged once: two first-time sockets of one key both charge before they
-insert, the loser's insert conflicts, its retry finds the winner's row, and
-its charge is refunded.
-
-When a new socket's claim replaces one held by another worker, that worker is
-told through the same queue as relayed frames (a `PendingSignal` row of kind
-`evict` naming the replaced socket's generation, and its `NOTIFY` in the same
-statement) and closes the
-older socket with the same `1008` and reason, so one socket per identity is
-live across workers. If the `NOTIFY` is lost, the owner's 5-second safety poll
-reads the row. If the row is never read (it is swept after 120 seconds, or the
-owner could not reach PostgreSQL), every worker's claim reconciliation, run
-every 30 seconds, closes each current socket whose row another worker now
-claims, and each current socket whose claim is gone (a worker retired it as
-expired) with retryable code 1012, so the client claims again. See
-"Worker liveness" for the lease that decides which claims are abandoned.
-
-### Worker liveness
-
-Every worker holds a lease: a `Worker` row it renews every
-`WORKER_HEARTBEAT_MS` (10 seconds), stamped with PostgreSQL's clock, on a
-connection of its own, so a renewal never waits behind the request pool: a
-login storm or a slow database that saturates the pool no longer fences a
-busy worker. The login transaction that writes a claim takes a key-share lock
-on that row and fails unless the lease is live; the lock keeps a sweeper from
-retiring the worker before the claim commits, but never holds up a renewal.
-A worker whose row was last renewed more than `WORKER_LEASE_MS` (30 seconds)
-ago by PostgreSQL's clock is expired. No worker's own clock decides another
-worker's liveness, and `pg_stat_activity` is not consulted.
-
-- **Self-fencing.** A worker whose last successful renewal was requested
-  more than `WORKER_SELF_FENCE_MS` (20 seconds) ago by its own monotonic clock
-  closes every socket with retryable code 1012, refuses upgrades with 503 and
-  `Retry-After: 1`, and handles no frame. It serves again only once a renewal
-  succeeds, as a fresh worker: it first retires its own old claims, as below.
-  The fence comes 10 seconds before the lease can expire, so no worker acts on
-  a claim that others may already treat as abandoned.
-- **Sweeping.** After each successful renewal, every worker sweeps the expired
-  ones: in transactions of 8 claims, it clears each expired worker's claims
-  and, in the same statement, queues one `peerLeft` with reason `offline` for
-  every room member on a live worker; then it deletes the expired worker's
-  queued rows and its row. Two sweepers never retire the same worker at once,
-  and a claim is cleared, and its departures queued, exactly once. A killed
-  worker's peers are therefore announced offline within `WORKER_LEASE_MS` +
-  `WORKER_HEARTBEAT_MS` (40 seconds) of its last renewal, plus commit and
-  queue delays. A claim whose server id has no row at all is given an expired
-  row first, so it is retired the same way.
-- **Frames for an expired worker** are not queued: the row and its wake-up
-  are inserted only while the target worker's lease is live. The sender hears
-  of the peer's departure from the sweep's `peerLeft`.
-- A worker whose LISTEN connection drops keeps its lease, which goes through
-  the pool, so no other worker's start or sweep clears its claims.
-
-The three timings are environment variables, in milliseconds from 100 to
-600,000; `WORKER_HEARTBEAT_MS` < `WORKER_SELF_FENCE_MS` < `WORKER_LEASE_MS`
-must hold, or the worker refuses to start.
+The `challengeId` is the socket's session: a door's open proof binds it, and
+the door tables name it (`holderSocket`, `arrivalSocket`). Several sockets may
+share one key; none replaces another.
 
 ### Shutdown
 
-On SIGTERM or SIGINT a worker stops renewing its lease, which makes it refuse
-every further frame and upgrade as a fenced worker does, and stops accepting
-connections. It closes its sockets with retryable code 1012 in 20 batches
-spread over `SHUTDOWN_STAGGER_MS` (half a second), so their clients do not
-reconnect to the other workers all at once. It then retires its own claims
-exactly as a sweep retires an expired worker's, announcing each identity
-offline to the room members on the other workers, deletes the rows queued for
-it and its `Worker` row, and exits. All of it is bounded by
-`SHUTDOWN_DEADLINE_MS` (5 seconds, within systemd's default stop timeout);
-a worker that cannot finish in time (PostgreSQL unreachable, say) exits
-anyway, and the survivors' sweep retires its claims once its lease expires.
+On SIGTERM or SIGINT a worker stops accepting connections and closes its
+sockets with retryable code 1012 in 20 batches spread over
+`SHUTDOWN_STAGGER_MS` (half a second), so their clients do not reconnect to
+the other workers all at once. The doors its sockets held enter their grace;
+a worker that dies without closing them stops renewing their rows, and they
+enter the grace within 35 s. All of it is bounded by `SHUTDOWN_DEADLINE_MS`
+(5 seconds, within systemd's default stop timeout).
 
-Every later frame must come from the current socket in its worker's registry.
-A bounded FIFO orders frames on each connection. A room join or leave also
-takes a row lock on the identity's matching server ID and socket generation,
-followed by a transaction-scoped lock for that room locator. The database
-checks capacity and commits membership before the worker acknowledges the
-request. A reconnect to a surviving worker can recover the same membership.
-The two-process integration test races for the last room slot, kills the
-winner's worker and verifies reconnect, leave and rejection of a stale socket.
-[Cluster test](tests/db/crossWorkerEviction.throwaway.test.ts)
-
+A bounded FIFO orders frames on each connection.
 Each socket retains at most 64 queued signaling frames and at most 768 KiB of
-their serialized bytes, one frame at the protocol's 512 KiB maximum beside 64
-at an ICE candidate's 4 KiB; exceeding either bound closes it with overload
+their serialized bytes, one frame at 512 KiB beside 64 at 4 KiB; exceeding either bound closes it with overload
 code `1013`. All of a worker's sockets together may queue
 `MAX_QUEUED_INBOUND_BYTES` (128 MiB). Past that total, the fair share is the
 limit divided by the number of sockets with frames queued, and every socket
@@ -1425,17 +863,17 @@ each at most 768 KiB: 24 MiB from one address, 64 MiB from one aggregate and
 191 MiB from one coarse prefix, everything over each socket's share stopped
 and, past the grace, closed. What honest sockets pay: with every socket of a
 full table holding frames the share is 77 KiB, so an honest socket that
-queued a large description in a stall may be stopped as well, and is closed
+queued large door frames in a stall may be stopped as well, and is closed
 only if it is still over its share when its grace ends. This explicit FIFO is required because Bun accepts asynchronous
 WebSocket message handlers but does not promise per-socket await ordering.
-Only an exact `pong` from the cryptographically proved current socket owner
-bypasses that FIFO; malformed, unproved, or replaced-socket pongs do not.
+Only an exact `pong` from a logged-in socket naming its own peer id
+bypasses that FIFO.
 
 ## Protocol 8: the words-and-PIN door
 
 A one room is kept by its members. Its optional words-and-PIN door is held by one member's signaling socket. The server relays a PIN handshake between the holder and each arrival. It keeps no member list, and no locator in any table or log. The door itself and its knocks live in three UNLOGGED PostgreSQL tables, under a daily HMAC of the locator ([What the server stores](#what-the-server-stores)). An arrival the door admitted is remembered only by its own worker, with its socket. The design note and wire specification is `research/plans/2026-12-02/08-one-room-spec.md`, sections 2, 3 and 5, in the project's research notes. The owner moved the door state from worker memory into the database on 5 December. The spec still describes the in-memory design.
 
-Until the site's cutover a socket opened on `/ws?protocol=8` speaks protocol 8, and every other socket speaks protocol 7. The `authChallenge` already names the socket's version. Login, `ping`, `pong` and the relay frames keep their protocol-7 shapes with `protocolVersion: 8`. Login writes nothing to PostgreSQL. The socket's identity is its key, and several sockets may share one key up to `MAX_CONNECTIONS_PER_IDENTITY`. Byte fields are unpadded base64url. The locator is 128 hex digits.
+Every socket speaks protocol 8; protocol 7 and its room mesh were removed at the site's cutover. Login, `ping`, `pong` and the relay frames keep their protocol-7 shapes with `protocolVersion: 8`. Login writes nothing to PostgreSQL. The socket's identity is its key, and several sockets may share one key up to `MAX_CONNECTIONS_PER_IDENTITY`. Byte fields are unpadded base64url. The locator is 128 hex digits.
 
 | Frame                      | Direction           | Fields                                                                                       |
 | -------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
@@ -1480,61 +918,22 @@ Until the site's cutover a socket opened on `/ws?protocol=8` speaks protocol 8, 
 
 ## Client compatibility
 
-This build speaks protocol version 7 in the exact shapes above, and protocol 8
-on a socket opened with `?protocol=8` (see "Protocol 8"). A socket speaks
-one version for its whole life. There is
+This build speaks protocol version 8 only, in the exact shapes above. There is
 no negotiation and no fallback for an older or newer client. A frame carrying
-any other `protocolVersion`, or none, closes the socket with code
-`1003` and the reason `Unsupported signaling protocol version; this server speaks version 7`,
-before the frame's identity is checked, so a client of another version learns
-that is the cause whatever else it sends. The reason names only the server's
-version. A `room`/`leaveRoom` request whose key set is not exactly the one
-documented closes the socket with `1003` and a `Malformed protocol-v7` reason.
-
-Deploy server 0.2.0 before SDK 0.15.0. The previous server returns HTTP
-403 for a keyless upgrade, which browsers expose as an abnormal closure.
-The v7 server returns the explicit version refusal to earlier clients.
+any other `protocolVersion`, or none, closes the socket with code `1003` and
+the reason `Unsupported signaling protocol version; this server speaks
+version 8`, before anything else about it is checked, so a client of another
+version (SDK 0.23.0 and earlier speak 7) learns that is the cause. The reason
+names only the server's version.
 
 ## What the server stores
 
-The Postgres schema is [`prisma/schema.prisma`](prisma/schema.prisma): four
-models plus the implicit `PeerRooms` join table. The running server writes all
-of them except `Challenge`.
+Signaling keeps door mode's three UNLOGGED tables and nothing else; the
+protocol-7 tables (`Peer`, `Room`, their membership, `PendingSignal`,
+`Worker`, `IdentityCount`, `CreationWindow`, `Challenge`) are dropped by the
+migration `20261207000000_retire_signaling_v7`. The schema is
+[`prisma/migrations`](prisma/migrations); Prisma is the migration runner only.
 
-- **`Peer`** — one row per signing identity, holding its compact identifier, a
-  stable peer id, `lastPing`, and the routing claim: `serverId`, which process
-  currently holds the socket, and `socketGeneration`, which of its sockets
-  does, or both null; `lastSocketGeneration` keeps the generation of its last
-  socket after the claim is released, for membership retention's departures. A process that exits without shutting down leaves its
-  claims behind until its lease expires; then any worker's sweep clears them
-  and announces the departures (see "Worker liveness"). Created only after a valid socket-bound signature and before
-  routing activation. The peer id is a domain-separated UUID derived from the
-  public key. Rows a server before 0.1.4 stored with random ids are re-keyed to
-  the derived id once, by a migration, at the upgrade (see "Admission and
-  database security"); a row whose key is not 64 lowercase hex characters,
-  which no client can present, is deleted there. Verified identities can authenticate again with the same derived ID after expiry.
-- **`Room`** — one row per room, keyed by `identifier`, the SHA-512 of the
-  64-hex room token ([`src/utils/roomIdentifier.ts`](src/utils/roomIdentifier.ts)).
-  The client hashes the lowercase capability hex string as UTF-8 and sends
-  its 128-hex digest as `roomLocator`. Existing rows keep the same identifier.
-  A frame carrying `roomUrl` is refused. Empty room records not updated for 24 hours are removed in batches of at
-  most 1,000 per minute, rechecking emptiness at deletion. Offline memberships have the authentication TTL described above.
-- **`Peer`↔`Room` membership** — added by a `room` request, removed by a
-  `leaveRoom` request or deletion of its expired or evicted identity. A socket close clears `Peer.serverId` and nothing else,
-  so membership outlives the connection.
-- **`PendingSignal`** — a serialized frame written only when the target peer's
-  socket belongs to another instance, or (kind `evict`) the generation of a
-  socket there that a newer session of its identity replaced. Deleted on delivery, when the target is no
-  longer here, and at shutdown. Every 30 seconds, rows older than 120 seconds
-  are deleted wherever they are addressed, oldest first through an index on
-  `createdAt`, in statements of at most 1,000 rows and at most 10,000 rows per
-  run. No row therefore lives longer than about 150 seconds unless more than
-  10,000 rows age out within one 30-second period. Retiring an expired worker
-  also deletes the rows addressed to it. A dedicated notification connection
-  reconnects with jittered delays between 50 ms and 3 s; the safety poll
-  delivers while it does.
-- **`Worker`** — one lease row per process: its `serverId`, when it started
-  and when it last renewed, by PostgreSQL's clock (see "Worker liveness").
 - **Door mode's three UNLOGGED tables** (`prisma/migrations/20261206000000_door_tables` and `20261206000100_door_lineage`,
   [`src/door/store.ts`](src/door/store.ts)). PostgreSQL writes them to no WAL, so no replica, WAL archive or base backup holds them, and crash recovery empties them. `pg_dump` copies their rows unless it is given `--no-unlogged-table-data`, which every dump of this database must pass ([backups](deploy/README.md#database-backups)). None holds a locator: a door is keyed by `locatorTag`, HMAC-SHA-512 of the locator under `HKDF-SHA-512(DOOR_TAG_SECRET, "p2party/door-tag/v1", "day\0" ‖ UTC day)`, which changes at every UTC midnight. Rows of an earlier day match no tag and are swept a minute after midnight. The day keys are not a forward-secret ratchet. Every worker and host must derive the same day key, and all they share apart from the database is `DOOR_TAG_SECRET`, a static value from the vault that every host's environment file holds and every starting worker reads. Anyone who can read that value can run a ratchet forward from its start, so erasing old day keys in memory would add nothing. Real forward secrecy would need a mutable key that every host advances in step, that no vault, environment file or database keeps, and that a rebuilt host copies from a live one, and the hosts share no channel for that but the database. Past tags are protected instead by living only in these UNLOGGED tables for a day, and by no logged table holding a door-derived value (`src/door/tags.ts`).
   - **`Door`**: `locatorTag`, `day`, `instanceId` (new at every registration that opens or takes over a door; unique per day, since the next day's row carried before midnight shares it), `holderWorker` and `holderHost`, `holderSocket` (the holder's socket session, null in the grace), the door `key`, `since`, `seenAt` (renewed every 5 s by the holder's worker) and `graceUntil`. A takeover, a grace and a close act on both rows of an instance at once.
@@ -1544,11 +943,6 @@ of them except `Challenge`.
   Every worker sweeps the three every 5 s. An arrival a door admitted is in no table: its worker remembers the admission with the arrival's socket and forgets it when the socket closes ([Protocol 8](#protocol-8-the-words-and-pin-door), "Relay grants"). Set `DOOR_TAG_SECRET` (at least 32 bytes) to the same value on every worker and host. Without it the signaling role refuses to start.
 
   A door session's relay grants add rows to `p2party_relay.grants` (a logged table) under an account that is SHA-512 of a per-socket key held only in worker memory. They name no door and no address; the per-source grant counts are in the issuer's memory only ([Protocol 8](#protocol-8-the-words-and-pin-door), "Grant budgets and accounts").
-
-- **`Challenge`** — declared in the schema, but the running server never writes
-  it. Challenge nonces live on the socket
-  ([`src/utils/socketAuth.ts`](src/utils/socketAuth.ts)) and are discarded when
-  consumed.
 
 ## Deployment
 
@@ -1597,20 +991,13 @@ Before opening its listener it reads the migration history on its own
 connection, within 8 seconds, and exits with one `p2party: refusing to start`
 line, naming what it found and what to run, when the database does not answer
 or cannot be reached, is empty, lacks a migration the build ships, has one it
-does not ship, or holds a failed migration; systemd retries after 5 seconds while the refusal persists. It then re-runs the identity re-key statement within its own 60-second
-bound; the statement changes nothing unless an unsupported writer left a row
-with another id, and one that runs past the bound is cancelled, changes nothing,
-and ends the start the same way. The Prisma pool that serves requests keeps no
-connect or statement timeout, as before. A 0.1.4 binary has no such check; never
-start one on a database past `20261127000000_rekey_peers_to_derived_ids`.
+does not ship, or holds a failed migration; systemd retries after 5 seconds while the refusal persists. It then opens its door channel, within 10 seconds. A 0.1.4 binary has no such check; never
+start one on a database past its own newest migration.
 
 Production sets `signaling_ports: [3001]`, one service, with
 `signaling_workers: 3` processes on that port (see "Several workers"). Where
 several workers share a database, stop every worker of an older release before the first
-worker of this release starts, as the schema check requires anyway: the
-`20261128200000_worker_leases` migration gives every server id an older
-release left on a claim an expired lease, so the first sweep retires those
-claims and announces their departures. Caddy terminates TLS, proxies the WebSocket, sets HSTS and a
+worker of this release starts, as the schema check requires anyway. Caddy terminates TLS, proxies the WebSocket, sets HSTS and a
 content-security policy, and logs with client IPs masked to /24 and /48.
 Request URIs, headers and the duplicate raw `client_ip` field are removed from
 access logs and from Caddy's default logger, which records upstream errors, so
@@ -1650,51 +1037,33 @@ other than `/etc/turnserver.conf`, any of which would override the template.
 
 ### STUN address discovery
 
-The coturn host runs with `stun-only`. It answers address lookups. The signaling workers forward WebRTC offers, answers and candidates, and the blind stores exchange padded introduction records. Room messages, attachments and voice use WebRTC channels between participating browsers. Networks that block every such path cannot complete the connection. [Coturn configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf) · [ICE, RFC 8445](https://www.rfc-editor.org/rfc/rfc8445)
+The coturn host runs with `stun-only`. It answers address lookups. The signaling workers relay the PIN handshake of a door, and the blind stores exchange padded introduction records. Room messages, attachments and voice use WebRTC channels between participating browsers. Networks that block every such path cannot complete the connection. [Coturn configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf) · [ICE, RFC 8445](https://www.rfc-editor.org/rfc/rfc8445)
 
 ## Privacy boundary
 
-The server sees each client's signing algorithm and public key at login, the room locator a
-client joins with, which peer ids share a room, the WebRTC descriptions and ICE
-candidates it relays — which carry IP addresses — and the timing of all of it.
-
-What room members learn from each other through the server: the membership
-and some online state from snapshots, which any member can request at any
-time (a snapshot lists offline members too, and names a member's
-`socketGeneration` exactly when that member's claim names a live worker, so a
-missing generation means offline and a missing member means it left); when a member asks for peers or accepts or
-dials (introductions, deltas, `connection`); and, through `peerLeft`, when a
-member leaves a room and when its last signaling socket closes. What
-`peerLeft` adds is a real-time push, unrequested, to every online member of
-every room an identity is in, of the transitions a snapshot already showed on
-request: a member that polled snapshots could find them out at the polling
-interval, and now every member is told within the server's delivery time,
-whether or not it holds an edge to that identity and whether or not it would
-accept one. On several processes it also tells members what a snapshot could
-not: the offline transition of a member whose socket is on another process.
-Departures over the bounds in "Departures" are not announced. Together with
-the introductions a returning member sends, the pushes give room-mates the
-start and end of each of a member's signaling sessions. When the server notices a
-close depends on how the socket ended: a clean close at once, a lost
-connection when the heartbeat goes unanswered (within about 15 seconds) or at
-the 60-second idle timeout. The frame carries nothing a room-mate was not already shown: the room
-UUID, the member's peer id, and the socket generation that introductions and
-deltas already carry.
+The signaling server sees each client's signing algorithm and public key at
+login, and its address. For a room whose door is on, it sees the holder's
+address and online times, the door's locator while it relays (it keeps only a
+daily HMAC of it), each arrival's address and time, the outcome of each PIN
+handshake and the sizes and timing of its frames, never their content. It
+keeps no member list and sees no member who entered by another door. What
+each party learns is tabled in `research/plans/2026-12-02/08-one-room-spec.md`,
+section 9.
 
 Its operator logs name a peer only by an eight-hex-digit tag: an HMAC of the
 peer id under a key drawn at each process start and never stored. A tag links
 log lines within one process lifetime; it is not the peer id or public key. A
 caught error is logged by its class and, for a database error, its code, never
 its message or fields: a Prisma error's message can quote the query's
-arguments, peer and room ids included. Refusals the server raises itself log
-their fixed sentence.
+arguments. No log line names a locator or a door tag. Refusals the server
+raises itself log their fixed sentence.
 
 It does not see application message or file content. No frame type carries an
 application payload and no handler forwards one: messages and files travel over
 the peers' DataChannels, end-to-end encrypted by
 [`p2party-js`](https://github.com/p2party/p2party-js).
 
-The named-room service sees room membership. Private groups can use a separate
+Private groups can use a separate
 blind rendezvous service to exchange encrypted introductions. Both hosted
 stores currently have one operator, who can observe connection addresses and
 timing. A hosted private group can share one revocable link across admissions and host changes. Each guest gets a separate sponsored checkout. Peers carry the conversation after they connect. An independent

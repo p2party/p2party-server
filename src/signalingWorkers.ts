@@ -13,11 +13,10 @@ import { describeError } from "./utils/logError";
  * With SIGNALING_WORKERS=N (N > 1) the process systemd starts is the first
  * worker. Once it serves, it starts N - 1 more copies of the same program,
  * each on its own core with its own event loop. They form one service: each
- * claims its peers in PostgreSQL under its own SERVER_ID, as separate workers
- * always have, and they hand frames to each other over local Unix sockets in
- * SIGNALING_SIBLING_DIR (siblings.ts, pubsub.ts). Session and room fencing
- * between them are PostgreSQL's row and advisory locks, as between any two
- * workers (membershipTransaction.ts).
+ * holds its doors in PostgreSQL under its own SERVER_ID, as separate workers
+ * always have, and they hand door messages to each other over local Unix
+ * sockets in SIGNALING_SIBLING_DIR (siblings.ts, door/service.ts). The door
+ * table settles every race between them (door/store.ts).
  *
  * Where the workers listen (SIGNALING_PORT_PER_WORKER):
  *
@@ -42,9 +41,7 @@ import { describeError } from "./utils/logError";
  */
 
 /** The workers one service runs, from SIGNALING_WORKERS (1–64, default 1). */
-export const signalingWorkerCount = (
-  env: NodeJS.ProcessEnv = process.env,
-): number => {
+const signalingWorkerCount = (env: NodeJS.ProcessEnv = process.env): number => {
   const raw = env.SIGNALING_WORKERS;
   if (raw === undefined) return 1;
   if (!/^[1-9][0-9]*$/.test(raw) || Number(raw) > 64)

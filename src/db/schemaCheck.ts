@@ -1,5 +1,3 @@
-import rekeyStatement from "../../prisma/migrations/20261204000000_sha512_peer_route_ids/migration.sql" with { type: "text" };
-
 import pg from "pg";
 import databaseDeadlines from "./deadlines.json";
 
@@ -29,6 +27,7 @@ export const BUILD_MIGRATIONS: readonly string[] = [
   "20261205000000_signaling_scale",
   "20261206000000_door_tables",
   "20261206000100_door_lineage",
+  "20261207000000_retire_signaling_v7",
 ];
 
 /**
@@ -36,12 +35,7 @@ export const BUILD_MIGRATIONS: readonly string[] = [
  * database that refuses, drops packets or accepts and never answers ends the
  * start inside this bound, under the 10 s the deploy's failure messages state.
  */
-export const STARTUP_CHECK_DEADLINE_MS = databaseDeadlines.historyMs;
-/**
- * How long the startup re-key may run. It is one statement, cancelled by the
- * server at this bound (statement_timeout) and rolled back whole.
- */
-export const STARTUP_REKEY_DEADLINE_MS = databaseDeadlines.rekeyMs;
+const STARTUP_CHECK_DEADLINE_MS = databaseDeadlines.historyMs;
 
 /** One row of Prisma's `_prisma_migrations` history. */
 export interface MigrationRecord {
@@ -134,8 +128,6 @@ const seconds = (ms: number) => `${String(ms / 1000)} s`;
 export interface StartupCheck {
   /** The one line to print before exiting 1; undefined to go on starting. */
   refusal?: string;
-  /** Identity rows the startup re-key gave their derived id. */
-  rekeyed?: number;
 }
 
 /**
@@ -144,18 +136,12 @@ export interface StartupCheck {
  * would otherwise hang the start with no output.
  *
  * It reads the migration history within STARTUP_CHECK_DEADLINE_MS and refuses
- * a database that is not at exactly this build's schema. It then re-runs the
- * one-time re-key statement within STARTUP_REKEY_DEADLINE_MS. That statement
- * is idempotent and changes nothing unless an unsupported writer left an
- * identity row with another id, which would let the identity authenticate but
- * not join a room. Each failure is the one line in `refusal`.
+ * a database that is not at exactly this build's schema, with the one line
+ * in `refusal`.
  */
 export const startupDatabaseCheck = async (
   databaseUrl: string,
-  deadlines: { check: number; rekey: number } = {
-    check: STARTUP_CHECK_DEADLINE_MS,
-    rekey: STARTUP_REKEY_DEADLINE_MS,
-  },
+  deadlines: { check: number } = { check: STARTUP_CHECK_DEADLINE_MS },
 ): Promise<StartupCheck> => {
   const { connectionString, ssl } = postgresConnection(databaseUrl);
   const client = new pg.Client({
@@ -199,29 +185,7 @@ export const startupDatabaseCheck = async (
     };
   }
 
+  await within(2_000, client.end()).catch(() => {});
   const refusal = schemaRefusal(history);
-  if (refusal) return { refusal };
-
-  try {
-    const rekeyed = await within(
-      deadlines.rekey + databaseDeadlines.rekeyGraceMs,
-      (async () => {
-        await client.query(
-          `SET statement_timeout = ${String(Math.trunc(deadlines.rekey))}`,
-        );
-        return (await client.query(rekeyStatement)).rowCount ?? 0;
-      })(),
-    );
-    await within(2_000, client.end()).catch(() => {});
-    return { rekeyed };
-  } catch (error) {
-    return {
-      refusal: refuse(
-        error instanceof Deadline
-          ? `the startup re-key of stored identities got no answer within ${seconds(deadlines.rekey + databaseDeadlines.rekeyGraceMs)}`
-          : `the startup re-key of stored identities failed or ran past ${seconds(deadlines.rekey)} (${describeError(error)})`,
-        `the result may be unknown after a lost connection. Confirm the database is reachable, then restart to retry the idempotent re-key (${RECOVERY})`,
-      ),
-    };
-  }
+  return refusal ? { refusal } : {};
 };
