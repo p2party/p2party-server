@@ -232,7 +232,8 @@
     - name: Read the currently installed listener units
       ansible.builtin.service_facts:
     - name: Disable the combined owner when switching back to standalone lookup
-      ansible.builtin.systemd_service: {name: p2party-server-relay.service, state: stopped, enabled: false}
+      ansible.builtin.systemd_service:
+        { name: p2party-server-relay.service, state: stopped, enabled: false }
       when: "'p2party-server-relay.service' in ansible_facts.services"
 
     - name: Enable and start coturn
