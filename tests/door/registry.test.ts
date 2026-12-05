@@ -530,6 +530,102 @@ describe("several workers", () => {
     expect(a.counts().knocks + b.counts().knocks).toBe(0);
   });
 
+  test("an admission holds only while the door at its locator has the key it was granted under", () => {
+    const { workers, flush, clock } = host(2);
+    const [a, b] = workers as [DoorRegistry, DoorRegistry];
+    /** Admit a new arrival on B through the door held on A. */
+    const admit = (holder: TestSocket, id: string, at: string) => {
+      const arrival = socket();
+      b.knock(arrival, id, at);
+      flush();
+      a.accept(holder, id);
+      flush();
+      b.end(arrival, id, "done");
+      flush();
+      return arrival;
+    };
+
+    // A rotation: the holder leaves, the grace ends, a door under a new key
+    // opens at the same locator. The old door's arrival is not eligible.
+    const first = socket();
+    a.open(first, locator(40), KEY_A, false);
+    flush();
+    const old = admit(first, knockId(500), locator(40));
+    expect(b.relayLocator(old)).toBe(locator(40));
+    a.socketClosed(first);
+    flush();
+    expect(b.relayLocator(old)).toBeUndefined(); // no door held in the grace
+    clock.advance(DOOR_LIMITS.graceMs);
+    flush();
+    const second = socket();
+    expect(a.open(second, locator(40), KEY_B, false).kind).toBe("opened");
+    flush();
+    expect(b.relayLocator(old)).toBeUndefined();
+    // An arrival the new door admits is eligible.
+    const fresh = admit(second, knockId(501), locator(40));
+    expect(b.relayLocator(fresh)).toBe(locator(40));
+
+    // The same key reopening after a socket loss keeps its admissions; a
+    // different key registered while it is held does not.
+    const third = socket();
+    a.open(third, locator(41), KEY_A, false);
+    flush();
+    const kept = admit(third, knockId(502), locator(41));
+    a.socketClosed(third);
+    flush();
+    a.open(socket(), locator(41), KEY_A, false);
+    flush();
+    expect(b.relayLocator(kept)).toBe(locator(41));
+
+    // A door that loses a race to an older registration under another key,
+    // through the sibling announcement, takes its admissions with it.
+    const loser = socket();
+    a.open(loser, locator(42), KEY_A, false);
+    flush();
+    const local = socket();
+    a.knock(local, knockId(503), locator(42));
+    a.accept(loser, knockId(503));
+    a.end(local, knockId(503), "done");
+    expect(a.relayLocator(local)).toBe(locator(42));
+    const before = a.counts().sockets;
+    a.fromSibling("worker-1", ["o", locator(42), KEY_B, 0, 0]);
+    expect(loser.take("doorReplaced")).toHaveLength(1);
+    expect(a.relayLocator(local)).toBeUndefined();
+    // Forgotten, not merely hidden: neither the loser's door nor the
+    // admission is left in the maps.
+    expect(a.counts().sockets).toBe(before - 2);
+  });
+
+  test("admissions through a sibling that dies are gone, even when the door comes back", () => {
+    const { workers, flush, kill } = host(2);
+    const [a, b] = workers as [DoorRegistry, DoorRegistry];
+    const holder = socket();
+    a.open(holder, locator(43), KEY_A, false);
+    flush();
+    const arrival = socket();
+    b.knock(arrival, knockId(510), locator(43));
+    flush();
+    a.accept(holder, knockId(510));
+    flush();
+    b.end(arrival, knockId(510), "done");
+    flush();
+    expect(b.relayLocator(arrival)).toBe(locator(43));
+    kill(0);
+    expect(b.relayLocator(arrival)).toBeUndefined();
+    // The holder reopens on the surviving worker with the same key; the
+    // admission granted through the dead worker does not come back.
+    const moved = socket();
+    expect(b.open(moved, locator(43), KEY_A, false).kind).toBe("opened");
+    expect(b.relayLocator(arrival)).toBeUndefined();
+    // A new arrival the moved door accepts is eligible.
+    const next = socket();
+    b.knock(next, knockId(511), locator(43));
+    b.accept(moved, knockId(511));
+    expect(b.relayLocator(next)).toBe(locator(43));
+    b.end(next, knockId(511), "done");
+    expect(b.relayLocator(next)).toBe(locator(43));
+  });
+
   test("the holder's worker refuses a knock when its door is busy or gone", () => {
     const { workers, flush } = host(2);
     const [a, b] = workers as [DoorRegistry, DoorRegistry];

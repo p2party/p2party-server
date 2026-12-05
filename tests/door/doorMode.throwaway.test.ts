@@ -387,6 +387,23 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
     await closeDoor(holder, locator);
     expect((await relayRequest(pending)).code).toBe("invalid_account");
     expect((await relayRequest(holder)).code).toBe("invalid_account");
+
+    // The door opens again at the same locator under a new key (new words
+    // were not chosen, or a squatter took it): the old admission stays void,
+    // and an arrival the new door accepts is eligible.
+    const rotated = await login();
+    expect((await openDoor(rotated, locator, newDoorKey())).type).toBe(
+      "doorOpened",
+    );
+    expect((await relayRequest(pending)).code).toBe("invalid_account");
+    const newcomer = await login();
+    const fourth = sendKnock(newcomer, locator);
+    await rotated.next(forKnock(fourth, "doorKnocked"));
+    sendAccept(rotated, fourth);
+    await Bun.sleep(50);
+    sendEnd(newcomer, fourth, "done");
+    await rotated.next(forKnock(fourth, "doorEnd"));
+    expect((await relayRequest(newcomer)).code).toBe("relay_busy");
   });
 
   // Online guesses (security review, 5 December): every knock that reaches a

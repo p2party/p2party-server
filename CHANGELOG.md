@@ -8,7 +8,7 @@ Signaling protocol 8 adds door mode: the words-and-PIN door of a one room. One m
 - `doorOpen` registers a room's locator under an Ed25519 door key whose proof binds this socket's login. The rules: `doorHeld` for another key, a swap with `replace` for the same key, 120 s of grace after the holder's socket closes, and `doorClose` forgets the door at once. A socket holds at most 16 doors.
 - `doorKnock` reaches the holder, on this worker or on a sibling over the Unix-socket links of 0.12.0. `doorFrame` and `doorEnd` are relayed between the two sockets: 64 frames and 256 KiB each way, 16 KiB a frame, 60 s a knock.
 - Online-guess limits: 10 knocks a minute per source and 60 per /24 or /48. Every knock that reached a holder counts as a refusal unless the holder accepted it (`doorAccept`) and it ended with `done`, so leaving before the answer counts like a wrong PIN. After 3 refusals in 10 minutes a source waits 500 ms × 2^(n−3), up to 5 minutes. A door takes 4 knocks at once and 30 a minute.
-- A door session's relay grants are counted per door, under an HMAC of its locator. They are open only to the door's holder and to an arrival its holder accepted, checked at every request, until the door closes.
+- A door session's relay grants are counted per door, under an HMAC of its locator. They are open only to the door's holder and to an arrival its holder accepted, checked at every request, while the door at that locator keeps the key the arrival was accepted under.
 - The protocol-7 room mesh is unchanged on protocol-7 sockets. The commit marked for the site's cutover removes it, so that release serves protocol 8 only.
 
 ## [0.12.2] — unreleased

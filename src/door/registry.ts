@@ -145,6 +145,12 @@ interface Knock {
   remote?: string;
   /** The door, on the holder's worker. */
   door?: Door;
+  /**
+   * The key of the door the knock reached, when it was sent there: an
+   * acceptance and an admission are valid only while the door registered at
+   * the locator still has this key.
+   */
+  doorKey: string;
   fromArrival: Direction;
   fromHolder: Direction;
   timer: unknown;
@@ -197,10 +203,11 @@ export class DoorRegistry {
   private readonly taking = new Map<DoorSocket, Set<Knock>>();
   /**
    * Doors whose holder accepted this socket as an arrival in a knock that
-   * then ended with `done`: it may draw on that door's relay grants while the
-   * door stays open (relayLocator).
+   * then ended with `done`, by locator, with the door key they were granted
+   * under: it may draw on that door's relay grants while the door registered
+   * at the locator has that key (relayLocator).
    */
-  private readonly admitted = new Map<DoorSocket, Set<string>>();
+  private readonly admitted = new Map<DoorSocket, Map<string, string>>();
   private link?: DoorLink;
   private self = "";
   readonly limits: KnockLimits;
@@ -312,28 +319,45 @@ export class DoorRegistry {
   /**
    * The door whose relay grants `socket` may draw on (spec section 2.3), or
    * undefined: a door it holds; else one whose holder accepted it in a knock
-   * that is still open, or that ended with `done` while the door is still
-   * held here or on a sibling. Asked at every relay request, so a refused,
-   * abandoned or pending arrival, or one whose door closed, gets nothing.
+   * that is still open, or that ended with `done`, while the door registered
+   * at that locator, here or on a sibling, has the key it was accepted
+   * under. Asked at every relay request, so a refused, abandoned or pending
+   * arrival gets nothing, and neither does one whose door closed or was
+   * registered again under another key (a rotation, or a squatter).
    */
   relayLocator(socket: DoorSocket): string | undefined {
     let found: string | undefined;
     for (const knock of this.taking.get(socket) ?? [])
-      if (knock.arrival === socket && knock.accepted) found = knock.locator;
+      if (
+        knock.arrival === socket &&
+        knock.accepted &&
+        this.currentKey(knock.locator) === knock.doorKey
+      )
+        found = knock.locator;
     if (found) return found;
-    for (const locator of this.admitted.get(socket) ?? [])
-      if (this.doors.has(locator) || this.remoteHolder(locator))
-        found = locator;
+    for (const [locator, key] of this.admitted.get(socket) ?? [])
+      if (this.currentKey(locator) === key) found = locator;
     if (found) return found;
     for (const locator of this.held.get(socket) ?? []) return locator;
     return undefined;
   }
 
-  /** The door `locator` closed: no arrival keeps its relay eligibility. */
-  private forgetAdmissions(locator: string): void {
-    for (const [socket, locators] of this.admitted)
-      if (locators.delete(locator) && locators.size === 0)
-        this.admitted.delete(socket);
+  /** The key of the door held at `locator`, here or on a linked sibling. */
+  private currentKey(locator: string): string | undefined {
+    return this.doors.get(locator)?.key ?? this.remoteHolder(locator)?.key;
+  }
+
+  /**
+   * Forget the admissions to the door at `locator`: all of them, or with
+   * `keep` those granted under any other key than `keep`.
+   */
+  private forgetAdmissions(locator: string, keep?: string): void {
+    for (const [socket, locators] of this.admitted) {
+      const key = locators.get(locator);
+      if (key === undefined || key === keep) continue;
+      locators.delete(locator);
+      if (locators.size === 0) this.admitted.delete(socket);
+    }
   }
 
   /** Whether this worker knows of a door or grace for `locator` anywhere. */
@@ -374,6 +398,7 @@ export class DoorRegistry {
     if (!doors) this.held.set(socket, (doors = new Set()));
     doors.add(locator);
     socket.joined?.(door.tag);
+    this.forgetAdmissions(locator, key);
     this.link?.broadcast(["o", locator, key, now, replaced ? 1 : 0]);
     return { kind: "opened" };
   }
@@ -501,7 +526,13 @@ export class DoorRegistry {
         this.tellArrival(socket, knockId, "busy", wait);
         return "busy";
       }
-      this.startKnock({ id: knockId, locator, arrival: socket, door });
+      this.startKnock({
+        id: knockId,
+        locator,
+        arrival: socket,
+        door,
+        doorKey: door.key,
+      });
       return "forwarded";
     }
     const remote = this.remoteHolder(locator);
@@ -511,6 +542,7 @@ export class DoorRegistry {
         locator,
         arrival: socket,
         remote: remote.server,
+        doorKey: remote.key,
       });
       return "forwarded";
     }
@@ -555,6 +587,7 @@ export class DoorRegistry {
     arrival?: DoorSocket;
     remote?: string;
     door?: Door;
+    doorKey: string;
   }): void {
     const knock: Knock = {
       ...parts,
@@ -605,8 +638,8 @@ export class DoorRegistry {
         this.limits.refused(arrival.source);
       else {
         let locators = this.admitted.get(arrival);
-        if (!locators) this.admitted.set(arrival, (locators = new Set()));
-        locators.add(knock.locator);
+        if (!locators) this.admitted.set(arrival, (locators = new Map()));
+        locators.set(knock.locator, knock.doorKey);
       }
     }
     this.knocks.delete(knock.id);
@@ -767,6 +800,8 @@ export class DoorRegistry {
         });
         // A holder with the certified key took over: the grace is over.
         if (this.grace.get(locator)?.key === key) this.endGrace(locator, true);
+        // Admissions under any other key are void.
+        this.forgetAdmissions(locator, key);
         const local = this.doors.get(locator);
         if (!local) return;
         // Two workers hold one locator. Both decide alike: a swap with the
@@ -787,8 +822,10 @@ export class DoorRegistry {
               : weReplace
                 ? false
                 : older(theirs, ours);
-        if (theyWin) this.dropDoor(local, true);
-        else
+        if (theyWin) {
+          this.dropDoor(local, true);
+          this.forgetAdmissions(locator);
+        } else
           this.link?.send(from, [
             "o",
             locator,
@@ -829,7 +866,13 @@ export class DoorRegistry {
           this.link?.send(from, ["n", knockId, "busy", wait]);
           return;
         }
-        this.startKnock({ id: knockId, locator, remote: from, door });
+        this.startKnock({
+          id: knockId,
+          locator,
+          remote: from,
+          door,
+          doorKey: door.key,
+        });
         return;
       }
       case "n": {
@@ -884,8 +927,12 @@ export class DoorRegistry {
    * every knock with an end there ends with `gone`.
    */
   siblingLost(from: string): void {
-    for (const locator of [...(this.remoteBy.get(from) ?? [])])
+    for (const locator of [...(this.remoteBy.get(from) ?? [])]) {
+      const held = this.remote.get(locator)?.get(from)?.held === true;
       this.deleteRemote(locator, from);
+      // Admissions granted through a door it held go with it.
+      if (held) this.forgetAdmissions(locator);
+    }
     for (const knock of [...this.knocks.values()])
       if (knock.remote === from) {
         (knock.arrival ?? knock.holder)?.deliver({
