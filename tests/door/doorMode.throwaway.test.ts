@@ -1,0 +1,455 @@
+/**
+ * Door mode (signaling protocol 8) against a real worker: registration, a
+ * knock and its relayed session, the rules for a held door, the frame and
+ * knock limits, and the close-code contract. research/plans/2026-12-02/
+ * 08-one-room-spec.md, sections 2 and 3, and acceptance tests R4.1 and R4.4.
+ */
+import crypto from "node:crypto";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+
+import {
+  startSignalingWorker,
+  type SignalingWorker,
+} from "../db/signalingWorker";
+import {
+  describeWithThrowawayPostgres,
+  freshDatabase,
+  type ThrowawayDatabase,
+} from "../db/throwawayPostgres";
+import {
+  arrive,
+  closeDoor,
+  doorLogin,
+  doorOpenFrame,
+  forKnock,
+  newDoorKey,
+  newKnockId,
+  newLocator,
+  openDoor,
+  relayRequest,
+  sendAccept,
+  sendEnd,
+  sendFrame,
+  sendKnock,
+  serveDoor,
+  type DoorSession,
+} from "./doorClient";
+
+let database: ThrowawayDatabase | undefined;
+let worker: SignalingWorker | undefined;
+const sessions: DoorSession[] = [];
+let nextAddress = 1;
+/** A fresh source address in its own /24, so the knock limits never mix tests. */
+const ip = () => {
+  const n = nextAddress++;
+  return `10.${String(n >> 8)}.${String(n & 255)}.1`;
+};
+const login = async (address = ip()) => {
+  const session = await doorLogin(worker!, { ip: address });
+  sessions.push(session);
+  return session;
+};
+
+describeWithThrowawayPostgres("door mode on one worker", () => {
+  beforeAll(async () => {
+    database = await freshDatabase();
+    worker = await startSignalingWorker(database.url, {
+      P2PARTY_TEST_HOOKS: "1",
+    });
+  }, 60_000);
+  afterAll(async () => {
+    for (const session of sessions.splice(0)) session.close();
+    await worker?.stop();
+    await database?.drop();
+  });
+
+  test("a protocol-8 socket logs in and is answered in protocol 8", async () => {
+    const session = await login();
+    expect(session.challengeId).toMatch(/^[0-9a-f-]{36}$/);
+    // A protocol-7 frame on it is a build mismatch.
+    session.send({
+      type: "room",
+      fromPeerId: session.id.peerId,
+      roomLocator: newLocator(),
+      roomRequestId: crypto.randomUUID(),
+      protocolVersion: 7,
+    });
+    const closed = await session.closedAt;
+    expect(closed.code).toBe(1003);
+    expect(closed.reason).toContain("version 8");
+  });
+
+  test("an unknown or malformed protocol-8 frame closes with 1003", async () => {
+    for (const frame of [
+      { type: "room", protocolVersion: 8 },
+      {
+        type: "doorKnock",
+        protocolVersion: 8,
+        knockId: "short",
+        locator: newLocator(),
+      },
+      {
+        type: "doorKnock",
+        protocolVersion: 8,
+        knockId: newKnockId(),
+        locator: "ab",
+      },
+      {
+        type: "doorFrame",
+        protocolVersion: 8,
+        knockId: newKnockId(),
+        seq: 64,
+        data: "AAAA",
+      },
+      {
+        type: "doorEnd",
+        protocolVersion: 8,
+        knockId: newKnockId(),
+        reason: "later",
+      },
+    ]) {
+      const session = await login();
+      session.send(frame);
+      expect((await session.closedAt).code).toBe(1003);
+    }
+  });
+
+  test("an arrival with the PIN is admitted through the holder", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    const key = newDoorKey();
+    expect((await openDoor(holder, locator, key)).type).toBe("doorOpened");
+    const door = serveDoor(holder, "1234");
+    const arrival = await login();
+    const outcome = await arrive(arrival, locator, "1234");
+    expect(outcome.kind).toBe("admitted");
+    door.stop();
+  });
+
+  test("a wrong PIN ends the knock with refused, and a refused source backs off", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    expect((await openDoor(holder, locator, newDoorKey())).type).toBe(
+      "doorOpened",
+    );
+    const door = serveDoor(holder, "1234");
+    const arrival = await login();
+    for (let i = 0; i < 3; i++)
+      expect((await arrive(arrival, locator, "9999")).kind).toBe("refused");
+    // R4.4: after three refusals the source's next knock waits at least 500 ms.
+    const next = await arrive(arrival, locator, "1234");
+    expect(next.kind).toBe("busy");
+    expect(
+      (next as { retryAfterSeconds: number }).retryAfterSeconds,
+    ).toBeGreaterThanOrEqual(1);
+    await Bun.sleep(600);
+    expect((await arrive(arrival, locator, "1234")).kind).toBe("admitted");
+    door.stop();
+  });
+
+  test("a holder's busy reaches the arrival", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+    const arrival = await login();
+    const knockId = sendKnock(arrival, locator);
+    await holder.next(forKnock(knockId, "doorKnocked"));
+    sendEnd(holder, knockId, "busy");
+    const end = await arrival.next(forKnock(knockId, "doorEnd"));
+    expect(end.reason).toBe("busy");
+  });
+
+  test("no door: doorAbsent", async () => {
+    const arrival = await login();
+    const knockId = sendKnock(arrival, newLocator());
+    const absent = await arrival.next(forKnock(knockId, "doorAbsent"));
+    expect(absent.retryAfterSeconds).toBe(30);
+  });
+
+  test("R4.1: a different key gets doorHeld; the same key swaps only with replace", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    const key = newDoorKey();
+    expect((await openDoor(holder, locator, key)).type).toBe("doorOpened");
+    const squatter = await login();
+    const held = await openDoor(squatter, locator, newDoorKey());
+    expect(held.type).toBe("doorHeld");
+    expect(held.doorKey).toBe(key.publicKey);
+    // Same key, no replace: held.
+    const successor = await login();
+    const plain = await openDoor(successor, locator, key);
+    expect(plain.type).toBe("doorHeld");
+    expect(plain.doorKey).toBe(key.publicKey);
+    // Same key with replace: swapped, and the old holder is told.
+    const swapped = await openDoor(successor, locator, key, { replace: true });
+    expect(swapped.type).toBe("doorOpened");
+    const replaced = await holder.next((f) => f.type === "doorReplaced");
+    expect(replaced.locator).toBe(locator);
+    // Knocks now reach the successor.
+    const arrival = await login();
+    const knockId = sendKnock(arrival, locator);
+    await successor.next(forKnock(knockId, "doorKnocked"));
+  });
+
+  test("R4.1: during the grace only the same key opens the door", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    const key = newDoorKey();
+    await openDoor(holder, locator, key);
+    holder.close();
+    await holder.closedAt;
+    // In the grace: knocks find no door, another key is held off.
+    const arrival = await login();
+    const knockId = sendKnock(arrival, locator);
+    await arrival.next(forKnock(knockId, "doorAbsent"));
+    const squatter = await login();
+    const held = await openDoor(squatter, locator, newDoorKey());
+    expect(held.type).toBe("doorHeld");
+    expect(held.doorKey).toBe(key.publicKey);
+    // The same key, from another member's socket, takes it back.
+    const successor = await login();
+    expect((await openDoor(successor, locator, key)).type).toBe("doorOpened");
+  });
+
+  test("R4.1: doorClose forgets the door at once", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+    await closeDoor(holder, locator);
+    // Any key may open it at once: no grace after a close.
+    const other = await login();
+    expect((await openDoor(other, locator, newDoorKey())).type).toBe(
+      "doorOpened",
+    );
+  });
+
+  test("a proof for another socket or locator is refused", async () => {
+    const holder = await login();
+    const other = await login();
+    const locator = newLocator();
+    const key = newDoorKey();
+    // Signed for `other`'s challenge id, sent on `holder`.
+    const frame = doorOpenFrame(other, locator, key);
+    holder.send(frame);
+    const refused = await holder.next(
+      (f) => f.type === "doorRefused" && f.requestId === frame.requestId,
+    );
+    expect(refused.reason).toBe("proof");
+    // Signed for another locator.
+    const wrong = doorOpenFrame(holder, newLocator(), key);
+    holder.send({ ...wrong, locator });
+    expect(
+      (
+        await holder.next(
+          (f) => f.type === "doorRefused" && f.requestId === wrong.requestId,
+        )
+      ).reason,
+    ).toBe("proof");
+  });
+
+  test("a socket holds at most 16 doors", async () => {
+    const holder = await login();
+    const key = newDoorKey();
+    for (let i = 0; i < 16; i++)
+      expect((await openDoor(holder, newLocator(), key)).type).toBe(
+        "doorOpened",
+      );
+    const refused = await openDoor(holder, newLocator(), key);
+    expect(refused.type).toBe("doorRefused");
+    expect(refused.reason).toBe("limit");
+  });
+
+  test("R4.1: frame limits of 16 KiB, 64 frames and 256 KiB each way", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+
+    // 64 frames pass; the 65th cannot be numbered (seq is 0 to 63), and a
+    // repeated or skipped seq ends the knock.
+    const arrival = await login();
+    const knockId = sendKnock(arrival, locator);
+    await holder.next(forKnock(knockId, "doorKnocked"));
+    for (let seq = 0; seq < 64; seq++)
+      sendFrame(arrival, knockId, seq, Buffer.alloc(16));
+    for (let seq = 0; seq < 64; seq++)
+      expect((await holder.next(forKnock(knockId, "doorFrame"))).seq).toBe(seq);
+    sendFrame(holder, knockId, 1, Buffer.alloc(16));
+    expect((await holder.next(forKnock(knockId, "doorEnd"))).reason).toBe(
+      "gone",
+    );
+    expect((await arrival.next(forKnock(knockId, "doorEnd"))).reason).toBe(
+      "gone",
+    );
+
+    // 16 KiB frames: sixteen fit in 256 KiB, the seventeenth ends the knock.
+    const second = sendKnock(arrival, locator);
+    await holder.next(forKnock(second, "doorKnocked"));
+    for (let seq = 0; seq < 17; seq++)
+      sendFrame(arrival, second, seq, crypto.randomBytes(16 * 1024));
+    for (let seq = 0; seq < 16; seq++)
+      expect((await holder.next(forKnock(second, "doorFrame"))).seq).toBe(seq);
+    expect((await holder.next(forKnock(second, "doorEnd"))).reason).toBe(
+      "gone",
+    );
+
+    // A frame over 16 KiB is malformed.
+    const third = sendKnock(arrival, locator);
+    await holder.next(forKnock(third, "doorKnocked"));
+    sendFrame(arrival, third, 0, crypto.randomBytes(16 * 1024 + 1));
+    expect((await arrival.closedAt).code).toBe(1003);
+    expect((await holder.next(forKnock(third, "doorEnd"))).reason).toBe("gone");
+  });
+
+  test("per door: four knocks at once, then doorBusy", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+    const arrivals = await Promise.all(
+      Array.from({ length: 5 }, () => login()),
+    );
+    const ids = arrivals.map((arrival) => sendKnock(arrival, locator));
+    for (const id of ids.slice(0, 4))
+      await holder.next(forKnock(id, "doorKnocked"));
+    const busy = await arrivals[4]!.next(forKnock(ids[4]!, "doorBusy"));
+    expect(busy.retryAfterSeconds).toBeGreaterThan(0);
+    for (const id of ids.slice(0, 4)) sendEnd(holder, id, "gone");
+  });
+
+  test("per source: ten knocks a minute", async () => {
+    const arrival = await login();
+    const locator = newLocator();
+    for (let i = 0; i < 10; i++) {
+      const id = sendKnock(arrival, locator);
+      await arrival.next(forKnock(id, "doorAbsent"));
+    }
+    const id = sendKnock(arrival, locator);
+    const busy = await arrival.next(forKnock(id, "doorBusy"));
+    expect(busy.retryAfterSeconds).toBeGreaterThan(0);
+  });
+
+  test("the holder's socket closing ends its knocks with gone", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+    const arrival = await login();
+    const knockId = sendKnock(arrival, locator);
+    await holder.next(forKnock(knockId, "doorKnocked"));
+    holder.close();
+    expect((await arrival.next(forKnock(knockId, "doorEnd"))).reason).toBe(
+      "gone",
+    );
+  });
+  // Relay eligibility (security review, 5 December). No relay role runs
+  // here: an eligible socket is refused for capacity (`relay_busy`) when it
+  // reaches the grants, an ineligible one before, with `invalid_account`,
+  // and nothing is counted against the door's grants for it.
+  test("only a holder, or an arrival the holder accepted, may ask for the door's relay grants", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+    expect((await relayRequest(holder)).code).toBe("relay_busy");
+
+    // Pending: knocked, the holder has not accepted.
+    const pending = await login();
+    const knockId = sendKnock(pending, locator);
+    await holder.next(forKnock(knockId, "doorKnocked"));
+    sendFrame(pending, knockId, 0, Buffer.alloc(64));
+    await holder.next(forKnock(knockId, "doorFrame"));
+    expect((await relayRequest(pending)).code).toBe("invalid_account");
+    // Accepted: eligible while the knock lasts and after it ends with done.
+    sendAccept(holder, knockId);
+    await Bun.sleep(50);
+    expect((await relayRequest(pending)).code).toBe("relay_busy");
+    sendEnd(pending, knockId, "done");
+    await holder.next(forKnock(knockId, "doorEnd"));
+    expect((await relayRequest(pending)).code).toBe("relay_busy");
+
+    // Refused.
+    const refused = await login();
+    const second = sendKnock(refused, locator);
+    await holder.next(forKnock(second, "doorKnocked"));
+    sendEnd(holder, second, "refused");
+    await refused.next(forKnock(second, "doorEnd"));
+    expect((await relayRequest(refused)).code).toBe("invalid_account");
+
+    // Abandoned by the arrival, and ended with `done` by an arrival the
+    // holder never accepted.
+    for (const reason of ["gone", "done"] as const) {
+      const walker = await login();
+      const third = sendKnock(walker, locator);
+      await holder.next(forKnock(third, "doorKnocked"));
+      sendEnd(walker, third, reason);
+      await holder.next(forKnock(third, "doorEnd"));
+      expect((await relayRequest(walker)).code).toBe("invalid_account");
+    }
+
+    // The door closes: the accepted arrival is no longer eligible.
+    await closeDoor(holder, locator);
+    expect((await relayRequest(pending)).code).toBe("invalid_account");
+    expect((await relayRequest(holder)).code).toBe("invalid_account");
+  });
+
+  // Online guesses (security review, 5 December): every knock that reaches a
+  // holder and ends without the holder's acceptance counts against the
+  // arrival's source, however it ends.
+  test("knocking and leaving before the answer counts like a refused PIN", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+
+    // One source waits for three refusals.
+    const patient = ip();
+    const waiting = await login(patient);
+    for (let i = 0; i < 3; i++) {
+      const id = sendKnock(waiting, locator);
+      await holder.next(forKnock(id, "doorKnocked"));
+      sendEnd(holder, id, "refused");
+      await waiting.next(forKnock(id, "doorEnd"));
+    }
+    const afterRefusals = sendKnock(waiting, locator);
+    const patientBusy = await waiting.next(forKnock(afterRefusals, "doorBusy"));
+
+    // Another knocks with a guess and closes its socket before any answer,
+    // three times, from three sockets of one source.
+    const impatient = ip();
+    for (let i = 0; i < 3; i++) {
+      const runner = await login(impatient);
+      const id = sendKnock(runner, locator);
+      sendFrame(runner, id, 0, Buffer.alloc(64));
+      await holder.next(forKnock(id, "doorKnocked"));
+      runner.close();
+      await runner.closedAt;
+      expect((await holder.next(forKnock(id, "doorEnd"))).reason).toBe("gone");
+    }
+    const again = await login(impatient);
+    const next = sendKnock(again, locator);
+    const impatientBusy = await again.next(forKnock(next, "doorBusy"));
+    expect(impatientBusy.retryAfterSeconds).toBe(patientBusy.retryAfterSeconds);
+
+    // A third abandons with doorEnd on one socket: the same.
+    const quitter = await login();
+    for (let i = 0; i < 3; i++) {
+      const id = sendKnock(quitter, locator);
+      await holder.next(forKnock(id, "doorKnocked"));
+      sendEnd(quitter, id, "gone");
+      await holder.next(forKnock(id, "doorEnd"));
+    }
+    const last = sendKnock(quitter, locator);
+    expect(
+      (await quitter.next(forKnock(last, "doorBusy"))).retryAfterSeconds,
+    ).toBe(patientBusy.retryAfterSeconds);
+
+    // An accepted knock that ends with done counts nothing.
+    const welcome = await login();
+    for (let i = 0; i < 4; i++) {
+      const id = sendKnock(welcome, locator);
+      await holder.next(forKnock(id, "doorKnocked"));
+      sendAccept(holder, id);
+      await Bun.sleep(20);
+      sendEnd(welcome, id, "done");
+      await holder.next(forKnock(id, "doorEnd"));
+    }
+    const fifth = sendKnock(welcome, locator);
+    await holder.next(forKnock(fifth, "doorKnocked"));
+  });
+});
