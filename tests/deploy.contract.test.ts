@@ -769,6 +769,27 @@ describe("production deployment contract", () => {
     );
   });
 
+  test("no deployment file turns on a test hook", () => {
+    // P2PARTY_TEST_HOOKS opens /test/doors and, with
+    // P2PARTY_TEST_RELAY_WITHOUT_COTURN, a relay without coturn
+    // (src/relay/role.ts): neither may reach a host.
+    const listed = Bun.spawnSync(["git", "ls-files", "-z", "--", "deploy/"], {
+      cwd: repoRoot,
+      stdout: "pipe",
+    });
+    expect(listed.exitCode).toBe(0);
+    const files = listed.stdout.toString().split("\0").filter(Boolean);
+    expect(files.length).toBeGreaterThan(10);
+    for (const file of files) {
+      const text = readFileSync(join(repoRoot, file));
+      for (const hook of [
+        "P2PARTY_TEST_HOOKS",
+        "P2PARTY_TEST_RELAY_WITHOUT_COTURN",
+      ])
+        expect(text.includes(hook), file).toBe(false);
+    }
+  });
+
   test("each worker has its own loopback port, and Caddy sends one source's sockets to one of them", () => {
     const environment = readAnsible("templates/signaling.env.j2");
     const production = Bun.YAML.parse(

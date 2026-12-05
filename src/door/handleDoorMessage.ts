@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { signalingRelayGrant, type RelayRequest } from "../relay/signaling";
 import type { RelayGrants } from "../relay/grants";
 import type { SignalingIdentityPolicy } from "../utils/signalingIdentity";
@@ -46,6 +48,11 @@ export interface DoorSocketState {
   source: KnockSource;
   /** Its handle in the registry, once it has logged in. */
   end?: DoorSocket;
+  /**
+   * Drawn at login, kept only here: the account its door relay grants are
+   * counted under (registry.ts, doorRelayPrincipal).
+   */
+  grantAccount?: string;
 }
 
 const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
@@ -128,6 +135,7 @@ const login = async (
     return;
   }
   state.end = doorSocketOf(ws, state);
+  state.grantAccount = randomBytes(32).toString("hex");
   sendBounded(ws, JSON.stringify(authenticated));
   if (ws.data.authenticationTimeout)
     clearTimeout(ws.data.authenticationTimeout);
@@ -156,17 +164,20 @@ const relay = async (
     !isUUID(msg.requestId, 4)
   )
     throw new MalformedDoorMessage("Malformed relay request");
-  // A door session's grants are counted per door, under its day tag (an
-  // HMAC of the locator), not per signing key: an arrival's key is new at
-  // every visit. Only a socket holding the door, or an arrival its holder
-  // accepted, may draw on them while the door keeps that instance
-  // (store.relayTag), asked again before a grant is issued: a pending,
+  // A door session's grants are counted per socket, not per signing key (an
+  // arrival's key is new at every visit) and not per door: each eligible
+  // socket has its own small budget (DOOR_RELAY_GRANTS) under an account
+  // drawn at login and kept only in this worker's memory, so the grant rows
+  // name no door, and one arrival cannot use up the holder's or another
+  // arrival's budget. Only a socket holding a live door, or an arrival its
+  // holder accepted, may draw on them while the door keeps that instance
+  // (store.relayRole), asked again before a grant is issued: a pending,
   // refused or abandoned arrival gets nothing.
   const end = state.end!;
-  const tag =
-    msg.type === "relay-return" ? undefined : await registry.relayTag(end);
+  const role =
+    msg.type === "relay-return" ? undefined : await registry.relayRole(end);
   const result =
-    msg.type !== "relay-return" && tag === undefined
+    msg.type !== "relay-return" && role === undefined
       ? { code: "invalid_account" as const }
       : await signalingRelayGrant(
           grants,
@@ -176,12 +187,12 @@ const relay = async (
           ws.data.publicKey,
           async () =>
             isVerifiedDoorSocket(ws) &&
-            (tag === undefined || (await registry.relayTag(end)) === tag),
+            (role === undefined || (await registry.relayRole(end)) === role),
           state.source,
           identityPolicy,
-          tag === undefined
+          role === undefined
             ? undefined
-            : { kind: "account", id: doorRelayPrincipal(tag) },
+            : doorRelayPrincipal(role, state.grantAccount!),
         );
   sendBounded(
     ws,

@@ -34,11 +34,29 @@ export function turnSettings(
   };
 }
 
+/**
+ * Tests only: with P2PARTY_TEST_HOOKS=1 and
+ * P2PARTY_TEST_RELAY_WITHOUT_COTURN=1 the grant issuer runs without its
+ * coturn child and issues no permits, so that a test on a machine without
+ * the p2party coturn build can redeem real grants and read the rows they
+ * leave (tests/door/doorPrivacy.throwaway.test.ts). No deployment sets
+ * either variable (tests/deploy.contract.test.ts).
+ */
+const coturnlessForTests = (env: NodeJS.ProcessEnv) =>
+  env.P2PARTY_TEST_HOOKS === "1" &&
+  env.P2PARTY_TEST_RELAY_WITHOUT_COTURN === "1";
+
 export async function openTurnRole(
   env: NodeJS.ProcessEnv,
   settings: NonNullable<ReturnType<typeof turnSettings>>,
 ) {
-  const child = await superviseCoturn(env, settings.relay, settings.lookup);
+  const child = coturnlessForTests(env)
+    ? {
+        permits: { issue: async () => {}, retire: async () => {} },
+        ready: () => true,
+        close: async () => {},
+      }
+    : await superviseCoturn(env, settings.relay, settings.lookup);
   if (!settings.relay || !settings.database || !child.permits)
     return { grants: undefined, close: child.close };
   const pool = new Pool({

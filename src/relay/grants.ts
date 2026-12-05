@@ -89,7 +89,16 @@ export function relayConfig(env: NodeJS.ProcessEnv) {
   return { secret, urls, scope };
 }
 type RelayConfig = NonNullable<ReturnType<typeof relayConfig>>;
-export type RelayPrincipal = { kind: "account" | "seat"; id: string };
+export type RelayPrincipal = {
+  kind: "account" | "seat";
+  id: string;
+  /**
+   * An account's grants in any hour; RELAY_LIMITS.accountGrantsPerHour
+   * unless set. A door session's socket has its own smaller budget
+   * (door/registry.ts, DOOR_RELAY_GRANTS).
+   */
+  grantsPerHour?: number;
+};
 export class RelayRefusal extends Error {
   constructor(
     readonly status: number,
@@ -234,7 +243,8 @@ export class RelayGrants {
       state.active >= this.capacity ? state.next_capacity.getTime() : 0,
       // V1 stored only a one-way account ID. For that last rolling hour a
       // returning caller could own any one old account, including the busiest.
-      state.hourly + state.previous_count >= RELAY_LIMITS.accountGrantsPerHour
+      state.hourly + state.previous_count >=
+        (principal.grantsPerHour ?? RELAY_LIMITS.accountGrantsPerHour)
         ? Math.min(
             state.oldest?.getTime() ?? Infinity,
             state.previous_oldest?.getTime() ?? Infinity,

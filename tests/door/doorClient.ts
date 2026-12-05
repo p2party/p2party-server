@@ -13,6 +13,8 @@ import crypto from "node:crypto";
 
 import { loginProof } from "../../src/utils/loginProof";
 import { doorOpenProof } from "../../src/door/protocol";
+import { relayProof } from "../../src/relay/signaling";
+import { solve } from "../utils/sponsoredAdmission";
 import { newIdentity, type Identity } from "../db/signalingWorker";
 
 export type Frame = Record<string, unknown> & { type: string };
@@ -272,6 +274,56 @@ export const relayRequest = async (
     (f) => f.type === "relay-challenge" && f.requestId === requestId,
   );
   return answer.result as { code?: string };
+};
+
+/**
+ * A whole relay grant on `session`: the challenge, its work and the request
+ * signed with the socket's login key. Resolves to the grant's `result`: TURN
+ * credentials, or a refusal's `code`.
+ */
+export const relayGrant = async (
+  session: DoorSession,
+): Promise<{
+  code?: string;
+  username?: string;
+  retryAfterSeconds?: number;
+}> => {
+  const frame = {
+    protocolVersion: 8,
+    fromPeerId: session.id.peerId,
+    requestId: crypto.randomUUID(),
+  };
+  session.send({ ...frame, type: "relay-challenge" });
+  const challenge = (
+    await session.next(
+      (f) => f.type === "relay-challenge" && f.requestId === frame.requestId,
+    )
+  ).result as { code?: string; challenge?: string; difficulty?: number };
+  if (challenge.code !== undefined || !challenge.challenge) return challenge;
+  const request = {
+    ...frame,
+    requestId: crypto.randomUUID(),
+    type: "relay-grant" as const,
+    ...solve({
+      challenge: challenge.challenge,
+      difficulty: challenge.difficulty!,
+    }),
+    signature: "",
+  };
+  request.signature = crypto
+    .sign(
+      null,
+      relayProof(session.host, session.challengeId, request),
+      session.id.privateKey,
+    )
+    .toString("hex");
+  session.send(request);
+  return (
+    await session.next(
+      (f) => f.type === "relay-grant" && f.requestId === request.requestId,
+      30_000,
+    )
+  ).result as { code?: string; username?: string };
 };
 
 /** A frame for `knockId` of one of `types`. */

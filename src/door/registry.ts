@@ -292,13 +292,14 @@ export class DoorRegistry {
   }
 
   /**
-   * The relay-grant principal `socket` may draw on (spec section 2.3): the
-   * day tag of a door it holds, one whose holder accepted it in a knock
-   * still open, or one that admitted it, while that door keeps the same
-   * instance (store.relayTag); undefined otherwise.
+   * Whether `socket` may draw on door relay grants, and as what (spec
+   * section 2.3): `holder` while it holds a live door, `arrival` while a
+   * live door's holder accepted it in a knock still open or the door
+   * admitted it, as long as that door keeps the same instance
+   * (store.relayRole); undefined otherwise.
    */
-  relayTag(socket: DoorSocket): Promise<string | undefined> {
-    return this.store.relayTag(socket.id, utcDay(this.now()));
+  relayRole(socket: DoorSocket): Promise<"holder" | "arrival" | undefined> {
+    return this.store.relayRole(socket.id);
   }
 
   /** One heartbeat: renew, register again what was lost, sweep. */
@@ -739,7 +740,26 @@ export class DoorRegistry {
 }
 
 /**
- * The relay-grant principal of a door session: its day tag, already an
- * HMAC of the locator (tags.ts), so the grant rows name no locator.
+ * Door relay grants a socket may draw on (security review of 5 December,
+ * findings 4 and 12): each eligible socket has its own small budget, so one
+ * person with the words and PIN cannot use up what the room's holder and
+ * other arrivals need. A holder's socket gets RELAY_LIMITS' four an hour, an
+ * accepted arrival's socket two for its admission (900 s).
  */
-export const doorRelayPrincipal = (tagHex: string): string => `door:${tagHex}`;
+export const DOOR_RELAY_GRANTS = Object.freeze({ holder: 4, arrival: 2 });
+
+/**
+ * The relay-grant principal of a door session's socket in `role`. Its
+ * account is a random value drawn when the socket logged in and kept only in
+ * that worker's memory (handleDoorMessage.ts), so the grant rows, which are
+ * in a logged table, hold SHA-512 of a random value: nothing derived from a
+ * door, a locator or a tag, and nothing the database maps to one.
+ */
+export const doorRelayPrincipal = (
+  role: "holder" | "arrival",
+  grantAccount: string,
+): { kind: "account"; id: string; grantsPerHour: number } => ({
+  kind: "account",
+  id: `door-${role}:${grantAccount}`,
+  grantsPerHour: DOOR_RELAY_GRANTS[role],
+});

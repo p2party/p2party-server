@@ -12,6 +12,26 @@ import { createHmac, hkdfSync } from "node:crypto";
  * again under the new day's tag (registry.ts). A database copy therefore
  * names no locator, and without the secret its tags cannot be tested
  * against a guessed one.
+ *
+ * Why the day keys are not a forward-secret ratchet (security review of 5
+ * December, finding 4). A ratchet, dayKey(d) = HKDF(dayKey(d − 1)) with the
+ * older keys erased, protects past tags only if no party keeps anything from
+ * which they can be recomputed. Here every worker and every host that shares
+ * the database must derive the same day key, and the only thing they share
+ * apart from the database is DOOR_TAG_SECRET: a static value from the
+ * operator's vault, rendered into every host's environment file at every
+ * deploy and read again by every worker that starts or restarts. Whoever can
+ * read that value can run the ratchet forward from its start to any day, so
+ * erasing the day keys in memory would add nothing. Real forward secrecy
+ * needs a mutable key that every worker and host advances in step, that no
+ * vault, environment file or database keeps, and that a new or rebuilt host
+ * copies from a live one; the hosts share no channel for that but the
+ * database, which must not hold it (a copy of the database together with the
+ * day key could test every tag of that day). What protects past tags instead:
+ * they exist only in the UNLOGGED door tables, which reach no WAL, replica
+ * or base backup and are swept the day after; and no logged table holds a
+ * door-derived value (relay grants are counted per socket, store.ts and
+ * handleDoorMessage.ts).
  */
 
 const DAY_MS = 86_400_000;

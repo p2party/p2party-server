@@ -8,13 +8,23 @@
  * PostgreSQL's own log with every statement and its parameters logged; and
  * after the holder leaves, the grace ends and the sweep runs, the door
  * tables and the worker's maps are empty. That wait is real: 120 s.
+ *
+ * The relay grants are real here (security review of 5 December, findings
+ * 4, 12 and 13): the worker runs the relay role without its coturn child
+ * (a test hook), the holder and two admitted arrivals redeem grants, and the
+ * logged grant table holds one account per socket, none of them derived
+ * from the door; one arrival's spent budget leaves the others theirs.
  */
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
+import { DoorTags, utcDay } from "../../src/door/tags";
 import {
   startSignalingWorker,
+  TEST_DOOR_TAG_SECRET,
   type SignalingWorker,
 } from "../db/signalingWorker";
 import {
@@ -28,6 +38,7 @@ import {
   newDoorKey,
   newLocator,
   openDoor,
+  relayGrant,
   sendEnd,
   sendKnock,
   serveDoor,
@@ -37,6 +48,7 @@ import {
 let database: ThrowawayDatabase | undefined;
 let worker: SignalingWorker | undefined;
 const sessions: DoorSession[] = [];
+const state = mkdtempSync(join(tmpdir(), "p2party-door-privacy-"));
 
 /** Every base table outside the catalogs, schema-qualified and quoted. */
 const tables = async (db: ThrowawayDatabase): Promise<string[]> =>
@@ -109,7 +121,14 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     );
     worker = await startSignalingWorker(
       database.url,
-      { P2PARTY_TEST_HOOKS: "1" },
+      {
+        P2PARTY_TEST_HOOKS: "1",
+        P2PARTY_ROLES: "signal,relay",
+        P2PARTY_TEST_RELAY_WITHOUT_COTURN: "1",
+        P2PARTY_STATE_DIR: state,
+        COTURN_SECRET: crypto.randomBytes(32).toString("hex"),
+        COTURN_URLS: "turn:relay.test:58683?transport=udp",
+      },
       true,
     );
   }, 60_000);
@@ -117,6 +136,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     for (const session of sessions.splice(0)) session.close();
     await worker?.stop();
     await database?.drop();
+    rmSync(state, { recursive: true, force: true });
   });
 
   test("R4.2: ten knocks write only UNLOGGED door rows; no locator in any table or log; nothing left after the grace", async () => {
@@ -136,8 +156,9 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     const door = serveDoor(holder, "2468");
 
     // Ten knocks from ten sources: six admitted, three refused, one that
-    // its arrival abandons.
+    // its arrival abandons. The first two admitted stay for their grants.
     const outcomes: string[] = [];
+    const admitted: DoorSession[] = [];
     for (let i = 0; i < 10; i++) {
       const arrival = await doorLogin(worker!, {
         ip: `198.18.${String(i + 1)}.1`,
@@ -155,22 +176,55 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
         outcomes.push(
           (await arrive(arrival, locator, i < 6 ? "2468" : "1357")).kind,
         );
-      arrival.close();
+      if (i < 2) admitted.push(arrival);
+      else arrival.close();
     }
     expect(outcomes.filter((o) => o === "admitted")).toHaveLength(6);
     expect(outcomes.filter((o) => o === "refused")).toHaveLength(3);
     door.stop();
 
-    // A relay request names the door's principal; without a relay role
-    // it is refused, and either way nothing is written outside the relay.
-    holder.send({
-      type: "relay-challenge",
-      protocolVersion: 8,
-      fromPeerId: holder.id.peerId,
-      requestId: crypto.randomUUID(),
-    });
-    const relay = await holder.next((f) => f.type === "relay-challenge");
-    expect((relay.result as { code: string }).code).toBe("relay_busy");
+    // Real grants. The first arrival spends its own budget of two and is
+    // refused a third; the second arrival and the holder still get theirs
+    // (one door-wide budget of four would have left the holder nothing).
+    const [first, second] = admitted as [DoorSession, DoorSession];
+    for (let i = 0; i < 2; i++)
+      expect((await relayGrant(first)).username).toBeString();
+    const spent = await relayGrant(first);
+    expect(spent.code).toBe("relay_busy");
+    expect(spent.retryAfterSeconds).toBeGreaterThan(0);
+    for (let i = 0; i < 2; i++)
+      expect((await relayGrant(second)).username).toBeString();
+    expect((await relayGrant(holder)).username).toBeString();
+    // The logged grant table: one account per socket, five grants, and no
+    // account derived from the door: not the day tag's old principal, not
+    // the tag, not the locator.
+    const { rows: grants } = await db.client.query<{ account: Buffer }>(
+      `SELECT account FROM p2party_relay.grants ORDER BY issued_at`,
+    );
+    expect(grants).toHaveLength(5);
+    const accounts = grants.map((g) => g.account.toString("hex"));
+    expect(new Set(accounts).size).toBe(3);
+    const tag = new DoorTags(Buffer.from(TEST_DOOR_TAG_SECRET))
+      .tag(locator, utcDay())
+      .toString("hex");
+    const doorDerived = [
+      `door:${tag}`,
+      tag,
+      locator,
+      `door-holder:${tag}`,
+      `door-arrival:${tag}`,
+    ].map((id) =>
+      crypto
+        .createHash("sha512")
+        .update("p2party/relay/account/v2\0")
+        .update(id)
+        .digest("hex"),
+    );
+    for (const account of accounts) {
+      expect(doorDerived).not.toContain(account);
+      expect(account.includes(tag.slice(0, 32))).toBe(false);
+    }
+    for (const arrival of admitted) arrival.close();
 
     holder.close();
     await holder.closedAt;
@@ -181,6 +235,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     // PostgreSQL: rows only in the UNLOGGED door tables (and relay grants).
     await Bun.sleep(1_000);
     const rows = await inserted();
+    expect(rows.map((row) => row.name)).toContain("p2party_relay.grants");
     const doorTables = [
       "public.Door",
       "public.DoorKnock",

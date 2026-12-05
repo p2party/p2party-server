@@ -270,28 +270,31 @@ export class DoorStore {
   }
 
   /**
-   * The tag of a door whose relay grants `socket` may draw on: one it holds,
-   * one whose holder accepted it in a knock still open, or one that admitted
-   * it, while that door keeps the same live instance. Undefined otherwise.
+   * Whether `socket` may draw on door relay grants, and as what: `holder`
+   * while it holds a live door, `arrival` while a live door's holder has
+   * accepted it in a knock still open or the door admitted it, as long as
+   * that door keeps the same instance.
+   * Undefined otherwise. The grants themselves are counted per socket, under
+   * an account no table maps to a door (handleDoorMessage.ts).
    */
-  async relayTag(socket: string, day: number): Promise<string | undefined> {
-    const { rows } = await this.pool.query<{ tag: string }>(
-      `SELECT encode(d."locatorTag", 'hex') AS tag FROM "Door" d
-         WHERE d."holderSocket" = $1 AND d."day" = $2
-       UNION ALL
-       SELECT encode(d."locatorTag", 'hex') FROM "DoorKnock" k
-         JOIN "Door" d ON d."instanceId" = k."instanceId"
-         WHERE k."arrivalSocket" = $1 AND k."state" = 'accepted'
-           AND k."expiresAt" > now() AND d."graceUntil" IS NULL AND d."day" = $2
-       UNION ALL
-       SELECT encode(d."locatorTag", 'hex') FROM "DoorAdmission" a
-         JOIN "Door" d ON d."instanceId" = a."instanceId"
-         WHERE a."socketId" = $1 AND a."expiresAt" > now()
-           AND d."graceUntil" IS NULL AND d."day" = $2
-       LIMIT 1`,
-      [socket, day],
+  async relayRole(socket: string): Promise<"holder" | "arrival" | undefined> {
+    const { rows } = await this.pool.query<{ role: "holder" | "arrival" }>(
+      `SELECT role FROM (
+         SELECT 'holder' AS role FROM "Door" d WHERE d."holderSocket" = $1
+         UNION ALL
+         SELECT 'arrival' FROM "DoorKnock" k
+           JOIN "Door" d ON d."instanceId" = k."instanceId"
+           WHERE k."arrivalSocket" = $1 AND k."state" = 'accepted'
+             AND k."expiresAt" > now() AND d."graceUntil" IS NULL
+         UNION ALL
+         SELECT 'arrival' FROM "DoorAdmission" a
+           JOIN "Door" d ON d."instanceId" = a."instanceId"
+           WHERE a."socketId" = $1 AND a."expiresAt" > now()
+             AND d."graceUntil" IS NULL
+       ) eligible ORDER BY role DESC LIMIT 1`,
+      [socket],
     );
-    return rows[0]?.tag;
+    return rows[0]?.role;
   }
 
   /** Queue `payload` for a worker on another host and wake it. */

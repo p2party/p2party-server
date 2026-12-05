@@ -48,7 +48,7 @@ const stubStore = () => {
     }),
     admit: async () => {},
     forgetSocket: async () => {},
-    relayTag: async () => undefined,
+    relayRole: async () => undefined,
     sweep: async () => {},
   };
   return { state, store: store as unknown as DoorStore };

@@ -90,7 +90,7 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(doors[0].instanceId).toBe(instance);
     const arrival = randomUUID();
     await admit(tag, instance, arrival);
-    expect(await store.relayTag(arrival, DAY)).toBe(tag.toString("hex"));
+    expect(await store.relayRole(arrival)).toBe("arrival");
   });
 
   test("a losing registration revokes nothing", async () => {
@@ -105,8 +105,8 @@ describeWithThrowawayPostgres("the door table", () => {
       expect(
         (await store.register(tag, DAY, key(), holder(), replace)).kind,
       ).toBe("held");
-    expect(await store.relayTag(arrival, DAY)).toBe(tag.toString("hex"));
-    expect(await store.relayTag(first.socket, DAY)).toBe(tag.toString("hex"));
+    expect(await store.relayRole(arrival)).toBe("arrival");
+    expect(await store.relayRole(first.socket)).toBe("holder");
     expect((await store.route(tag))?.instance).toBe(opened.instance);
   });
 
@@ -141,16 +141,14 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(second.replaced?.instance).toBe(first.instance);
 
     // The old instance's admission and knock are void.
-    expect(await store.relayTag(admitted, DAY)).toBeUndefined();
+    expect(await store.relayRole(admitted)).toBeUndefined();
     expect(await store.accept(late, first.instance)).toBe(false);
     expect((await store.finishKnock(late))?.accepted).toBe(false);
     // The new holder is eligible; a new arrival it admits is too.
-    expect(await store.relayTag(successor.socket, DAY)).toBe(
-      tag.toString("hex"),
-    );
+    expect(await store.relayRole(successor.socket)).toBe("holder");
     const fresh = randomUUID();
     await admit(tag, second.instance, fresh);
-    expect(await store.relayTag(fresh, DAY)).toBe(tag.toString("hex"));
+    expect(await store.relayRole(fresh)).toBe("arrival");
   });
 
   test("the grace: only the same key until it ends, then any key; a close forgets at once", async () => {
@@ -216,7 +214,6 @@ describeWithThrowawayPostgres("the door table", () => {
     const today = tags.tag(room, DAY + 1);
     expect(today).not.toEqual(yesterday);
     expect(await store.route(today)).toBeUndefined();
-    expect(await store.relayTag(arrival, DAY + 1)).toBeUndefined();
     await store.sweep(DAY + 1);
     const { rows: left } = await pool.query(
       `SELECT 1 FROM "Door" WHERE "day" <= $1`,
@@ -224,6 +221,7 @@ describeWithThrowawayPostgres("the door table", () => {
     );
     expect(left).toHaveLength(0);
     expect(await rows("DoorAdmission")).toBe(0);
+    expect(await store.relayRole(arrival)).toBeUndefined();
     // The holder registers again under today's tag.
     expect(
       (await store.register(today, DAY + 1, key(), holder(), false)).kind,
