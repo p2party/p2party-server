@@ -1215,8 +1215,11 @@
       debug:
         msg: >-
           p2party signaling server {{ expected_server_version }} deployed to
-          {{ inventory_hostname }} on {{ signaling_instance_ports | length }}
-          verified workers
+          {{ inventory_hostname }}: {{ signaling_instance_ports | length }}
+          services of {{ signaling_workers | default(1) | int }} worker
+          processes each,
+          {{ (signaling_instance_ports | length) * (signaling_workers | default(1) | int) }}
+          in all, {{ signaling_upstream_ports | length }} worker ports verified
 
   handlers:
     # journald re-reads its configuration only on restart. Since systemd 230 it
