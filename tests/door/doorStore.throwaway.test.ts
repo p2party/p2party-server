@@ -1,8 +1,9 @@
 /**
- * The door table's rules in PostgreSQL (src/door/store.ts, migration
- * 20261206000000_door_tables): unlogged tables, one row per door settled by
- * the unique key, instances that void earlier knocks and admissions, the
- * daily key, and what a crash of the database leaves.
+ * The door table's rules in PostgreSQL (src/door/store.ts, migrations
+ * 20261206000000_door_tables and 20261206000100_door_lineage): unlogged
+ * tables, one row per door and day settled by the unique key, instances
+ * that void earlier knocks and admissions, the next day's row carried under
+ * the same instance, the daily key, and what a crash of the database leaves.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -199,12 +200,12 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(reclaimed.kind).toBe("opened");
     // A live worker's heartbeat keeps its row out of the sweep.
     if (reclaimed.kind !== "opened") return;
-    expect((await store.heartbeat([reclaimed.instance])).size).toBe(0);
+    expect((await store.heartbeat([reclaimed.instance], DAY)).size).toBe(0);
     await store.sweep(DAY);
     expect((await store.route(tag))?.instance).toBe(reclaimed.instance);
   });
 
-  test("the daily key: yesterday's rows match no tag and are swept", async () => {
+  test("the daily key: a day with nothing carried leaves yesterday's rows, which match no tag and are swept", async () => {
     const room = locator();
     const yesterday = tags.tag(room, DAY);
     const opened = await store.register(yesterday, DAY, key(), holder(), false);
@@ -214,6 +215,10 @@ describeWithThrowawayPostgres("the door table", () => {
     const today = tags.tag(room, DAY + 1);
     expect(today).not.toEqual(yesterday);
     expect(await store.route(today)).toBeUndefined();
+    // The heartbeat of the new day finds no row of that day.
+    expect([...(await store.heartbeat([opened.instance], DAY + 1))]).toEqual([
+      opened.instance,
+    ]);
     await store.sweep(DAY + 1);
     const { rows: left } = await pool.query(
       `SELECT 1 FROM "Door" WHERE "day" <= $1`,
@@ -226,6 +231,148 @@ describeWithThrowawayPostgres("the door table", () => {
     expect(
       (await store.register(today, DAY + 1, key(), holder(), false)).kind,
     ).toBe("opened");
+  });
+
+  test("a carried next-day row: one instance owns both days, another key is held on the new day, and admissions outlive midnight", async () => {
+    const room = locator();
+    const doorKey = key();
+    const first = holder();
+    const today = tags.tag(room, DAY);
+    const tomorrow = tags.tag(room, DAY + 1);
+    const opened = await store.register(today, DAY, doorKey, first, false);
+    if (opened.kind !== "opened") throw new Error("not opened");
+    const arrival = randomUUID();
+    await admit(today, opened.instance, arrival);
+    // Before midnight the holder's worker carries the next day's tag.
+    expect(
+      await store.registerMany(
+        [
+          {
+            tag: tomorrow,
+            instance: opened.instance,
+            socket: first.socket,
+            key: doorKey,
+          },
+        ],
+        DAY + 1,
+        first.worker,
+        first.host,
+      ),
+    ).toEqual(new Set([tomorrow.toString("hex")]));
+    // On the new day: the same instance, the same holder's worker; another
+    // key, with or without replace, is held.
+    expect(await store.route(tomorrow)).toEqual({
+      instance: opened.instance,
+      worker: first.worker,
+      host: first.host,
+    });
+    for (const replace of [false, true])
+      expect(
+        await store.register(tomorrow, DAY + 1, key(), holder(), replace),
+      ).toEqual({ kind: "held", key: doorKey });
+    // The same holder asking again is told it holds it, under its instance.
+    expect(
+      await store.register(tomorrow, DAY + 1, doorKey, first, false),
+    ).toEqual({ kind: "opened", instance: opened.instance });
+    // Midnight: yesterday's row goes, the instance and its admission stay.
+    expect((await store.heartbeat([opened.instance], DAY + 1)).size).toBe(0);
+    await store.sweep(DAY + 1);
+    expect(await store.route(today)).toBeUndefined();
+    expect(await store.relayRole(arrival)).toBe("arrival");
+    expect(await store.relayRole(first.socket)).toBe("holder");
+  });
+
+  test("a takeover, a grace and a close act on both days' rows of an instance", async () => {
+    const room = locator();
+    const doorKey = key();
+    const first = holder();
+    const today = tags.tag(room, DAY);
+    const tomorrow = tags.tag(room, DAY + 1);
+    const opened = await store.register(today, DAY, doorKey, first, false);
+    if (opened.kind !== "opened") throw new Error("not opened");
+    await store.register(
+      tomorrow,
+      DAY + 1,
+      doorKey,
+      first,
+      false,
+      opened.instance,
+    );
+    const instances = async () =>
+      (
+        await pool.query<{ instanceId: string; grace: boolean }>(
+          `SELECT "instanceId", "graceUntil" IS NOT NULL AS grace FROM "Door"
+           WHERE "locatorTag" = ANY($1) ORDER BY "day"`,
+          [[today, tomorrow]],
+        )
+      ).rows;
+    expect((await instances()).map((r) => r.instanceId)).toEqual([
+      opened.instance,
+      opened.instance,
+    ]);
+    // A handoff with replace moves both rows to the successor's instance.
+    const successor = holder();
+    const moved = await store.register(today, DAY, doorKey, successor, true);
+    if (moved.kind !== "opened") throw new Error("not taken over");
+    expect(moved.replaced).toEqual({
+      worker: first.worker,
+      instance: opened.instance,
+    });
+    expect((await instances()).map((r) => r.instanceId)).toEqual([
+      moved.instance,
+      moved.instance,
+    ]);
+    expect((await store.route(tomorrow))?.worker).toBe(successor.worker);
+    // A grace covers both: another key is held on either day.
+    await store.startGrace(moved.instance);
+    expect((await instances()).map((r) => r.grace)).toEqual([true, true]);
+    expect(
+      (await store.register(tomorrow, DAY + 1, key(), holder(), true)).kind,
+    ).toBe("held");
+    // doorClose forgets both.
+    await store.close(moved.instance);
+    expect(await instances()).toEqual([]);
+  });
+
+  test("registerMany: free tags in one statement, each under its own instance; a taken tag is left alone", async () => {
+    const taken = tags.tag(locator(), DAY);
+    const owner = key();
+    await store.register(taken, DAY, owner, holder(), false);
+    const worker = randomUUID();
+    const entries = Array.from({ length: 2_500 }, () => ({
+      tag: tags.tag(locator(), DAY),
+      instance: randomUUID(),
+      socket: randomUUID(),
+      key: key(),
+    }));
+    const mine = {
+      tag: taken,
+      instance: randomUUID(),
+      socket: randomUUID(),
+      key: key(),
+    };
+    const started = performance.now();
+    const registered = await store.registerMany(
+      [...entries, mine],
+      DAY,
+      worker,
+      "test-host",
+    );
+    const ms = performance.now() - started;
+    expect(registered.size).toBe(entries.length);
+    expect(registered.has(taken.toString("hex"))).toBe(false);
+    expect(ms).toBeLessThan(5_000);
+    const { rows: doors } = await pool.query<{ n: string }>(
+      `SELECT count(*) AS n FROM "Door" WHERE "holderWorker" = $1`,
+      [worker],
+    );
+    expect(Number(doors[0]!.n)).toBe(entries.length);
+    expect((await store.route(entries[7]!.tag))?.instance).toBe(
+      entries[7]!.instance,
+    );
+    expect(
+      (await store.register(taken, DAY, mine.key, holder(), false)).kind,
+    ).toBe("held");
   });
 
   test("after a crash of the database (TRUNCATE, as recovery does to UNLOGGED tables) nothing remains", async () => {
@@ -245,8 +392,9 @@ describeWithThrowawayPostgres("the door table", () => {
     await pool.query(`TRUNCATE ${TABLES.map((t) => `"${t}"`).join(", ")}`);
     for (const table of TABLES) expect(await rows(table)).toBe(0);
     // The holder's worker finds its row missing at its next heartbeat and
-    // registers again: a new instance, so nothing from before is valid.
-    expect([...(await store.heartbeat([opened.instance]))]).toEqual([
+    // registers again; the knocks and admissions of before are gone with
+    // the truncated tables.
+    expect([...(await store.heartbeat([opened.instance], DAY + 1))]).toEqual([
       opened.instance,
     ]);
   });

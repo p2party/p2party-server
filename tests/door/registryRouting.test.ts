@@ -28,6 +28,7 @@ const stubStore = () => {
   };
   const store = {
     register: async () => ({ kind: "opened", instance: state.instance }),
+    registerMany: async () => new Set<string>(),
     startGrace: async () => {},
     close: async () => {},
     heartbeat: async () => new Set<string>(),

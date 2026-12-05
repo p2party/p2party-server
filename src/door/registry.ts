@@ -8,8 +8,14 @@ import {
   type DoorEndReason,
   type DoorServerFrame,
 } from "./protocol";
-import { DOOR_HEARTBEAT_MS, type DoorStore } from "./store";
-import { utcDay, type DoorTags } from "./tags";
+import {
+  DOOR_CARRY_MS,
+  DOOR_DAY_OVERLAP_MS,
+  DOOR_HEARTBEAT_MS,
+  type DoorHolder,
+  type DoorStore,
+} from "./store";
+import { untilNextDay, utcDay, type DoorTags } from "./tags";
 
 /**
  * Door mode on one signaling worker (spec sections 2 and 3).
@@ -27,7 +33,14 @@ import { utcDay, type DoorTags } from "./tags";
  * A knock is routed by the door row to the holder's worker, which accepts it
  * only if its holder still holds that very instance; the two workers then
  * relay the session's frames to each other (DoorWorkerMessage), over the
- * sibling link on one host or the database across hosts (routing.ts).
+ * sibling link on one host or the database across hosts (service.ts).
+ *
+ * The turn of the UTC day (security review of 5 December, finding 1): in the
+ * last DOOR_CARRY_MS of each day this worker registers the next day's tag of
+ * every door it holds, in one batch, under the door's own instance (carry).
+ * At midnight the holding moves to that row (roll) with its knocks and
+ * admissions intact, a knock computed with either day's tag reaches the same
+ * holder, and nobody else can open the door: its next-day tag was never free.
  */
 
 /** A protocol-8 socket, as the registry sees it. */
@@ -77,7 +90,7 @@ export const DOOR_SIBLING_TAGS: ReadonlySet<string> = new Set([
   "R",
 ]);
 
-/** How a message reaches another worker (routing.ts). */
+/** How a message reaches another worker (service.ts). */
 export interface DoorRouter {
   send(worker: string, message: DoorWorkerMessage): void;
 }
@@ -93,6 +106,10 @@ interface Holding {
   key: string;
   day: number;
   tag: Buffer;
+  /** The next day's tag, registered under this instance before midnight. */
+  next?: { day: number; tag: Buffer };
+  /** The tag of the day before, for knocks that read it just before midnight. */
+  previous?: Buffer;
   socket: DoorSocket;
   tableTag: string;
   knocks: Set<Knock>;
@@ -146,14 +163,15 @@ export class DoorRegistry {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** Reach other workers through `router` (routing.ts). */
+  /** Reach other workers through `router` (service.ts). */
   attach(router: DoorRouter): void {
     this.router = router;
   }
 
   /**
-   * Renew this worker's doors every DOOR_HEARTBEAT_MS, register them again
-   * when their row is gone or the UTC day changed, and sweep what expired.
+   * Renew this worker's doors every DOOR_HEARTBEAT_MS, register the next
+   * day's tags in the last DOOR_CARRY_MS of a day, register doors again
+   * whose row is gone, and sweep what expired.
    */
   start(): void {
     this.timer ??= setInterval(() => {
@@ -212,13 +230,15 @@ export class DoorRegistry {
   ): Promise<DoorOpenOutcome> {
     const day = utcDay(this.now());
     const own = this.held.get(socket);
-    for (const holding of own ?? [])
+    for (const holding of own ?? []) {
+      this.roll(holding, day);
       if (
         holding.locator === locator &&
         holding.key === key &&
         holding.day === day
       )
         return { kind: "opened" };
+    }
     if (
       (own?.size ?? 0) + (this.opening.get(socket) ?? 0) >=
       DOOR_LIMITS.doorsPerSocket
@@ -231,7 +251,7 @@ export class DoorRegistry {
         tag,
         day,
         key,
-        { worker: this.self, host: this.host, socket: socket.id },
+        this.holderOf(socket),
         replace,
       );
       if (outcome.kind === "held")
@@ -240,8 +260,9 @@ export class DoorRegistry {
         await this.store.startGrace(outcome.instance);
         return { kind: "opened" };
       }
-      if (!this.holdings.has(outcome.instance))
-        this.hold({
+      let holding = this.holdings.get(outcome.instance);
+      if (!holding) {
+        holding = {
           instance: outcome.instance,
           locator,
           key,
@@ -252,15 +273,46 @@ export class DoorRegistry {
           knocks: new Set(),
           windowStart: this.now(),
           windowCount: 0,
-        });
+        };
+        this.hold(holding);
+      }
       if (outcome.replaced)
         this.route(outcome.replaced.worker, ["R", outcome.replaced.instance]);
+      // Opened in the last minutes of the day: its next-day tag at once,
+      // not at the next heartbeat, which may come after midnight.
+      if (untilNextDay(this.now()) <= DOOR_CARRY_MS)
+        await this.carry([holding], day + 1);
       return { kind: "opened" };
     } finally {
       const left = (this.opening.get(socket) ?? 1) - 1;
       if (left > 0) this.opening.set(socket, left);
       else this.opening.delete(socket);
     }
+  }
+
+  private holderOf(socket: DoorSocket): DoorHolder {
+    return { worker: this.self, host: this.host, socket: socket.id };
+  }
+
+  /** The tags, in hex, that a knock for `holding` may name. */
+  private tagsOf(holding: Holding): Set<string> {
+    const tags = new Set([holding.tag.toString("hex")]);
+    if (holding.next) tags.add(holding.next.tag.toString("hex"));
+    if (holding.previous) tags.add(holding.previous.toString("hex"));
+    return tags;
+  }
+
+  /**
+   * The day turned and this holding carried its tag into it: the next-day
+   * row, registered under the same instance, is now the door's row. Its
+   * knocks and admissions stay, bound to the same instance.
+   */
+  private roll(holding: Holding, day: number): void {
+    if (holding.day >= day || holding.next?.day !== day) return;
+    holding.previous = holding.tag;
+    holding.tag = holding.next.tag;
+    holding.day = day;
+    holding.next = undefined;
   }
 
   private hold(holding: Holding): void {
@@ -302,20 +354,27 @@ export class DoorRegistry {
     return this.store.relayRole(socket.id);
   }
 
-  /** One heartbeat: renew, register again what was lost, sweep. */
+  /**
+   * One heartbeat: roll holdings into a new day, renew their rows, register
+   * again what was lost, carry the next day's tags in the last
+   * DOOR_CARRY_MS of the day, sweep.
+   */
   async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
     try {
       const day = utcDay(this.now());
-      const current = [...this.holdings.values()].filter((h) => h.day === day);
+      for (const holding of this.holdings.values()) this.roll(holding, day);
+      const all = [...this.holdings.values()];
       const missing = await this.store.heartbeat(
-        current.map((h) => h.instance),
+        all.map((h) => h.instance),
+        day,
       );
-      for (const holding of [...this.holdings.values()])
-        if (holding.day !== day || missing.has(holding.instance))
-          await this.reassert(holding, day);
-      await this.store.sweep(day);
+      const lost = all.filter((h) => h.day !== day || missing.has(h.instance));
+      if (lost.length) await this.reassert(lost, day);
+      if (untilNextDay(this.now()) <= DOOR_CARRY_MS)
+        await this.carry([...this.holdings.values()], day + 1);
+      await this.store.sweep(utcDay(this.now() - DOOR_DAY_OVERLAP_MS));
     } catch {
       // The next tick tries again; a stale row turns into a grace meanwhile.
     } finally {
@@ -324,42 +383,145 @@ export class DoorRegistry {
   }
 
   /**
-   * Register a holding again: its row is gone (a crash of the database
-   * emptied the table, a sweep took it after a stall) or a new UTC day
-   * began. A door registered by another holder meanwhile wins, and this
-   * holder is told `doorReplaced`.
+   * Register the tags of day `day` (tomorrow) of `holdings` under their own
+   * instances, in one batch: from then on another key's `doorOpen` for that
+   * tag gets `doorHeld`, and at midnight the door simply rolls over (roll).
+   * A tag that has a row already is settled one by one: this door's own row
+   * (its takeover moved it here) is kept; one held by anybody else is left
+   * alone, and at midnight the holder is told `doorReplaced` (reassert).
    */
-  private async reassert(holding: Holding, day: number): Promise<void> {
-    if (this.holdings.get(holding.instance) !== holding) return;
-    const tag = this.tags.tag(holding.locator, day);
-    const outcome = await this.store.register(
-      tag,
-      day,
-      holding.key,
-      { worker: this.self, host: this.host, socket: holding.socket.id },
-      false,
+  private async carry(holdings: Holding[], day: number): Promise<void> {
+    const due = holdings.filter(
+      (h) =>
+        this.holdings.get(h.instance) === h &&
+        h.day === day - 1 &&
+        h.next?.day !== day,
     );
-    if (this.holdings.get(holding.instance) !== holding) return;
-    const previous = holding.instance;
-    if (outcome.kind === "held" || this.closed.has(holding.socket)) {
-      this.release(holding);
-      if (outcome.kind === "held")
-        holding.socket.deliver({
-          type: "doorReplaced",
-          protocolVersion: DOOR_PROTOCOL_VERSION,
-          locator: holding.locator,
-        });
-      return;
+    if (due.length === 0) return;
+    const entries = due.map((holding) => ({
+      holding,
+      tag: this.tags.tag(holding.locator, day),
+    }));
+    const registered = await this.store.registerMany(
+      entries.map(({ holding, tag }) => ({
+        tag,
+        instance: holding.instance,
+        socket: holding.socket.id,
+        key: holding.key,
+      })),
+      day,
+      this.self,
+      this.host,
+    );
+    for (const { holding, tag } of entries) {
+      if (this.holdings.get(holding.instance) !== holding) continue;
+      if (!registered.has(tag.toString("hex"))) {
+        const outcome = await this.store.register(
+          tag,
+          day,
+          holding.key,
+          this.holderOf(holding.socket),
+          false,
+          holding.instance,
+        );
+        if (
+          outcome.kind !== "opened" ||
+          outcome.instance !== holding.instance ||
+          this.holdings.get(holding.instance) !== holding
+        )
+          continue;
+      }
+      holding.next = { day, tag };
     }
-    if (outcome.instance === previous) return;
-    // A new instance: knocks bound to the old one end, and its row goes.
-    for (const knock of [...holding.knocks]) this.abort(knock, "gone", true);
-    this.holdings.delete(previous);
-    holding.instance = outcome.instance;
+    // A socket that closed meanwhile: its rows, the new one too, keep only
+    // their grace.
+    for (const { holding } of entries)
+      if (this.closed.has(holding.socket))
+        await this.store.startGrace(holding.instance);
+  }
+
+  /**
+   * Register holdings again on day `day`: their row is gone (a crash of the
+   * database emptied the table, a sweep took it after a stall) or the day
+   * turned with nothing carried. Free tags are registered in one batch under
+   * each holding's own instance, so a crash of the database that empties
+   * every door is repaired in one statement, not one round trip per door. A
+   * tag registered by another holder meanwhile wins, and this holder is told
+   * `doorReplaced`.
+   */
+  private async reassert(lost: Holding[], day: number): Promise<void> {
+    const entries = lost
+      .filter((h) => this.holdings.get(h.instance) === h)
+      .map((holding) => ({
+        holding,
+        tag: this.tags.tag(holding.locator, day),
+      }));
+    if (entries.length === 0) return;
+    const registered = await this.store.registerMany(
+      entries
+        .filter(({ holding }) => !this.closed.has(holding.socket))
+        .map(({ holding, tag }) => ({
+          tag,
+          instance: holding.instance,
+          socket: holding.socket.id,
+          key: holding.key,
+        })),
+      day,
+      this.self,
+      this.host,
+    );
+    for (const { holding, tag } of entries) {
+      if (this.holdings.get(holding.instance) !== holding) continue;
+      if (this.closed.has(holding.socket)) {
+        this.release(holding);
+        continue;
+      }
+      if (registered.has(tag.toString("hex"))) {
+        this.moveTo(holding, day, tag);
+        continue;
+      }
+      const outcome = await this.store.register(
+        tag,
+        day,
+        holding.key,
+        this.holderOf(holding.socket),
+        false,
+        holding.instance,
+      );
+      if (this.holdings.get(holding.instance) !== holding) continue;
+      if (outcome.kind === "held" || this.closed.has(holding.socket)) {
+        this.release(holding);
+        if (outcome.kind === "held")
+          holding.socket.deliver({
+            type: "doorReplaced",
+            protocolVersion: DOOR_PROTOCOL_VERSION,
+            locator: holding.locator,
+          });
+        else await this.store.startGrace(outcome.instance);
+        continue;
+      }
+      if (outcome.instance !== holding.instance) {
+        // This socket's row under another instance: knocks bound to this
+        // one end, and its rows go.
+        const previous = holding.instance;
+        for (const knock of [...holding.knocks])
+          this.abort(knock, "gone", true);
+        this.holdings.delete(previous);
+        holding.instance = outcome.instance;
+        holding.next = undefined;
+        this.holdings.set(holding.instance, holding);
+        await this.store.close(previous);
+      }
+      this.moveTo(holding, day, tag);
+    }
+  }
+
+  /** The holding's row of day `day` is `tag`. */
+  private moveTo(holding: Holding, day: number, tag: Buffer): void {
+    if (holding.day !== day) holding.previous = holding.tag;
     holding.day = day;
     holding.tag = tag;
-    this.holdings.set(holding.instance, holding);
-    await this.store.close(previous);
+    if (holding.next && holding.next.day !== day + 1) holding.next = undefined;
   }
 
   // ---------------------------------------------------------------- knocks
@@ -613,7 +775,7 @@ export class DoorRegistry {
 
   // ---------------------------------------------------------------- workers
 
-  /** A message from the worker `from` (routing.ts, or this one). */
+  /** A message from the worker `from` (service.ts, or this one). */
   receive(from: string, message: DoorWorkerMessage): void {
     switch (message[0]) {
       case "K": {
@@ -621,7 +783,7 @@ export class DoorRegistry {
         const holding = this.holdings.get(instance);
         // The door changed hands, closed or moved since the knock read its
         // row: the knock was meant for another instance and is turned away.
-        if (!holding || holding.tag.toString("hex") !== tagHex) {
+        if (!holding || !this.tagsOf(holding).has(tagHex)) {
           this.route(from, ["N", knockId, "absent", 1]);
           return;
         }

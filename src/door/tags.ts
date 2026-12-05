@@ -8,10 +8,11 @@ import { createHmac, hkdfSync } from "node:crypto";
  * Every worker that shares the database must hold the same secret
  * (DOOR_TAG_SECRET), so that a knock on one worker finds the door another
  * one registered. The key changes at each UTC midnight: rows of an earlier
- * day no longer match any tag and are swept (store.ts); holders register
- * again under the new day's tag (registry.ts). A database copy therefore
- * names no locator, and without the secret its tags cannot be tested
- * against a guessed one.
+ * day no longer match any tag and are swept (store.ts). Before midnight the
+ * holder's worker registers the next day's tag of each door it holds under
+ * the same instance (registry.ts, carry), so the door is never free at the
+ * turn of the day. A database copy therefore names no locator, and without
+ * the secret its tags cannot be tested against a guessed one.
  *
  * Why the day keys are not a forward-secret ratchet (security review of 5
  * December, finding 4). A ratchet, dayKey(d) = HKDF(dayKey(d − 1)) with the
@@ -64,18 +65,19 @@ export const doorTagSecret = (env: NodeJS.ProcessEnv = process.env): Buffer => {
 };
 
 export class DoorTags {
-  private cached?: { day: number; key: Buffer };
+  private readonly cached = new Map<number, Buffer>();
   private resolved?: Buffer;
 
   /** `secret`, or a function that reads it at the first tag. */
   constructor(private readonly secret: Buffer | (() => Buffer)) {}
 
-  /** The tag key of UTC day `day`. */
+  /** The tag key of UTC day `day`; today's and tomorrow's stay cached. */
   dayKey(day: number): Buffer {
-    if (this.cached?.day === day) return this.cached.key;
+    let key = this.cached.get(day);
+    if (key) return key;
     this.resolved ??=
       typeof this.secret === "function" ? this.secret() : this.secret;
-    const key = Buffer.from(
+    key = Buffer.from(
       hkdfSync(
         "sha512",
         this.resolved,
@@ -84,7 +86,9 @@ export class DoorTags {
         64,
       ),
     );
-    this.cached = { day, key };
+    if (this.cached.size >= 2)
+      this.cached.delete(Math.min(...this.cached.keys()));
+    this.cached.set(day, key);
     return key;
   }
 
