@@ -130,8 +130,18 @@ interface Knock {
   holding?: Holding;
   frames: number;
   bytes: number;
+  /** Frames this end received from the other: the holder ran its side. */
+  peerFrames: number;
+  /** On the arrival's end: its aggregate's share of the door (knock()). */
+  share?: string;
   timer: ReturnType<typeof setTimeout>;
 }
+
+/**
+ * How one end of a knock ended, for the arrival's charge (settleArrival):
+ * the reason, and whether the ending is the arrival's to answer for.
+ */
+type Ending = DoorEndReason | "undelivered";
 
 /** Drawn once per process and never stored or logged. */
 const PROCESS_KEY = randomBytes(64);
@@ -149,6 +159,8 @@ export class DoorRegistry {
   private readonly opening = new Map<DoorSocket, number>();
   private readonly knocks = new Map<string, Knock>();
   private readonly taking = new Map<DoorSocket, Set<Knock>>();
+  /** Open knocks per (aggregate, door tag), on the arrivals' worker. */
+  private readonly shares = new Map<string, number>();
   private readonly closed = new WeakSet<DoorSocket>();
   private readonly local: [string, DoorWorkerMessage][] = [];
   private draining = false;
@@ -193,6 +205,7 @@ export class DoorRegistry {
       holdings: this.holdings.size,
       knocks: this.knocks.size,
       sockets: new Set([...this.held.keys(), ...this.taking.keys()]).size,
+      shares: this.shares.size,
     };
   }
 
@@ -558,37 +571,66 @@ export class DoorRegistry {
       return;
     }
     const tag = this.tags.tag(locator, utcDay(this.now()));
-    const door = await this.store.route(tag);
-    if (!door) {
-      this.tell(socket, knockId, "absent", DOOR_LIMITS.absentRetrySeconds);
-      return;
-    }
+    // One network's share of one door's open knocks. The proxy places each
+    // /24 or /48 on one worker, so this worker sees all of its knocks.
+    const share = `${socket.source.aggregate}\0${tag.toString("hex")}`;
     if (
-      !(await this.store.insertKnock(
-        knockId,
-        tag,
-        door.instance,
-        this.self,
-        socket.id,
-      ))
+      (this.shares.get(share) ?? 0) >= DOOR_LIMITS.openKnocksPerDoorPerAggregate
     ) {
-      this.tell(socket, knockId, "busy", 1);
+      this.tell(socket, knockId, "busy", DOOR_LIMITS.shareRetrySeconds);
       return;
     }
-    if (this.closed.has(socket) || this.knocks.has(`a:${knockId}`)) {
-      // Closed while the row was written: it counts like any abandoned knock.
-      await this.settleArrival(socket, knockId, "gone");
-      return;
+    this.shares.set(share, (this.shares.get(share) ?? 0) + 1);
+    let started = false;
+    try {
+      const door = await this.store.route(tag);
+      if (!door) {
+        this.tell(socket, knockId, "absent", DOOR_LIMITS.absentRetrySeconds);
+        return;
+      }
+      if (
+        !(await this.store.insertKnock(
+          knockId,
+          tag,
+          door.instance,
+          this.self,
+          socket.id,
+        ))
+      ) {
+        this.tell(socket, knockId, "busy", 1);
+        return;
+      }
+      if (this.closed.has(socket) || this.knocks.has(`a:${knockId}`)) {
+        // Closed while the row was written: no holder saw it, so it is not
+        // charged; the row goes.
+        await this.settleArrival(socket, knockId, "undelivered", false);
+        return;
+      }
+      this.startKnock({
+        id: knockId,
+        side: "a",
+        socket,
+        remote: door.worker,
+        instance: door.instance,
+        tableTag: tableTag(locator),
+        share,
+      });
+      started = true;
+      this.route(door.worker, [
+        "K",
+        knockId,
+        tag.toString("hex"),
+        door.instance,
+      ]);
+    } finally {
+      if (!started) this.unshare(share);
     }
-    this.startKnock({
-      id: knockId,
-      side: "a",
-      socket,
-      remote: door.worker,
-      instance: door.instance,
-      tableTag: tableTag(locator),
-    });
-    this.route(door.worker, ["K", knockId, tag.toString("hex"), door.instance]);
+  }
+
+  private unshare(share: string): void {
+    const left = (this.shares.get(share) ?? 1) - 1;
+    if (left > 0) this.shares.set(share, left);
+    else this.shares.delete(share);
   }
 
   private tell(
@@ -605,14 +647,24 @@ export class DoorRegistry {
     });
   }
 
-  private startKnock(parts: Omit<Knock, "frames" | "bytes" | "timer">): Knock {
+  private startKnock(
+    parts: Omit<
+      Knock,
+      "frames" | "bytes" | "peerFrames" | "timer" | "share"
+    > & {
+      share?: string;
+    },
+  ): Knock {
     const knock: Knock = {
       ...parts,
       frames: 0,
       bytes: 0,
+      peerFrames: 0,
       timer: setTimeout(() => {
+        // Timed out: the arrival answers for it only if the holder ran its
+        // side of the handshake; a holder that never sent a frame stalled.
         if (this.knocks.get(`${knock.side}:${knock.id}`) === knock)
-          this.abort(knock, "gone", true);
+          this.abort(knock, "gone", true, knock.peerFrames > 0);
       }, DOOR_LIMITS.knockMs),
     };
     knock.timer.unref();
@@ -625,10 +677,14 @@ export class DoorRegistry {
     return knock;
   }
 
-  /** Forget this worker's end of a knock; the arrival's end settles it. */
+  /**
+   * Forget this worker's end of a knock; the arrival's end settles it, with
+   * `charge` saying whether the ending is the arrival's to answer for.
+   */
   private finish(
     knock: Knock,
-    ending: DoorEndReason | "undelivered",
+    ending: Ending,
+    charge: boolean,
   ): Promise<void> | undefined {
     const key = `${knock.side}:${knock.id}`;
     if (this.knocks.get(key) !== knock) return undefined;
@@ -638,41 +694,56 @@ export class DoorRegistry {
     const own = this.taking.get(knock.socket);
     if (own?.delete(knock) && own.size === 0) this.taking.delete(knock.socket);
     knock.socket.left?.(knock.tableTag);
+    if (knock.share !== undefined) this.unshare(knock.share);
     if (knock.side !== "a") return undefined;
-    return this.settleArrival(knock.socket, knock.id, ending).catch(() => {
-      // The sweep removes the row; a `done` then counts as nothing.
-    });
+    return this.settleArrival(knock.socket, knock.id, ending, charge).catch(
+      () => {
+        // The sweep removes the row; a `done` then counts as nothing.
+      },
+    );
   }
 
   /**
-   * The arrival's end of a knock is over: its row goes. A knock that reached
-   * a holder counts as a refused guess against the arrival's source unless
-   * the holder accepted it and it ended with `done`, however else it ends:
-   * refused, abandoned, timed out, or a socket closed. A knock the holder's
-   * worker turned away before any holder saw it (`undelivered`) counts
-   * nothing. An accepted knock that ends with `done` admits the arrival to
-   * that door instance (store.admit).
+   * The arrival's end of a knock is over: its row goes. The knock is charged
+   * as a refused guess against the arrival's source (security review of 5
+   * December, finding 12) only when it reached a holder, ended without the
+   * holder's acceptance, and ended on the arrival's account (`charge`):
+   *
+   * - charged: the holder refused the PIN; the arrival ended the knock with
+   *   any reason, `done` included, or closed its socket, or broke the frame
+   *   order or bounds; the knock timed out after the holder sent a frame;
+   * - not charged: the knock never reached a holder (`undelivered`); the
+   *   holder ended it as `busy` or `gone`, closed its socket, closed, handed
+   *   over or lost its door (its knocks end with `gone`), or never sent a
+   *   frame before the time ran out; the holder's worker was lost.
+   *
+   * A charge lands at once, before the next knock of the same source can be
+   * admitted; a knock the holder had accepted is forgiven once its row is
+   * read. An accepted knock that ends with `done` admits the arrival to that
+   * door instance (store.admit).
    */
   private async settleArrival(
     socket: DoorSocket,
     knockId: string,
-    ending: DoorEndReason | "undelivered",
+    ending: Ending,
+    charge: boolean,
   ): Promise<void> {
-    if (ending !== "undelivered" && !this.charged(socket, knockId)) return;
-    // Only a `done` can go uncounted: every other ending counts at once,
-    // before the next knock of the same source can be admitted.
-    if (ending !== "undelivered" && ending !== "done")
-      this.limits.refused(socket.source);
+    if (!this.firstSettlement(socket, knockId)) return;
+    const done = ending === "done";
+    const charged =
+      charge && !done ? this.limits.refused(socket.source) : undefined;
     const knock = await this.store.finishKnock(knockId);
-    if (ending !== "done") return;
-    if (knock?.accepted)
-      await this.store.admit(socket.id, knock.tag, knock.instance);
-    else this.limits.refused(socket.source);
+    if (knock?.accepted) {
+      if (charged !== undefined) this.limits.forgive(socket.source, charged);
+      if (done) await this.store.admit(socket.id, knock.tag, knock.instance);
+      return;
+    }
+    if (done && charge) this.limits.refused(socket.source);
   }
 
   /** Settle each knock of each socket once. */
   private readonly settled = new WeakMap<DoorSocket, Set<string>>();
-  private charged(socket: DoorSocket, knockId: string): boolean {
+  private firstSettlement(socket: DoorSocket, knockId: string): boolean {
     let done = this.settled.get(socket);
     if (!done) this.settled.set(socket, (done = new Set()));
     if (done.has(knockId)) return false;
@@ -681,8 +752,16 @@ export class DoorRegistry {
     return true;
   }
 
-  /** End a knock here on the server's account; the other end is told. */
-  private abort(knock: Knock, reason: DoorEndReason, tellLocal: boolean): void {
+  /**
+   * End a knock here on the server's account; the other end is told.
+   * `charge`: whether, on the arrival's end, the arrival answers for it.
+   */
+  private abort(
+    knock: Knock,
+    reason: DoorEndReason,
+    tellLocal: boolean,
+    charge = false,
+  ): void {
     if (this.knocks.get(`${knock.side}:${knock.id}`) !== knock) return;
     if (tellLocal)
       knock.socket.deliver({
@@ -691,7 +770,7 @@ export class DoorRegistry {
         knockId: knock.id,
         reason,
       });
-    this.finish(knock, reason);
+    this.finish(knock, reason, knock.side === "a" && charge);
     this.route(knock.remote, ["X", knock.id, reason, knock.side]);
   }
 
@@ -735,7 +814,7 @@ export class DoorRegistry {
       bytes > DOOR_LIMITS.frameBytes ||
       knock.bytes + bytes > DOOR_LIMITS.bytesPerDirection
     ) {
-      this.abort(knock, "gone", true);
+      this.abort(knock, "gone", true, true);
       return;
     }
     knock.frames++;
@@ -757,7 +836,8 @@ export class DoorRegistry {
     if (knock.side === "h" && reason === "done")
       await this.store.accept(knockId, knock.instance);
     if (this.knocks.get(`${knock.side}:${knock.id}`) !== knock) return;
-    const settled = this.finish(knock, reason);
+    // The arrival's own ending is its to answer for, whatever the reason.
+    const settled = this.finish(knock, reason, true);
     this.route(knock.remote, ["X", knockId, reason, knock.side]);
     // The arrival's next frame waits until this knock is counted.
     await settled;
@@ -772,8 +852,9 @@ export class DoorRegistry {
    */
   socketClosed(socket: DoorSocket): void {
     this.closed.add(socket);
+    // An arrival that walks away answers for its knocks.
     for (const knock of [...(this.taking.get(socket) ?? [])])
-      this.abort(knock, "gone", false);
+      this.abort(knock, "gone", false, true);
     for (const holding of [...(this.held.get(socket) ?? [])]) {
       this.release(holding);
       void this.store.startGrace(holding.instance).catch(() => {
@@ -830,13 +911,14 @@ export class DoorRegistry {
         const knock = this.knocks.get(`a:${knockId}`);
         if (knock?.remote !== from) return;
         this.tell(knock.socket, knockId, outcome, retryAfterSeconds);
-        this.finish(knock, "undelivered");
+        this.finish(knock, "undelivered", false);
         return;
       }
       case "F": {
         const [, knockId, seq, data, side] = message;
         const knock = this.knocks.get(`${side === "a" ? "h" : "a"}:${knockId}`);
         if (knock?.remote !== from) return;
+        knock.peerFrames++;
         knock.socket.deliver({
           type: "doorFrame",
           protocolVersion: DOOR_PROTOCOL_VERSION,
@@ -856,7 +938,11 @@ export class DoorRegistry {
           knockId,
           reason,
         });
-        this.finish(knock, reason);
+        // On the arrival's end: the holder's side ended it. Only a refused
+        // PIN is the arrival's to answer for; busy, gone (the holder's own
+        // failures, its socket closing, its door closing, moving or being
+        // taken over, its time running out) and done are not.
+        this.finish(knock, reason, side === "h" && reason === "refused");
         return;
       }
       case "R": {
@@ -887,7 +973,7 @@ export class DoorRegistry {
           knockId: knock.id,
           reason: "gone",
         });
-        this.finish(knock, "gone");
+        this.finish(knock, "gone", false);
       }
   }
 

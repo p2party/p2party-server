@@ -230,7 +230,12 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
     await holder.closedAt;
     const leftAt = Date.now();
     await Bun.sleep(200);
-    expect(await counts()).toEqual({ holdings: 0, knocks: 0, sockets: 0 });
+    expect(await counts()).toEqual({
+      holdings: 0,
+      knocks: 0,
+      sockets: 0,
+      shares: 0,
+    });
 
     // PostgreSQL: rows only in the UNLOGGED door tables (and relay grants).
     await Bun.sleep(1_000);
@@ -298,7 +303,12 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
       await Bun.sleep(100);
     }
     expect(Date.now() - leftAt).toBeLessThan(130_000);
-    expect(await counts()).toEqual({ holdings: 0, knocks: 0, sockets: 0 });
+    expect(await counts()).toEqual({
+      holdings: 0,
+      knocks: 0,
+      sockets: 0,
+      shares: 0,
+    });
     const after = worker!.lines.join("\n");
     for (const form of forms(locator)) expect(after.includes(form)).toBe(false);
   }, 180_000);

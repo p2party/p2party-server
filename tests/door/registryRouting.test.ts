@@ -1,10 +1,11 @@
 /**
  * Two workers' registries joined in memory, over a stub store: a knock is
  * delivered only to a holder that still holds the door instance the knock
- * read, and a knock turned away before any holder saw it counts nothing
- * against the arrival's source.
+ * read, a knock turned away before any holder saw it counts nothing against
+ * the arrival's source, and (security review of 5 December, finding 12) a
+ * knock is charged only for endings that are the arrival's to answer for.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 
 import type { DoorServerFrame } from "../../src/door/protocol";
 import {
@@ -66,7 +67,10 @@ const socket = (n: number) => {
   return end;
 };
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+/** A few turns of the microtask queue: the stub store answers in one. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
 
 describe("knocks between two workers", () => {
   const setup = () => {
@@ -173,5 +177,212 @@ describe("knocks between two workers", () => {
       type: "doorEnd",
       reason: "gone",
     });
+  });
+});
+
+describe("what an arrival is charged for (finding 12)", () => {
+  const locator = "ef".repeat(64);
+  let n = 100;
+  const setup = async () => {
+    const { state, store } = stubStore();
+    const a = new DoorRegistry("worker-a", store, tags);
+    const b = new DoorRegistry("worker-b", store, tags);
+    const queue: [DoorRegistry, string, DoorWorkerMessage][] = [];
+    a.attach({ send: (_to, m) => queue.push([b, "worker-a", m]) });
+    b.attach({ send: (_to, m) => queue.push([a, "worker-b", m]) });
+    const flush = async () => {
+      await settle();
+      while (queue.length) {
+        const [to, from, message] = queue.shift()!;
+        to.receive(from, message);
+        await settle();
+      }
+    };
+    const holder = socket(n++);
+    await a.open(holder, locator, "K".repeat(43), false);
+    /** A knock from a fresh source on worker b, delivered to the holder. */
+    const knock = async () => {
+      const arrival = socket(n++);
+      const id = String(n).padStart(22, "q");
+      await b.knock(arrival, id, locator);
+      await flush();
+      expect(holder.frames.at(-1)).toMatchObject({
+        type: "doorKnocked",
+        knockId: id,
+      });
+      return { arrival, id };
+    };
+    const charged = (arrival: DoorSocket) =>
+      b.limits.refusalsOf(arrival.source);
+    return { state, a, b, flush, holder, knock, charged };
+  };
+
+  test("the holder's own endings are not charged: busy, gone, its socket, its door closing or moving, its worker lost", async () => {
+    const { a, b, flush, holder, knock, charged } = await setup();
+    for (const reason of ["busy", "gone"] as const) {
+      const { arrival, id } = await knock();
+      a.frame(holder, id, 0, "AAAA", 3); // the holder ran its side
+      await a.end(holder, id, reason);
+      await flush();
+      expect(arrival.frames.at(-1)).toMatchObject({ type: "doorEnd", reason });
+      expect(charged(arrival)).toBe(0);
+    }
+    // The door is taken over elsewhere: its knocks end with gone.
+    {
+      const { arrival } = await knock();
+      a.receive("worker-b", ["R", "11111111-1111-4111-8111-111111111111"]);
+      await flush();
+      expect(arrival.frames.at(-1)).toMatchObject({
+        type: "doorEnd",
+        reason: "gone",
+      });
+      expect(charged(arrival)).toBe(0);
+    }
+    // The holder's socket closes; then its door closes (doorClose).
+    for (const how of ["socket", "close"] as const) {
+      const next = socket(n++);
+      await a.open(next, locator, "K".repeat(43), false);
+      const arrival = socket(n++);
+      const id = String(n).padStart(22, "c");
+      await b.knock(arrival, id, locator);
+      await flush();
+      if (how === "socket") a.socketClosed(next);
+      else await a.close(next, locator);
+      await flush();
+      expect(arrival.frames.at(-1)).toMatchObject({
+        type: "doorEnd",
+        reason: "gone",
+      });
+      expect(charged(arrival)).toBe(0);
+    }
+    // The holder's worker is lost.
+    {
+      const next = socket(n++);
+      await a.open(next, locator, "K".repeat(43), false);
+      const arrival = socket(n++);
+      await b.knock(arrival, String(n).padStart(22, "s"), locator);
+      await flush();
+      b.siblingLost("worker-a");
+      await flush();
+      expect(arrival.frames.at(-1)).toMatchObject({
+        type: "doorEnd",
+        reason: "gone",
+      });
+      expect(charged(arrival)).toBe(0);
+    }
+    void holder;
+  });
+
+  test("the arrival's endings and a refused PIN are charged; an accepted knock never is", async () => {
+    const { a, b, flush, holder, knock, charged } = await setup();
+    // The holder refuses the PIN.
+    {
+      const { arrival, id } = await knock();
+      await a.end(holder, id, "refused");
+      await flush();
+      expect(charged(arrival)).toBe(1);
+    }
+    // The arrival ends it itself, with gone or with an unaccepted done, or
+    // walks away by closing its socket, or breaks the frame order.
+    for (const how of ["gone", "done", "close", "order"] as const) {
+      const { arrival, id } = await knock();
+      if (how === "close") b.socketClosed(arrival);
+      else if (how === "order") b.frame(arrival, id, 5, "AAAA", 3);
+      else await b.end(arrival, id, how);
+      await flush();
+      expect(charged(arrival)).toBe(1);
+      expect(holder.frames.at(-1)).toMatchObject({
+        type: "doorEnd",
+        knockId: id,
+      });
+    }
+    // Accepted: whatever ends it afterwards, nothing is charged, and the
+    // charge taken at once is given back.
+    for (const how of [
+      "arrival-gone",
+      "holder-gone",
+      "close",
+      "done",
+    ] as const) {
+      const { arrival, id } = await knock();
+      await a.accept(holder, id);
+      if (how === "arrival-gone") await b.end(arrival, id, "gone");
+      else if (how === "holder-gone") await a.end(holder, id, "gone");
+      else if (how === "close") b.socketClosed(arrival);
+      else await b.end(arrival, id, "done");
+      await flush();
+      expect(charged(arrival)).toBe(0);
+      expect(b.limits.aggregateRefusalsOf(arrival.source)).toBe(0);
+    }
+    expect(a.counts().knocks + b.counts().knocks).toBe(0);
+  });
+
+  test("one /24 or /48 holds one of a door's open knocks at a time (finding 2)", async () => {
+    const { b, flush, holder, knock } = await setup();
+    const network = "198.51.100.0/24";
+    const from = (host: number) => ({
+      ...socket(n++),
+      source: { key: `198.51.100.${String(host)}`, aggregate: network },
+    });
+    const first = from(1);
+    const firstId = "first".padStart(22, "x");
+    await b.knock(first, firstId, locator);
+    await flush();
+    expect(holder.frames.at(-1)).toMatchObject({ knockId: firstId });
+    // A second address of the same /24, while the first knock is open: busy,
+    // and the holder never sees it.
+    const second = from(2);
+    const secondId = "second".padStart(22, "x");
+    await b.knock(second, secondId, locator);
+    await flush();
+    expect(second.frames).toEqual([
+      {
+        type: "doorBusy",
+        protocolVersion: 8,
+        knockId: secondId,
+        retryAfterSeconds: 2,
+      },
+    ]);
+    expect(holder.frames.at(-1)).toMatchObject({ knockId: firstId });
+    // Another network is not held back.
+    await knock();
+    // Once the first knock ends, the same /24 knocks again.
+    await b.end(first, firstId, "gone");
+    await flush();
+    const again = "again".padStart(22, "x");
+    await b.knock(second, again, locator);
+    await flush();
+    expect(holder.frames.at(-1)).toMatchObject({
+      type: "doorKnocked",
+      knockId: again,
+    });
+    await b.end(second, again, "gone");
+    await flush();
+    expect(b.counts().shares).toBe(1); // the other network's knock
+  });
+
+  test("a knock that runs out of time is charged only if the holder ran its side", async () => {
+    jest.useFakeTimers();
+    try {
+      const { a, b, flush, holder, knock, charged } = await setup();
+      const silent = await knock();
+      const engaged = await knock();
+      a.frame(holder, engaged.id, 0, "AAAA", 3);
+      await flush();
+      jest.advanceTimersByTime(60_000);
+      await flush();
+      expect(silent.arrival.frames.at(-1)).toMatchObject({
+        type: "doorEnd",
+        reason: "gone",
+      });
+      expect(engaged.arrival.frames.at(-1)).toMatchObject({
+        type: "doorEnd",
+        reason: "gone",
+      });
+      expect(charged(silent.arrival)).toBe(0);
+      expect(charged(engaged.arrival)).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

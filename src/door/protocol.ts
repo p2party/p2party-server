@@ -55,6 +55,14 @@ export const DOOR_LIMITS = Object.freeze({
   backoffMaxMs: 5 * 60_000,
   /** Knocks one door may have open at once. */
   openKnocksPerDoor: 4,
+  /**
+   * Of those, knocks from one IPv4 /24 or IPv6 /48 (security review of 5
+   * December, finding 2): one network cannot hold a door's handshakes, nor
+   * the holder's two in flight (SDK), by itself.
+   */
+  openKnocksPerDoorPerAggregate: 1,
+  /** What a knock past that share is told to wait. */
+  shareRetrySeconds: 2,
   /** Knocks one door may receive a minute. */
   knocksPerDoorPerMinute: 30,
   /** What an arrival is told to wait when no door answers. */

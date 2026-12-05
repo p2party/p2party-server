@@ -67,6 +67,64 @@ describe("knock limits", () => {
     expect(limits.refusalsOf(source)).toBe(0);
   });
 
+  test("a /48 that hands each knock to a fresh /64 meets the backoff of six sources (finding 2)", () => {
+    let now = 0;
+    const limits = new KnockLimits(() => now);
+    const aggregate = "2001:db8:1::/48";
+    let fresh = 0;
+    const next = () => ({
+      key: `2001:db8:1:${(fresh++).toString(16)}::/64`,
+      aggregate,
+    });
+    // Every knock from a new /64, every one charged: no /64 ever reaches its
+    // own backoff, but the aggregate does after six sources' worth.
+    let admitted = 0;
+    for (let i = 0; i < 200; i++) {
+      const source = next();
+      if (limits.admit(source).admitted) {
+        admitted++;
+        limits.refused(source);
+      }
+      now += 1_000;
+    }
+    expect(KnockLimits.aggregateBackoffMs(17)).toBe(0);
+    expect(KnockLimits.aggregateBackoffMs(18)).toBe(500);
+    expect(KnockLimits.aggregateBackoffMs(24)).toBe(1_000);
+    // In 200 s without the aggregate's backoff it would have had 200 (60 a
+    // minute); with it, the waits grow as for six sources.
+    expect(admitted).toBeLessThan(60);
+    expect(limits.aggregateRefusalsOf(next())).toBe(admitted);
+    // A source elsewhere is not slowed.
+    expect(
+      limits.admit({ key: "2001:db8:2::/64", aggregate: "2001:db8:2::/48" })
+        .admitted,
+    ).toBe(true);
+  });
+
+  test("a charge taken back when the knock turns out accepted leaves no trace", () => {
+    let now = 0;
+    const limits = new KnockLimits(() => now);
+    const source = { key: "192.0.2.7", aggregate: "192.0.2.0/24" };
+    for (let i = 0; i < 3; i++) {
+      now += 10;
+      limits.refused(source);
+    }
+    now += 10;
+    const charge = limits.refused(source);
+    expect(limits.refusalsOf(source)).toBe(4);
+    limits.forgive(source, charge);
+    expect(limits.refusalsOf(source)).toBe(3);
+    expect(limits.aggregateRefusalsOf(source)).toBe(3);
+  });
+
+  test("on a shared port the per-minute knocks are divided by the workers", () => {
+    const limits = new KnockLimits(() => 0, 100, 3);
+    const source = { key: "192.0.2.8", aggregate: "192.0.2.0/24" };
+    for (let i = 0; i < 4; i++)
+      expect(limits.admit(source).admitted).toBe(true);
+    expect(limits.admit(source).admitted).toBe(false);
+  });
+
   test("the tables are bounded", () => {
     const limits = new KnockLimits(() => 0, 100);
     for (let i = 0; i < 1_000; i++)

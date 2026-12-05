@@ -315,6 +315,47 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
     for (const id of ids.slice(0, 4)) sendEnd(holder, id, "gone");
   });
 
+  // Security review of 5 December, findings 2 and 13. `doorBusy` says
+  // "wait", never "the door is not here": an arrival that gets it waits
+  // retryAfterSeconds and knocks at the same instance again, and does not
+  // fall through to the next-ranked instance, where only a squatter could
+  // answer. No change to the server was needed; these pin what the SDK
+  // relies on.
+  test("doorBusy is no evidence of a door: a source past its limit gets it for a locator nobody holds", async () => {
+    const arrival = await login();
+    const nobody = newLocator();
+    for (let i = 0; i < 10; i++) {
+      const id = sendKnock(arrival, nobody);
+      await arrival.next(forKnock(id, "doorAbsent"));
+    }
+    const id = sendKnock(arrival, nobody);
+    expect((await arrival.next(forKnock(id, "doorBusy"))).type).toBe(
+      "doorBusy",
+    );
+  });
+
+  test("a door that was busy is reached again at the same instance, and its holder's busy answers cost the arrival nothing", async () => {
+    const holder = await login();
+    const locator = newLocator();
+    await openDoor(holder, locator, newDoorKey());
+    const arrival = await login();
+    // The holder answers busy five times (its own window is full): with
+    // three charged refusals the fourth knock would wait 500 ms, the fifth
+    // a second (doorBusy). Uncharged, each reaches the holder at once.
+    for (let i = 0; i < 5; i++) {
+      const id = sendKnock(arrival, locator);
+      sendFrame(arrival, id, 0, crypto.randomBytes(32));
+      await holder.next(forKnock(id, "doorKnocked"));
+      await holder.next(forKnock(id, "doorFrame"));
+      sendEnd(holder, id, "busy");
+      expect((await arrival.next(forKnock(id, "doorEnd"))).reason).toBe("busy");
+    }
+    // Then the holder admits it, at the same instance.
+    const door = serveDoor(holder, "2468");
+    expect((await arrive(arrival, locator, "2468")).kind).toBe("admitted");
+    door.stop();
+  });
+
   test("per source: ten knocks a minute", async () => {
     const arrival = await login();
     const locator = newLocator();
