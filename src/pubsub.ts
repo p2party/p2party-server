@@ -12,8 +12,9 @@ import { postgresConnection } from "./db/ssl";
 import { SERVER_ID } from "./serverId";
 import { pgPool, prisma } from "./prismaClient";
 import { SiblingMesh, type SiblingMessage } from "./siblings";
-import { DOOR_SIBLING_TAGS, doorRegistry } from "./door/registry";
-import type { DoorSiblingMessage } from "./door/registry";
+import { DOOR_SIBLING_TAGS } from "./door/registry";
+import type { DoorWorkerMessage } from "./door/registry";
+import { doorRegistry, type DoorSiblingLink } from "./door/service";
 import { createBatcher } from "./utils/batch";
 import {
   knownMember,
@@ -147,6 +148,13 @@ let routingQueue: RoutingQueue | undefined;
 
 /** This process's links to its siblings on this host, when configured. */
 let mesh: SiblingMesh | undefined;
+
+/** Door mode's way to a sibling (door/service.ts), while a link is open. */
+export const doorSiblingLink = (): DoorSiblingLink | undefined =>
+  mesh && {
+    send: (worker, message) =>
+      mesh?.linked(worker) === true && mesh.send(worker, message),
+  };
 
 /** Which sibling holds which identity's current socket, as each announced. */
 const siblingPresence = new Map<
@@ -366,7 +374,7 @@ const relayFromSibling = (
 
 const onSiblingMessage = (from: string, message: SiblingMessage): void => {
   if (DOOR_SIBLING_TAGS.has(message[0])) {
-    doorRegistry.fromSibling(from, message as DoorSiblingMessage);
+    doorRegistry.receive(from, message as DoorWorkerMessage);
     return;
   }
   switch (message[0]) {
@@ -434,17 +442,8 @@ const startSiblingMesh = (): void => {
         if (isCurrentVerifiedSocket(wsClients, ws))
           yield [peerId, ws.data.socketGeneration] as const;
     },
-    announcements: () => doorRegistry.announcements(),
   });
   mesh = siblings;
-  // Door mode shares this host's doors over the same links (door/registry.ts).
-  doorRegistry.attach(SERVER_ID, {
-    send: (serverId, message) => siblings.send(serverId, message),
-    broadcast: (message) => {
-      siblings.broadcast(message);
-    },
-    linked: (serverId) => siblings.linked(serverId),
-  });
   siblings.start();
 };
 
@@ -1299,7 +1298,6 @@ export const shutdownPubSub = async (): Promise<void> => {
   stopListener = undefined;
   mesh?.stop();
   mesh = undefined;
-  doorRegistry.detach();
   siblingPresence.clear();
   held.clear();
   if (fleetCheck) clearInterval(fleetCheck);

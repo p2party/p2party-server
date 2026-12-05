@@ -29,6 +29,13 @@ vault_postgres_user: "p2party"
 vault_postgres_password: "replace-me"
 vault_postgres_db_name: "p2party"
 
+# ---- door mode -------------------------------------------------------------
+# The key every signaling worker and host sharing the database derives its
+# daily door tags from (src/door/tags.ts): at least 32 bytes on one line.
+# Generate it once with `openssl rand -base64 48`; changing it voids every
+# open door, which its holder then registers again.
+vault_door_tag_secret: "replace-me-with-openssl-rand-base64-48-output"
+
 # ---- wireguard -------------------------------------------------------------
 # Server private key: wg genkey
 vault_wireguard_private_key: "replace-me"

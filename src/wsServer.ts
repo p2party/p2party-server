@@ -25,7 +25,7 @@ import handleDoorMessage, {
   type DoorSocketState,
 } from "./door/handleDoorMessage";
 import { DOOR_PROTOCOL_QUERY, DOOR_PROTOCOL_VERSION } from "./door/protocol";
-import { doorRegistry } from "./door/registry";
+import { doorRegistry } from "./door/service";
 import {
   closeSocketMessageQueue,
   type SocketMessage,

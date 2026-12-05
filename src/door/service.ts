@@ -1,0 +1,151 @@
+import pg from "pg";
+
+import databaseDeadlines from "../db/deadlines.json";
+import { postgresConnection } from "../db/ssl";
+import { pgPool } from "../prismaClient";
+import { SERVER_ID } from "../serverId";
+import { describeError } from "../utils/logError";
+import { DoorRegistry, type DoorWorkerMessage } from "./registry";
+import { DoorStore } from "./store";
+import { DoorTags, doorTagSecret } from "./tags";
+
+/**
+ * This process's door mode: the store on the shared pool, the tag key from
+ * DOOR_TAG_SECRET, the registry, and how it reaches other workers:
+ *
+ * - a sibling on this host, over the Unix-socket link (siblings.ts), in
+ *   order and without the database;
+ * - any other worker, on this host while its link is down or on another
+ *   host, through a "DoorSignal" row and a NOTIFY on its own channel
+ *   `door_<SERVER_ID>`, committed asynchronously (UNLOGGED table, no WAL).
+ */
+
+const tagSecret = doorTagSecret();
+export const doorStore = new DoorStore(pgPool);
+export const doorRegistry = new DoorRegistry(
+  SERVER_ID,
+  doorStore,
+  new DoorTags(tagSecret.secret),
+);
+
+/** The sibling links, as pubsub.ts holds them. */
+export interface DoorSiblingLink {
+  send(worker: string, message: DoorWorkerMessage): boolean;
+}
+
+const CHANNEL = `door_${SERVER_ID}`;
+const SAFETY_POLL_MS = 2_000;
+const RETRY_MIN_MS = 100;
+const RETRY_MAX_MS = 3_000;
+
+/**
+ * Start door mode's routing and heartbeat; resolves once this worker
+ * listens on its channel. Returns the stop function.
+ */
+export const startDoors = async (
+  siblings: () => DoorSiblingLink | undefined,
+): Promise<() => Promise<void>> => {
+  if (!tagSecret.configured)
+    console.warn(
+      "p2party: DOOR_TAG_SECRET is unset; door tags derive from DATABASE_URL",
+    );
+  // One chain of inserts per target worker: each commits before the next
+  // starts, so the target drains them in the order they were sent (a frame
+  // never overtakes its knock).
+  const chains = new Map<string, Promise<void>>();
+  doorRegistry.attach({
+    send: (worker, message) => {
+      if (siblings()?.send(worker, message)) return;
+      const payload = JSON.stringify(message);
+      const chain = (chains.get(worker) ?? Promise.resolve())
+        .then(() => doorStore.signal(worker, SERVER_ID, payload))
+        .catch(() => {
+          // The knock ends at its timer, as with a lost sibling frame.
+        });
+      chains.set(worker, chain);
+      void chain.finally(() => {
+        if (chains.get(worker) === chain) chains.delete(worker);
+      });
+    },
+  });
+
+  let draining: Promise<void> | undefined;
+  let again = false;
+  const drain = (): Promise<void> => {
+    if (draining) {
+      again = true;
+      return draining;
+    }
+    draining = (async () => {
+      do {
+        again = false;
+        try {
+          for (const row of await doorStore.drain(SERVER_ID))
+            doorRegistry.receive(
+              row.sourceWorker,
+              JSON.parse(row.payload) as DoorWorkerMessage,
+            );
+        } catch {
+          // The safety poll drains again.
+        }
+      } while (again);
+    })().finally(() => {
+      draining = undefined;
+    });
+    return draining;
+  };
+
+  const connection = postgresConnection(process.env.DATABASE_URL ?? "");
+  let stopped = false;
+  let client: pg.Client | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = RETRY_MIN_MS;
+  const open = async (): Promise<void> => {
+    const next = new pg.Client({
+      connectionString: connection.connectionString,
+      ssl: connection.ssl,
+      keepAlive: true,
+      connectionTimeoutMillis: databaseDeadlines.listenMs,
+      application_name: "p2party-doors",
+    });
+    const lost = () => {
+      if (client !== next || stopped) return;
+      client = undefined;
+      reconnect();
+    };
+    next.on("error", lost);
+    next.on("end", lost);
+    next.on("notification", () => void drain());
+    client = next;
+    await next.connect();
+    await next.query(`LISTEN "${CHANNEL}"`);
+    delay = RETRY_MIN_MS;
+    void drain();
+  };
+  const reconnect = () => {
+    if (stopped || retry) return;
+    const wait = Math.ceil(delay * (0.5 + Math.random() / 2));
+    delay = Math.min(RETRY_MAX_MS, delay * 2);
+    retry = setTimeout(() => {
+      retry = undefined;
+      void open().catch((error: unknown) => {
+        console.warn("p2party: door channel unavailable", describeError(error));
+        client = undefined;
+        reconnect();
+      });
+    }, wait);
+    retry.unref();
+  };
+  await open();
+  const poll = setInterval(() => void drain(), SAFETY_POLL_MS);
+  poll.unref();
+  doorRegistry.start();
+
+  return async () => {
+    stopped = true;
+    clearInterval(poll);
+    if (retry) clearTimeout(retry);
+    doorRegistry.stop();
+    await client?.end().catch(() => undefined);
+  };
+};

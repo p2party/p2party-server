@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 
 import { KnockLimits, type KnockSource } from "./knockLimits";
 import {
@@ -7,31 +8,32 @@ import {
   type DoorEndReason,
   type DoorServerFrame,
 } from "./protocol";
+import { DOOR_HEARTBEAT_MS, type DoorStore } from "./store";
+import { utcDay, type DoorTags } from "./tags";
 
 /**
- * Door mode's state, in the memory of one signaling worker and nowhere else
- * (spec section 2.3):
+ * Door mode on one signaling worker (spec sections 2 and 3).
  *
- * - a door: locator → the holder's socket, its door key and when it opened,
- *   while that socket is open;
- * - a grace: locator → door key, for DOOR_LIMITS.graceMs after the holder's
- *   socket closed, then nothing;
- * - a knock: knock id → the two sockets and their counters, until `doorEnd`,
- *   until either socket closes, or for DOOR_LIMITS.knockMs;
- * - the knock limits' per-source counters (knockLimits.ts).
+ * The door table, knocks and admissions are PostgreSQL's (store.ts): one
+ * authority for every worker and host sharing the database. In this
+ * worker's memory are only its own sockets' parts:
  *
- * There is no member list and nothing is written to PostgreSQL or a log.
+ * - holdings: the doors its sockets hold, with the locator (which the
+ *   database never sees), the door key and the door's current instance;
+ * - its sockets' ends of knocks: frame counters and a timer each;
+ * - the knock limits of the sources it serves (knockLimits.ts) and the
+ *   per-door limits of the doors it holds.
  *
- * The workers of one host share their doors over the sibling links
- * (siblings.ts): each announces the doors and graces it holds, and a knock
- * that lands on another worker than the door's goes to the holder's worker,
- * which relays the session's frames back the same way. A door belongs to the
- * worker whose socket holds it; when two workers register one locator at
- * once, both apply the same rule (see `fromSibling`) and one keeps it.
+ * A knock is routed by the door row to the holder's worker, which accepts it
+ * only if its holder still holds that very instance; the two workers then
+ * relay the session's frames to each other (DoorWorkerMessage), over the
+ * sibling link on one host or the database across hosts (routing.ts).
  */
 
 /** A protocol-8 socket, as the registry sees it. */
 export interface DoorSocket {
+  /** Its session: the login's challenge id, unique per socket. */
+  readonly id: string;
   /** Where it connects from, for the knock limits. */
   readonly source: KnockSource;
   /** Send it one frame. */
@@ -44,121 +46,40 @@ export interface DoorSocket {
   left?(tag: string): void;
 }
 
+/** A knock's two ends: the arrival's and the holder's. */
+type Side = "a" | "h";
+
 /**
- * What the workers of one host tell each other about doors:
+ * What the workers holding a knock's two ends tell each other:
  *
- *   ["o", locator, doorKey, since, replace]  the writer holds the door
- *   ["w", locator, doorKey, until]           the writer keeps its grace
- *   ["c", locator]                           the writer holds neither now
- *   ["k", knockId, locator]                  a knock for the writer's door…
- *   ["n", knockId, outcome, retryAfter]      …refused at the holder's worker
- *   ["a", knockId]                           the holder accepted the knock
- *   ["f", knockId, seq, data]                a frame for the other end
- *   ["x", knockId, reason]                   the knock ended at the writer
+ *   ["K", knockId, tagHex, instance]     a knock for the holder's door
+ *   ["N", knockId, outcome, retryAfter]  the holder's worker turned it away
+ *   ["F", knockId, seq, data, side]      a frame from that side
+ *   ["X", knockId, reason, side]         that side ended the knock
+ *   ["R", instance]                      that door instance was taken over
+ *
+ * Upper case, so they never meet protocol 7's sibling messages.
+ *
+ * None carries a locator.
  */
-export type DoorSiblingMessage =
-  | ["o", string, string, number, 0 | 1]
-  | ["w", string, string, number]
-  | ["c", string]
-  | ["k", string, string]
-  | ["n", string, "absent" | "busy", number]
-  | ["a", string]
-  | ["f", string, number, string]
-  | ["x", string, DoorEndReason];
+export type DoorWorkerMessage =
+  | ["K", string, string, string]
+  | ["N", string, "absent" | "busy", number]
+  | ["F", string, number, string, Side]
+  | ["X", string, DoorEndReason, Side]
+  | ["R", string];
 
 export const DOOR_SIBLING_TAGS: ReadonlySet<string> = new Set([
-  "o",
-  "w",
-  "c",
-  "k",
-  "n",
-  "a",
-  "f",
-  "x",
+  "K",
+  "N",
+  "F",
+  "X",
+  "R",
 ]);
 
-/** This worker's links to its siblings (pubsub.ts gives the real ones). */
-export interface DoorLink {
-  send(serverId: string, message: DoorSiblingMessage): boolean;
-  broadcast(message: DoorSiblingMessage): void;
-  linked(serverId: string): boolean;
-}
-
-export interface DoorClock {
-  now(): number;
-  setTimeout(callback: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
-}
-
-const realClock: DoorClock = {
-  now: () => Date.now(),
-  setTimeout: (callback, ms) => {
-    const timer = setTimeout(callback, ms);
-    timer.unref();
-    return timer;
-  },
-  clearTimeout: (handle) => {
-    clearTimeout(handle as ReturnType<typeof setTimeout>);
-  },
-};
-
-interface Door {
-  locator: string;
-  tag: string;
-  socket: DoorSocket;
-  key: string;
-  since: number;
-  /** Registered with `replace`: it won a swap. */
-  replaced: boolean;
-  knocks: Set<Knock>;
-  windowStart: number;
-  windowCount: number;
-}
-
-interface Grace {
-  key: string;
-  until: number;
-  timer: unknown;
-}
-
-interface RemoteDoor {
-  held: boolean;
-  key: string;
-  since: number;
-  until: number;
-}
-
-interface Direction {
-  frames: number;
-  bytes: number;
-}
-
-interface Knock {
-  id: string;
-  locator: string;
-  tag: string;
-  /** The arrival's socket, when it is on this worker. */
-  arrival?: DoorSocket;
-  /** The holder's socket, when it is on this worker. */
-  holder?: DoorSocket;
-  /** The worker of the other end, when one end is elsewhere. */
-  remote?: string;
-  /** The door, on the holder's worker. */
-  door?: Door;
-  /**
-   * The key of the door the knock reached, when it was sent there: an
-   * acceptance and an admission are valid only while the door registered at
-   * the locator still has this key.
-   */
-  doorKey: string;
-  fromArrival: Direction;
-  fromHolder: Direction;
-  timer: unknown;
-  /**
-   * The holder accepted the arrival (`doorAccept`, or its own `doorEnd
-   * {done}`): its PIN handshake succeeded. Known on both ends' workers.
-   */
-  accepted: boolean;
+/** How a message reaches another worker (routing.ts). */
+export interface DoorRouter {
+  send(worker: string, message: DoorWorkerMessage): void;
 }
 
 export type DoorOpenOutcome =
@@ -166,408 +87,336 @@ export type DoorOpenOutcome =
   | { kind: "held"; doorKey: string }
   | { kind: "refused"; reason: "limit" };
 
-export type DoorKnockOutcome = "forwarded" | "absent" | "busy";
+interface Holding {
+  instance: string;
+  locator: string;
+  key: string;
+  day: number;
+  tag: Buffer;
+  socket: DoorSocket;
+  tableTag: string;
+  knocks: Set<Knock>;
+  windowStart: number;
+  windowCount: number;
+}
+
+interface Knock {
+  id: string;
+  side: Side;
+  socket: DoorSocket;
+  /** The worker of the other end; this one when both ends are here. */
+  remote: string;
+  instance: string;
+  tableTag: string;
+  holding?: Holding;
+  frames: number;
+  bytes: number;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 /** Drawn once per process and never stored or logged. */
 const PROCESS_KEY = randomBytes(64);
-
-const keyed = (label: string, locator: string): string =>
-  createHmac("sha512", PROCESS_KEY)
-    .update(`${label}\0${locator}`)
-    .digest("hex");
-
-/**
- * The relay-grant principal of a door session (spec section 2.3):
- * HMAC-SHA-512 of the locator under this process's key, so the grant rows
- * PostgreSQL keeps for 900 s name no locator.
- */
-export const doorRelayPrincipal = (locator: string): string =>
-  "door:" + keyed("p2party/door/relay-principal/v1", locator);
-
 /** The socket table's opaque name for a door. */
 const tableTag = (locator: string): string =>
-  "door:" + keyed("p2party/door/table/v1", locator).slice(0, 32);
-
-const older = (
-  a: { since: number; server: string },
-  b: { since: number; server: string },
-): boolean => a.since < b.since || (a.since === b.since && a.server < b.server);
+  "door:" +
+  createHmac("sha512", PROCESS_KEY)
+    .update(`p2party/door/table/v1\0${locator}`)
+    .digest("hex")
+    .slice(0, 32);
 
 export class DoorRegistry {
-  private readonly doors = new Map<string, Door>();
-  private readonly grace = new Map<string, Grace>();
-  private readonly remote = new Map<string, Map<string, RemoteDoor>>();
-  private readonly remoteBy = new Map<string, Set<string>>();
+  private readonly holdings = new Map<string, Holding>();
+  private readonly held = new Map<DoorSocket, Set<Holding>>();
+  private readonly opening = new Map<DoorSocket, number>();
   private readonly knocks = new Map<string, Knock>();
-  private readonly held = new Map<DoorSocket, Set<string>>();
   private readonly taking = new Map<DoorSocket, Set<Knock>>();
+  private readonly closed = new WeakSet<DoorSocket>();
+  private readonly local: [string, DoorWorkerMessage][] = [];
+  private draining = false;
+  private router?: DoorRouter;
+  private timer?: ReturnType<typeof setInterval>;
+  private ticking = false;
+  readonly limits = new KnockLimits();
+  readonly host = hostname();
+
+  constructor(
+    readonly self: string,
+    private readonly store: DoorStore,
+    private readonly tags: DoorTags,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Reach other workers through `router` (routing.ts). */
+  attach(router: DoorRouter): void {
+    this.router = router;
+  }
+
   /**
-   * Doors whose holder accepted this socket as an arrival in a knock that
-   * then ended with `done`, by locator, with the door key they were granted
-   * under: it may draw on that door's relay grants while the door registered
-   * at the locator has that key (relayLocator).
+   * Renew this worker's doors every DOOR_HEARTBEAT_MS, register them again
+   * when their row is gone or the UTC day changed, and sweep what expired.
    */
-  private readonly admitted = new Map<DoorSocket, Map<string, string>>();
-  private link?: DoorLink;
-  private self = "";
-  readonly limits: KnockLimits;
-
-  constructor(private readonly clock: DoorClock = realClock) {
-    this.limits = new KnockLimits(() => this.clock.now());
+  start(): void {
+    this.timer ??= setInterval(() => {
+      void this.tick();
+    }, DOOR_HEARTBEAT_MS);
+    this.timer.unref();
   }
 
-  /** Join the sibling links; `self` is this worker's SERVER_ID. */
-  attach(self: string, link: DoorLink): void {
-    this.self = self;
-    this.link = link;
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
   }
 
-  detach(): void {
-    this.link = undefined;
-  }
-
-  /** What this worker holds, announced first on every new sibling link. */
-  announcements(): DoorSiblingMessage[] {
-    const out: DoorSiblingMessage[] = [];
-    for (const door of this.doors.values())
-      out.push(["o", door.locator, door.key, door.since, 0]);
-    for (const [locator, grace] of this.grace)
-      out.push(["w", locator, grace.key, grace.until]);
-    return out;
-  }
-
-  /** The sizes of every map; for the test hook and the tests. */
+  /** The sizes of this worker's maps; for the test hook and the tests. */
   counts() {
-    let remote = 0;
-    let remoteGrace = 0;
-    for (const entries of this.remote.values())
-      for (const entry of entries.values()) {
-        remote++;
-        if (!entry.held) remoteGrace++;
-      }
     return {
-      doors: this.doors.size,
-      grace: this.grace.size,
-      remote,
-      remoteGrace,
+      holdings: this.holdings.size,
       knocks: this.knocks.size,
-      sockets: new Set([
-        ...this.held.keys(),
-        ...this.taking.keys(),
-        ...this.admitted.keys(),
-      ]).size,
+      sockets: new Set([...this.held.keys(), ...this.taking.keys()]).size,
     };
+  }
+
+  // ---------------------------------------------------------------- routing
+
+  private route(worker: string, message: DoorWorkerMessage): void {
+    if (worker !== this.self) {
+      this.router?.send(worker, message);
+      return;
+    }
+    // Both ends here: handled after the current step, in order.
+    this.local.push([worker, message]);
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      while (this.local.length) {
+        const [from, next] = this.local.shift()!;
+        this.receive(from, next);
+      }
+    } finally {
+      this.draining = false;
+    }
   }
 
   // ---------------------------------------------------------------- doors
 
   /**
-   * `doorOpen` from `socket`, its proof already verified (spec 2.2):
-   *
-   * - a free locator is registered;
-   * - a door held under the same key is swapped with `replace`, and its old
-   *   holder told `doorReplaced`; without `replace`, `doorHeld`;
-   * - a door held under another key, or in its grace under another key, is
-   *   `doorHeld` with the key that holds it;
-   * - a door in its grace under the same key opens, with or without
-   *   `replace`: there is no live holder to protect;
-   * - a socket holds at most DOOR_LIMITS.doorsPerSocket doors.
+   * `doorOpen` from `socket`, its proof already verified: the database
+   * decides (store.register); a socket holds at most
+   * DOOR_LIMITS.doorsPerSocket doors.
    */
-  open(
+  async open(
     socket: DoorSocket,
     locator: string,
     key: string,
     replace: boolean,
-  ): DoorOpenOutcome {
-    const local = this.doors.get(locator);
-    if (local) {
-      if (local.socket === socket && local.key === key)
+  ): Promise<DoorOpenOutcome> {
+    const day = utcDay(this.now());
+    const own = this.held.get(socket);
+    for (const holding of own ?? [])
+      if (
+        holding.locator === locator &&
+        holding.key === key &&
+        holding.day === day
+      )
         return { kind: "opened" };
-      if (local.key !== key || !replace)
-        return { kind: "held", doorKey: local.key };
-      if (!this.hasRoom(socket, locator))
-        return { kind: "refused", reason: "limit" };
-      this.dropDoor(local, true);
-      return this.register(socket, locator, key, true);
-    }
-    const remote = this.remoteHolder(locator);
-    if (remote) {
-      if (remote.key !== key || !replace)
-        return { kind: "held", doorKey: remote.key };
-      if (!this.hasRoom(socket, locator))
-        return { kind: "refused", reason: "limit" };
-      // The holder's worker drops its door when this announcement arrives.
-      return this.register(socket, locator, key, true);
-    }
-    const grace = this.grace.get(locator) ?? this.remoteGrace(locator);
-    if (grace && grace.key !== key) return { kind: "held", doorKey: grace.key };
-    if (!this.hasRoom(socket, locator))
+    if (
+      (own?.size ?? 0) + (this.opening.get(socket) ?? 0) >=
+      DOOR_LIMITS.doorsPerSocket
+    )
       return { kind: "refused", reason: "limit" };
-    this.endGrace(locator, false);
-    return this.register(socket, locator, key, replace);
+    this.opening.set(socket, (this.opening.get(socket) ?? 0) + 1);
+    try {
+      const tag = this.tags.tag(locator, day);
+      const outcome = await this.store.register(
+        tag,
+        day,
+        key,
+        { worker: this.self, host: this.host, socket: socket.id },
+        replace,
+      );
+      if (outcome.kind === "held")
+        return { kind: "held", doorKey: outcome.key };
+      if (this.closed.has(socket)) {
+        await this.store.startGrace(outcome.instance);
+        return { kind: "opened" };
+      }
+      if (!this.holdings.has(outcome.instance))
+        this.hold({
+          instance: outcome.instance,
+          locator,
+          key,
+          day,
+          tag,
+          socket,
+          tableTag: tableTag(locator),
+          knocks: new Set(),
+          windowStart: this.now(),
+          windowCount: 0,
+        });
+      if (outcome.replaced)
+        this.route(outcome.replaced.worker, ["R", outcome.replaced.instance]);
+      return { kind: "opened" };
+    } finally {
+      const left = (this.opening.get(socket) ?? 1) - 1;
+      if (left > 0) this.opening.set(socket, left);
+      else this.opening.delete(socket);
+    }
   }
 
-  /** `doorClose`: a door this socket holds is forgotten at once, key and all. */
-  close(socket: DoorSocket, locator: string): void {
-    const door = this.doors.get(locator);
-    if (door?.socket === socket) {
-      this.dropDoor(door, false);
-      this.forgetAdmissions(locator);
+  private hold(holding: Holding): void {
+    this.holdings.set(holding.instance, holding);
+    let own = this.held.get(holding.socket);
+    if (!own) this.held.set(holding.socket, (own = new Set()));
+    own.add(holding);
+    holding.socket.joined?.(holding.tableTag);
+  }
+
+  /** Forget a holding here: its knocks end with `gone`. */
+  private release(holding: Holding): void {
+    if (this.holdings.get(holding.instance) === holding)
+      this.holdings.delete(holding.instance);
+    const own = this.held.get(holding.socket);
+    if (own?.delete(holding) && own.size === 0)
+      this.held.delete(holding.socket);
+    holding.socket.left?.(holding.tableTag);
+    for (const knock of [...holding.knocks]) this.abort(knock, "gone", true);
+  }
+
+  /** `doorClose`: the door is forgotten at once, key and all. */
+  async close(socket: DoorSocket, locator: string): Promise<void> {
+    for (const holding of [...(this.held.get(socket) ?? [])])
+      if (holding.locator === locator) {
+        this.release(holding);
+        await this.store.close(holding.instance);
+      }
+  }
+
+  /**
+   * The relay-grant principal `socket` may draw on (spec section 2.3): the
+   * day tag of a door it holds, one whose holder accepted it in a knock
+   * still open, or one that admitted it, while that door keeps the same
+   * instance (store.relayTag); undefined otherwise.
+   */
+  relayTag(socket: DoorSocket): Promise<string | undefined> {
+    return this.store.relayTag(socket.id, utcDay(this.now()));
+  }
+
+  /** One heartbeat: renew, register again what was lost, sweep. */
+  async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const day = utcDay(this.now());
+      const current = [...this.holdings.values()].filter((h) => h.day === day);
+      const missing = await this.store.heartbeat(
+        current.map((h) => h.instance),
+      );
+      for (const holding of [...this.holdings.values()])
+        if (holding.day !== day || missing.has(holding.instance))
+          await this.reassert(holding, day);
+      await this.store.sweep(day);
+    } catch {
+      // The next tick tries again; a stale row turns into a grace meanwhile.
+    } finally {
+      this.ticking = false;
     }
   }
 
   /**
-   * The door whose relay grants `socket` may draw on (spec section 2.3), or
-   * undefined: a door it holds; else one whose holder accepted it in a knock
-   * that is still open, or that ended with `done`, while the door registered
-   * at that locator, here or on a sibling, has the key it was accepted
-   * under. Asked at every relay request, so a refused, abandoned or pending
-   * arrival gets nothing, and neither does one whose door closed or was
-   * registered again under another key (a rotation, or a squatter).
+   * Register a holding again: its row is gone (a crash of the database
+   * emptied the table, a sweep took it after a stall) or a new UTC day
+   * began. A door registered by another holder meanwhile wins, and this
+   * holder is told `doorReplaced`.
    */
-  relayLocator(socket: DoorSocket): string | undefined {
-    let found: string | undefined;
-    for (const knock of this.taking.get(socket) ?? [])
-      if (
-        knock.arrival === socket &&
-        knock.accepted &&
-        this.currentKey(knock.locator) === knock.doorKey
-      )
-        found = knock.locator;
-    if (found) return found;
-    for (const [locator, key] of this.admitted.get(socket) ?? [])
-      if (this.currentKey(locator) === key) found = locator;
-    if (found) return found;
-    for (const locator of this.held.get(socket) ?? []) return locator;
-    return undefined;
-  }
-
-  /** The key of the door held at `locator`, here or on a linked sibling. */
-  private currentKey(locator: string): string | undefined {
-    return this.doors.get(locator)?.key ?? this.remoteHolder(locator)?.key;
-  }
-
-  /**
-   * Forget the admissions to the door at `locator`: all of them, or with
-   * `keep` those granted under any other key than `keep`.
-   */
-  private forgetAdmissions(locator: string, keep?: string): void {
-    for (const [socket, locators] of this.admitted) {
-      const key = locators.get(locator);
-      if (key === undefined || key === keep) continue;
-      locators.delete(locator);
-      if (locators.size === 0) this.admitted.delete(socket);
-    }
-  }
-
-  /** Whether this worker knows of a door or grace for `locator` anywhere. */
-  private doorKnown(locator: string): boolean {
-    if (this.doors.has(locator) || this.grace.has(locator)) return true;
-    for (const [server] of this.remote.get(locator) ?? [])
-      if (this.link?.linked(server)) return true;
-    return false;
-  }
-
-  private hasRoom(socket: DoorSocket, locator: string): boolean {
-    const doors = this.held.get(socket);
-    return (
-      !doors || doors.has(locator) || doors.size < DOOR_LIMITS.doorsPerSocket
+  private async reassert(holding: Holding, day: number): Promise<void> {
+    if (this.holdings.get(holding.instance) !== holding) return;
+    const tag = this.tags.tag(holding.locator, day);
+    const outcome = await this.store.register(
+      tag,
+      day,
+      holding.key,
+      { worker: this.self, host: this.host, socket: holding.socket.id },
+      false,
     );
-  }
-
-  private register(
-    socket: DoorSocket,
-    locator: string,
-    key: string,
-    replaced: boolean,
-  ): DoorOpenOutcome {
-    const now = this.clock.now();
-    const door: Door = {
-      locator,
-      tag: tableTag(locator),
-      socket,
-      key,
-      since: now,
-      replaced,
-      knocks: new Set(),
-      windowStart: now,
-      windowCount: 0,
-    };
-    this.doors.set(locator, door);
-    let doors = this.held.get(socket);
-    if (!doors) this.held.set(socket, (doors = new Set()));
-    doors.add(locator);
-    socket.joined?.(door.tag);
-    this.forgetAdmissions(locator, key);
-    this.link?.broadcast(["o", locator, key, now, replaced ? 1 : 0]);
-    return { kind: "opened" };
-  }
-
-  /**
-   * Forget a door held here: its knocks end, siblings are told, and with
-   * `replaced` its holder learns another socket holds it now.
-   */
-  private dropDoor(door: Door, replaced: boolean): void {
-    for (const knock of [...door.knocks]) this.abort(knock, "gone");
-    this.unregister(door);
-    this.link?.broadcast(["c", door.locator]);
-    if (replaced)
-      door.socket.deliver({
-        type: "doorReplaced",
-        protocolVersion: DOOR_PROTOCOL_VERSION,
-        locator: door.locator,
-      });
-  }
-
-  private unregister(door: Door): void {
-    if (this.doors.get(door.locator) === door) this.doors.delete(door.locator);
-    const doors = this.held.get(door.socket);
-    if (doors?.delete(door.locator) && doors.size === 0)
-      this.held.delete(door.socket);
-    door.socket.left?.(door.tag);
-  }
-
-  private startGrace(door: Door): void {
-    this.unregister(door);
-    const until = this.clock.now() + DOOR_LIMITS.graceMs;
-    this.endGrace(door.locator, false);
-    const grace: Grace = { key: door.key, until, timer: undefined };
-    grace.timer = this.clock.setTimeout(() => {
-      if (this.grace.get(door.locator) === grace) {
-        this.grace.delete(door.locator);
-        this.link?.broadcast(["c", door.locator]);
-        if (!this.doorKnown(door.locator)) this.forgetAdmissions(door.locator);
-      }
-    }, DOOR_LIMITS.graceMs);
-    this.grace.set(door.locator, grace);
-    this.link?.broadcast(["w", door.locator, door.key, until]);
-  }
-
-  /** End this worker's grace for `locator`, if any; tell siblings when `announce`. */
-  private endGrace(locator: string, announce: boolean): void {
-    const grace = this.grace.get(locator);
-    if (!grace) return;
-    this.clock.clearTimeout(grace.timer);
-    this.grace.delete(locator);
-    if (announce) this.link?.broadcast(["c", locator]);
-  }
-
-  /** The newest door a linked sibling announced for `locator`. */
-  private remoteHolder(
-    locator: string,
-  ): { server: string; key: string } | undefined {
-    let found: { server: string; key: string; since: number } | undefined;
-    for (const [server, entry] of this.remote.get(locator) ?? [])
-      if (
-        entry.held &&
-        this.link?.linked(server) &&
-        (!found || entry.since > found.since)
-      )
-        found = { server, key: entry.key, since: entry.since };
-    return found;
-  }
-
-  /** A grace a linked sibling keeps for `locator`, if one has time left. */
-  private remoteGrace(locator: string): { key: string } | undefined {
-    const now = this.clock.now();
-    for (const [server, entry] of this.remote.get(locator) ?? []) {
-      if (entry.held) continue;
-      if (entry.until <= now) {
-        this.deleteRemote(locator, server);
-        continue;
-      }
-      if (this.link?.linked(server)) return { key: entry.key };
+    if (this.holdings.get(holding.instance) !== holding) return;
+    const previous = holding.instance;
+    if (outcome.kind === "held" || this.closed.has(holding.socket)) {
+      this.release(holding);
+      if (outcome.kind === "held")
+        holding.socket.deliver({
+          type: "doorReplaced",
+          protocolVersion: DOOR_PROTOCOL_VERSION,
+          locator: holding.locator,
+        });
+      return;
     }
-    return undefined;
-  }
-
-  private setRemote(locator: string, server: string, entry: RemoteDoor): void {
-    let entries = this.remote.get(locator);
-    if (!entries) this.remote.set(locator, (entries = new Map()));
-    entries.set(server, entry);
-    let locators = this.remoteBy.get(server);
-    if (!locators) this.remoteBy.set(server, (locators = new Set()));
-    locators.add(locator);
-  }
-
-  private deleteRemote(locator: string, server: string): void {
-    const entries = this.remote.get(locator);
-    if (entries?.delete(server) && entries.size === 0)
-      this.remote.delete(locator);
-    const locators = this.remoteBy.get(server);
-    if (locators?.delete(locator) && locators.size === 0)
-      this.remoteBy.delete(server);
+    if (outcome.instance === previous) return;
+    // A new instance: knocks bound to the old one end, and its row goes.
+    for (const knock of [...holding.knocks]) this.abort(knock, "gone", true);
+    this.holdings.delete(previous);
+    holding.instance = outcome.instance;
+    holding.day = day;
+    holding.tag = tag;
+    this.holdings.set(holding.instance, holding);
+    await this.store.close(previous);
   }
 
   // ---------------------------------------------------------------- knocks
 
   /**
    * `doorKnock` from `socket`: counted against its source (knockLimits.ts),
-   * then routed to the door, here or on the sibling that holds it.
+   * recorded against the door's current instance and routed to its holder's
+   * worker. No door, or one in its grace: `doorAbsent`.
    */
-  knock(
+  async knock(
     socket: DoorSocket,
     knockId: string,
     locator: string,
-  ): DoorKnockOutcome {
-    if (this.knocks.has(knockId)) {
-      this.tellArrival(socket, knockId, "busy", 1);
-      return "busy";
+  ): Promise<void> {
+    if (this.knocks.has(`a:${knockId}`)) {
+      this.tell(socket, knockId, "busy", 1);
+      return;
     }
     const admission = this.limits.admit(socket.source);
     if (!admission.admitted) {
-      this.tellArrival(socket, knockId, "busy", admission.retryAfterSeconds);
-      return "busy";
+      this.tell(socket, knockId, "busy", admission.retryAfterSeconds);
+      return;
     }
-    const door = this.doors.get(locator);
-    if (door) {
-      const wait = this.chargeDoor(door);
-      if (wait > 0) {
-        this.tellArrival(socket, knockId, "busy", wait);
-        return "busy";
-      }
-      this.startKnock({
-        id: knockId,
-        locator,
-        arrival: socket,
-        door,
-        doorKey: door.key,
-      });
-      return "forwarded";
+    const tag = this.tags.tag(locator, utcDay(this.now()));
+    const door = await this.store.route(tag);
+    if (!door) {
+      this.tell(socket, knockId, "absent", DOOR_LIMITS.absentRetrySeconds);
+      return;
     }
-    const remote = this.remoteHolder(locator);
-    if (remote && this.link?.send(remote.server, ["k", knockId, locator])) {
-      this.startKnock({
-        id: knockId,
-        locator,
-        arrival: socket,
-        remote: remote.server,
-        doorKey: remote.key,
-      });
-      return "forwarded";
+    if (
+      !(await this.store.insertKnock(
+        knockId,
+        tag,
+        door.instance,
+        this.self,
+        socket.id,
+      ))
+    ) {
+      this.tell(socket, knockId, "busy", 1);
+      return;
     }
-    this.tellArrival(socket, knockId, "absent", DOOR_LIMITS.absentRetrySeconds);
-    return "absent";
+    if (this.closed.has(socket) || this.knocks.has(`a:${knockId}`)) {
+      // Closed while the row was written: it counts like any abandoned knock.
+      await this.settleArrival(socket, knockId, "gone");
+      return;
+    }
+    this.startKnock({
+      id: knockId,
+      side: "a",
+      socket,
+      remote: door.worker,
+      instance: door.instance,
+      tableTag: tableTag(locator),
+    });
+    this.route(door.worker, ["K", knockId, tag.toString("hex"), door.instance]);
   }
 
-  /**
-   * Count a knock against its door: 0 when admitted, otherwise the seconds
-   * to wait (DOOR_LIMITS.openKnocksPerDoor, knocksPerDoorPerMinute).
-   */
-  private chargeDoor(door: Door): number {
-    const now = this.clock.now();
-    if (now - door.windowStart >= 60_000) {
-      door.windowStart = now;
-      door.windowCount = 0;
-    }
-    if (door.knocks.size >= DOOR_LIMITS.openKnocksPerDoor) return 5;
-    if (door.windowCount >= DOOR_LIMITS.knocksPerDoorPerMinute)
-      return Math.max(1, Math.ceil((door.windowStart + 60_000 - now) / 1000));
-    door.windowCount++;
-    return 0;
-  }
-
-  private tellArrival(
+  private tell(
     socket: DoorSocket,
     knockId: string,
     outcome: "absent" | "busy",
@@ -581,112 +430,120 @@ export class DoorRegistry {
     });
   }
 
-  private startKnock(parts: {
-    id: string;
-    locator: string;
-    arrival?: DoorSocket;
-    remote?: string;
-    door?: Door;
-    doorKey: string;
-  }): void {
+  private startKnock(parts: Omit<Knock, "frames" | "bytes" | "timer">): Knock {
     const knock: Knock = {
       ...parts,
-      tag: parts.door?.tag ?? tableTag(parts.locator),
-      holder: parts.door?.socket,
-      fromArrival: { frames: 0, bytes: 0 },
-      fromHolder: { frames: 0, bytes: 0 },
-      timer: undefined,
-      accepted: false,
+      frames: 0,
+      bytes: 0,
+      timer: setTimeout(() => {
+        if (this.knocks.get(`${knock.side}:${knock.id}`) === knock)
+          this.abort(knock, "gone", true);
+      }, DOOR_LIMITS.knockMs),
     };
-    knock.timer = this.clock.setTimeout(() => {
-      if (this.knocks.get(knock.id) === knock) this.abort(knock, "gone");
-    }, DOOR_LIMITS.knockMs);
-    this.knocks.set(knock.id, knock);
-    knock.door?.knocks.add(knock);
-    for (const end of [knock.arrival, knock.holder]) {
-      if (!end) continue;
-      let knocks = this.taking.get(end);
-      if (!knocks) this.taking.set(end, (knocks = new Set()));
-      knocks.add(knock);
-      end.joined?.(knock.tag);
-    }
-    knock.holder?.deliver({
-      type: "doorKnocked",
-      protocolVersion: DOOR_PROTOCOL_VERSION,
-      knockId: knock.id,
-      locator: knock.locator,
+    knock.timer.unref();
+    this.knocks.set(`${knock.side}:${knock.id}`, knock);
+    knock.holding?.knocks.add(knock);
+    let own = this.taking.get(knock.socket);
+    if (!own) this.taking.set(knock.socket, (own = new Set()));
+    own.add(knock);
+    knock.socket.joined?.(knock.tableTag);
+    return knock;
+  }
+
+  /** Forget this worker's end of a knock; the arrival's end settles it. */
+  private finish(
+    knock: Knock,
+    ending: DoorEndReason | "undelivered",
+  ): Promise<void> | undefined {
+    const key = `${knock.side}:${knock.id}`;
+    if (this.knocks.get(key) !== knock) return undefined;
+    this.knocks.delete(key);
+    clearTimeout(knock.timer);
+    knock.holding?.knocks.delete(knock);
+    const own = this.taking.get(knock.socket);
+    if (own?.delete(knock) && own.size === 0) this.taking.delete(knock.socket);
+    knock.socket.left?.(knock.tableTag);
+    if (knock.side !== "a") return undefined;
+    return this.settleArrival(knock.socket, knock.id, ending).catch(() => {
+      // The sweep removes the row; a `done` then counts as nothing.
     });
   }
 
   /**
-   * Forget a knock. On the arrival's worker, a knock that reached a holder
-   * counts as a refused guess against the arrival's source (knockLimits.ts)
-   * unless the holder accepted it and it ended with `done`, however else it
-   * ends: refused, abandoned, timed out, or a socket closed. Only
-   * `undelivered`, a knock the holder's worker turned away before any holder
-   * saw it, counts nothing. An accepted knock that ends with `done` admits
-   * the arrival (relayLocator).
+   * The arrival's end of a knock is over: its row goes. A knock that reached
+   * a holder counts as a refused guess against the arrival's source unless
+   * the holder accepted it and it ended with `done`, however else it ends:
+   * refused, abandoned, timed out, or a socket closed. A knock the holder's
+   * worker turned away before any holder saw it (`undelivered`) counts
+   * nothing. An accepted knock that ends with `done` admits the arrival to
+   * that door instance (store.admit).
    */
-  private finishKnock(
-    knock: Knock,
+  private async settleArrival(
+    socket: DoorSocket,
+    knockId: string,
     ending: DoorEndReason | "undelivered",
-  ): void {
-    if (this.knocks.get(knock.id) !== knock) return;
-    const arrival = knock.arrival;
-    if (arrival && ending !== "undelivered") {
-      if (!knock.accepted || ending !== "done")
-        this.limits.refused(arrival.source);
-      else {
-        let locators = this.admitted.get(arrival);
-        if (!locators) this.admitted.set(arrival, (locators = new Map()));
-        locators.set(knock.locator, knock.doorKey);
-      }
-    }
-    this.knocks.delete(knock.id);
-    this.clock.clearTimeout(knock.timer);
-    knock.door?.knocks.delete(knock);
-    for (const end of [knock.arrival, knock.holder]) {
-      if (!end) continue;
-      const knocks = this.taking.get(end);
-      if (knocks?.delete(knock) && knocks.size === 0) this.taking.delete(end);
-      end.left?.(knock.tag);
-    }
+  ): Promise<void> {
+    if (ending !== "undelivered" && !this.charged(socket, knockId)) return;
+    // Only a `done` can go uncounted: every other ending counts at once,
+    // before the next knock of the same source can be admitted.
+    if (ending !== "undelivered" && ending !== "done")
+      this.limits.refused(socket.source);
+    const knock = await this.store.finishKnock(knockId);
+    if (ending !== "done") return;
+    if (knock?.accepted)
+      await this.store.admit(socket.id, knock.tag, knock.instance);
+    else this.limits.refused(socket.source);
   }
 
-  /** End a knock on the server's own account: both ends are told `reason`. */
-  private abort(knock: Knock, reason: DoorEndReason): void {
-    if (this.knocks.get(knock.id) !== knock) return;
-    const frame: DoorServerFrame = {
-      type: "doorEnd",
-      protocolVersion: DOOR_PROTOCOL_VERSION,
-      knockId: knock.id,
-      reason,
-    };
-    knock.arrival?.deliver(frame);
-    knock.holder?.deliver(frame);
-    if (knock.remote) this.link?.send(knock.remote, ["x", knock.id, reason]);
-    this.finishKnock(knock, reason);
+  /** Settle each knock of each socket once. */
+  private readonly settled = new WeakMap<DoorSocket, Set<string>>();
+  private charged(socket: DoorSocket, knockId: string): boolean {
+    let done = this.settled.get(socket);
+    if (!done) this.settled.set(socket, (done = new Set()));
+    if (done.has(knockId)) return false;
+    done.add(knockId);
+    if (done.size > 256) done.delete(done.values().next().value!);
+    return true;
+  }
+
+  /** End a knock here on the server's account; the other end is told. */
+  private abort(knock: Knock, reason: DoorEndReason, tellLocal: boolean): void {
+    if (this.knocks.get(`${knock.side}:${knock.id}`) !== knock) return;
+    if (tellLocal)
+      knock.socket.deliver({
+        type: "doorEnd",
+        protocolVersion: DOOR_PROTOCOL_VERSION,
+        knockId: knock.id,
+        reason,
+      });
+    this.finish(knock, reason);
+    this.route(knock.remote, ["X", knock.id, reason, knock.side]);
+  }
+
+  /** The end of `knockId` that `socket` holds, if any. */
+  private endOf(socket: DoorSocket, knockId: string): Knock | undefined {
+    for (const side of ["a", "h"] as const) {
+      const knock = this.knocks.get(`${side}:${knockId}`);
+      if (knock?.socket === socket) return knock;
+    }
+    return undefined;
   }
 
   /**
-   * `doorAccept` from the holder of a knock: the PIN handshake succeeded. The
-   * arrival may now draw on the door's relay grants, and the knock does not
-   * count as a refused guess if it ends with `done`. Only the knock's holder
-   * may accept it; anything else is ignored.
+   * `doorAccept` from the holder of a knock: the PIN handshake succeeded.
+   * Recorded only while the knock is bound to the door's current instance
+   * (store.accept).
    */
-  accept(socket: DoorSocket, knockId: string): void {
-    const knock = this.knocks.get(knockId);
-    if (!knock || knock.holder !== socket || knock.accepted) return;
-    knock.accepted = true;
-    if (!knock.arrival && knock.remote)
-      this.link?.send(knock.remote, ["a", knockId]);
+  async accept(socket: DoorSocket, knockId: string): Promise<void> {
+    const knock = this.knocks.get(`h:${knockId}`);
+    if (knock?.socket !== socket) return;
+    await this.store.accept(knockId, knock.instance);
   }
 
   /**
-   * `doorFrame` from `socket`: forwarded to the knock's other end. Each end
-   * sends `seq` 0, 1, 2… in order, at most DOOR_LIMITS.framesPerDirection
-   * frames and bytesPerDirection bytes; a frame outside that ends the knock
-   * for both. A frame for a knock this socket is not an end of is dropped.
+   * `doorFrame` from `socket`: forwarded to the other end. Each end sends
+   * `seq` 0, 1, 2… in order, at most DOOR_LIMITS.framesPerDirection frames
+   * and bytesPerDirection bytes; a frame outside that ends the knock.
    */
   frame(
     socket: DoorSocket,
@@ -695,205 +552,117 @@ export class DoorRegistry {
     data: string,
     bytes: number,
   ): void {
-    const knock = this.knocks.get(knockId);
+    const knock = this.endOf(socket, knockId);
     if (!knock) return;
-    let direction: Direction;
-    let to: DoorSocket | undefined;
-    if (knock.arrival === socket) {
-      direction = knock.fromArrival;
-      to = knock.holder;
-    } else if (knock.holder === socket) {
-      direction = knock.fromHolder;
-      to = knock.arrival;
-    } else return;
     if (
-      seq !== direction.frames ||
-      direction.frames >= DOOR_LIMITS.framesPerDirection ||
+      seq !== knock.frames ||
+      knock.frames >= DOOR_LIMITS.framesPerDirection ||
       bytes > DOOR_LIMITS.frameBytes ||
-      direction.bytes + bytes > DOOR_LIMITS.bytesPerDirection
+      knock.bytes + bytes > DOOR_LIMITS.bytesPerDirection
     ) {
-      this.abort(knock, "gone");
+      this.abort(knock, "gone", true);
       return;
     }
-    direction.frames++;
-    direction.bytes += bytes;
-    if (to)
-      to.deliver({
-        type: "doorFrame",
-        protocolVersion: DOOR_PROTOCOL_VERSION,
-        knockId,
-        seq,
-        data,
-      });
-    else if (
-      !knock.remote ||
-      !this.link?.send(knock.remote, ["f", knockId, seq, data])
-    )
-      this.abort(knock, "gone");
+    knock.frames++;
+    knock.bytes += bytes;
+    this.route(knock.remote, ["F", knockId, seq, data, knock.side]);
   }
 
   /**
-   * `doorEnd` from `socket`: forwarded to the other end, and the knock is
-   * forgotten. A holder's `refused` counts against the arrival's source.
+   * `doorEnd` from `socket`: the other end is told and the knock is
+   * forgotten. The holder's own `done` accepts the knock first.
    */
-  end(socket: DoorSocket, knockId: string, reason: DoorEndReason): void {
-    const knock = this.knocks.get(knockId);
+  async end(
+    socket: DoorSocket,
+    knockId: string,
+    reason: DoorEndReason,
+  ): Promise<void> {
+    const knock = this.endOf(socket, knockId);
     if (!knock) return;
-    const fromHolder = knock.holder === socket;
-    if (!fromHolder && knock.arrival !== socket) return;
-    // The holder ending its own knock with `done` accepts it.
-    if (fromHolder && reason === "done") this.accept(socket, knockId);
-    const other = fromHolder ? knock.arrival : knock.holder;
-    if (other)
-      other.deliver({
-        type: "doorEnd",
-        protocolVersion: DOOR_PROTOCOL_VERSION,
-        knockId,
-        reason,
-      });
-    else if (knock.remote)
-      this.link?.send(knock.remote, ["x", knockId, reason]);
-    this.finishKnock(knock, reason);
+    if (knock.side === "h" && reason === "done")
+      await this.store.accept(knockId, knock.instance);
+    if (this.knocks.get(`${knock.side}:${knock.id}`) !== knock) return;
+    const settled = this.finish(knock, reason);
+    this.route(knock.remote, ["X", knockId, reason, knock.side]);
+    // The arrival's next frame waits until this knock is counted.
+    await settled;
   }
 
   // ---------------------------------------------------------------- sockets
 
   /**
    * A protocol-8 socket closed: its knocks end with `gone` for the other
-   * end, and each door it held keeps its key for DOOR_LIMITS.graceMs.
+   * end, its doors keep their keys for DOOR_LIMITS.graceMs, and its
+   * admissions go.
    */
   socketClosed(socket: DoorSocket): void {
-    for (const knock of [...(this.taking.get(socket) ?? [])]) {
-      const other = knock.arrival === socket ? knock.holder : knock.arrival;
-      const frame: DoorServerFrame = {
-        type: "doorEnd",
-        protocolVersion: DOOR_PROTOCOL_VERSION,
-        knockId: knock.id,
-        reason: "gone",
-      };
-      if (other) other.deliver(frame);
-      else if (knock.remote)
-        this.link?.send(knock.remote, ["x", knock.id, "gone"]);
-      this.finishKnock(knock, "gone");
+    this.closed.add(socket);
+    for (const knock of [...(this.taking.get(socket) ?? [])])
+      this.abort(knock, "gone", false);
+    for (const holding of [...(this.held.get(socket) ?? [])]) {
+      this.release(holding);
+      void this.store.startGrace(holding.instance).catch(() => {
+        // Not renewed any more: the sweep turns it into a grace.
+      });
     }
-    this.taking.delete(socket);
-    this.admitted.delete(socket);
-    for (const locator of [...(this.held.get(socket) ?? [])]) {
-      const door = this.doors.get(locator);
-      if (door?.socket === socket) this.startGrace(door);
-    }
-    this.held.delete(socket);
+    void this.store.forgetSocket(socket.id).catch(() => {
+      // The sweep removes it with its door or at its expiry.
+    });
   }
 
-  // ---------------------------------------------------------------- siblings
+  // ---------------------------------------------------------------- workers
 
-  /** A door message from the sibling worker `from`. */
-  fromSibling(from: string, message: DoorSiblingMessage): void {
+  /** A message from the worker `from` (routing.ts, or this one). */
+  receive(from: string, message: DoorWorkerMessage): void {
     switch (message[0]) {
-      case "o": {
-        const [, locator, key, since, replace] = message;
-        this.setRemote(locator, from, {
-          held: true,
-          key,
-          since,
-          until: Number.POSITIVE_INFINITY,
-        });
-        // A holder with the certified key took over: the grace is over.
-        if (this.grace.get(locator)?.key === key) this.endGrace(locator, true);
-        // Admissions under any other key are void.
-        this.forgetAdmissions(locator, key);
-        const local = this.doors.get(locator);
-        if (!local) return;
-        // Two workers hold one locator. Both decide alike: a swap with the
-        // same key wins over a plain registration, the newer of two swaps
-        // wins, and otherwise the older registration does. The loser drops
-        // its door and its holder is told `doorReplaced`; the winner answers
-        // with its own announcement, so a loser that has not heard of it yet
-        // does the same.
-        const theirs = { since, server: from };
-        const ours = { since: local.since, server: this.self };
-        const theyReplace = replace === 1 && key === local.key;
-        const weReplace = local.replaced && key === local.key;
-        const theyWin =
-          theyReplace && weReplace
-            ? older(ours, theirs)
-            : theyReplace
-              ? true
-              : weReplace
-                ? false
-                : older(theirs, ours);
-        if (theyWin) {
-          this.dropDoor(local, true);
-          this.forgetAdmissions(locator);
-        } else
-          this.link?.send(from, [
-            "o",
-            locator,
-            local.key,
-            local.since,
-            local.replaced ? 1 : 0,
-          ]);
-        return;
-      }
-      case "w": {
-        const [, locator, key, until] = message;
-        this.setRemote(locator, from, { held: false, key, since: 0, until });
-        return;
-      }
-      case "c":
-        this.deleteRemote(message[1], from);
-        // The door closed, or its grace ended, with no holder left anywhere.
-        if (!this.doorKnown(message[1])) this.forgetAdmissions(message[1]);
-        return;
-      case "k": {
-        const [, knockId, locator] = message;
-        const door = this.doors.get(locator);
-        if (!door) {
-          this.link?.send(from, [
-            "n",
-            knockId,
-            "absent",
-            DOOR_LIMITS.absentRetrySeconds,
-          ]);
+      case "K": {
+        const [, knockId, tagHex, instance] = message;
+        const holding = this.holdings.get(instance);
+        // The door changed hands, closed or moved since the knock read its
+        // row: the knock was meant for another instance and is turned away.
+        if (!holding || holding.tag.toString("hex") !== tagHex) {
+          this.route(from, ["N", knockId, "absent", 1]);
           return;
         }
-        if (this.knocks.has(knockId)) {
-          this.link?.send(from, ["n", knockId, "busy", 1]);
+        if (this.knocks.has(`h:${knockId}`)) {
+          this.route(from, ["N", knockId, "busy", 1]);
           return;
         }
-        const wait = this.chargeDoor(door);
+        const wait = this.chargeDoor(holding);
         if (wait > 0) {
-          this.link?.send(from, ["n", knockId, "busy", wait]);
+          this.route(from, ["N", knockId, "busy", wait]);
           return;
         }
         this.startKnock({
           id: knockId,
-          locator,
+          side: "h",
+          socket: holding.socket,
           remote: from,
-          door,
-          doorKey: door.key,
+          instance,
+          tableTag: holding.tableTag,
+          holding,
+        });
+        holding.socket.deliver({
+          type: "doorKnocked",
+          protocolVersion: DOOR_PROTOCOL_VERSION,
+          knockId,
+          locator: holding.locator,
         });
         return;
       }
-      case "n": {
+      case "N": {
         const [, knockId, outcome, retryAfterSeconds] = message;
-        const knock = this.knocks.get(knockId);
-        if (!knock?.arrival || knock.holder || knock.remote !== from) return;
-        this.tellArrival(knock.arrival, knockId, outcome, retryAfterSeconds);
-        this.finishKnock(knock, "undelivered");
-        return;
-      }
-      case "a": {
-        const knock = this.knocks.get(message[1]);
-        if (knock?.arrival && !knock.holder && knock.remote === from)
-          knock.accepted = true;
-        return;
-      }
-      case "f": {
-        const [, knockId, seq, data] = message;
-        const knock = this.knocks.get(knockId);
+        const knock = this.knocks.get(`a:${knockId}`);
         if (knock?.remote !== from) return;
-        (knock.arrival ?? knock.holder)?.deliver({
+        this.tell(knock.socket, knockId, outcome, retryAfterSeconds);
+        this.finish(knock, "undelivered");
+        return;
+      }
+      case "F": {
+        const [, knockId, seq, data, side] = message;
+        const knock = this.knocks.get(`${side === "a" ? "h" : "a"}:${knockId}`);
+        if (knock?.remote !== from) return;
+        knock.socket.deliver({
           type: "doorFrame",
           protocolVersion: DOOR_PROTOCOL_VERSION,
           knockId,
@@ -902,49 +671,75 @@ export class DoorRegistry {
         });
         return;
       }
-      case "x": {
-        const [, knockId, reason] = message;
-        const knock = this.knocks.get(knockId);
+      case "X": {
+        const [, knockId, reason, side] = message;
+        const knock = this.knocks.get(`${side === "a" ? "h" : "a"}:${knockId}`);
         if (knock?.remote !== from) return;
-        (knock.arrival ?? knock.holder)?.deliver({
+        knock.socket.deliver({
           type: "doorEnd",
           protocolVersion: DOOR_PROTOCOL_VERSION,
           knockId,
           reason,
         });
-        // The holder's `done` accepts the knock, as on the holder's worker.
-        if (reason === "done" && knock.arrival && !knock.holder)
-          knock.accepted = true;
-        this.finishKnock(knock, reason);
+        this.finish(knock, reason);
+        return;
+      }
+      case "R": {
+        const holding = this.holdings.get(message[1]);
+        if (!holding) return;
+        this.release(holding);
+        holding.socket.deliver({
+          type: "doorReplaced",
+          protocolVersion: DOOR_PROTOCOL_VERSION,
+          locator: holding.locator,
+        });
         return;
       }
     }
   }
 
   /**
-   * The link from `from` closed: that worker's doors and graces are gone
-   * from here (a dead worker's doors vanish; their holders reopen them), and
-   * every knock with an end there ends with `gone`.
+   * The sibling `from` is gone: every knock with an end there ends with
+   * `gone`. Its doors' rows stop being renewed and turn into graces
+   * (store.sweep); their holders open them again elsewhere.
    */
   siblingLost(from: string): void {
-    for (const locator of [...(this.remoteBy.get(from) ?? [])]) {
-      const held = this.remote.get(locator)?.get(from)?.held === true;
-      this.deleteRemote(locator, from);
-      // Admissions granted through a door it held go with it.
-      if (held) this.forgetAdmissions(locator);
-    }
     for (const knock of [...this.knocks.values()])
       if (knock.remote === from) {
-        (knock.arrival ?? knock.holder)?.deliver({
+        knock.socket.deliver({
           type: "doorEnd",
           protocolVersion: DOOR_PROTOCOL_VERSION,
           knockId: knock.id,
           reason: "gone",
         });
-        this.finishKnock(knock, "gone");
+        this.finish(knock, "gone");
       }
+  }
+
+  /**
+   * Count a knock against its door: 0 when admitted, otherwise the seconds
+   * to wait (DOOR_LIMITS.openKnocksPerDoor, knocksPerDoorPerMinute). Kept by
+   * the holder's worker, which every knock for the door reaches.
+   */
+  private chargeDoor(holding: Holding): number {
+    const now = this.now();
+    if (now - holding.windowStart >= 60_000) {
+      holding.windowStart = now;
+      holding.windowCount = 0;
+    }
+    if (holding.knocks.size >= DOOR_LIMITS.openKnocksPerDoor) return 5;
+    if (holding.windowCount >= DOOR_LIMITS.knocksPerDoorPerMinute)
+      return Math.max(
+        1,
+        Math.ceil((holding.windowStart + 60_000 - now) / 1000),
+      );
+    holding.windowCount++;
+    return 0;
   }
 }
 
-/** This process's registry. */
-export const doorRegistry = new DoorRegistry();
+/**
+ * The relay-grant principal of a door session: its day tag, already an
+ * HMAC of the locator (tags.ts), so the grant rows name no locator.
+ */
+export const doorRelayPrincipal = (tagHex: string): string => `door:${tagHex}`;

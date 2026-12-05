@@ -14,10 +14,12 @@ import { peerLogTag } from "./utils/logTag";
 import { reportUnauthenticatedClose } from "./utils/logCounters";
 import {
   awaitFleetNotice,
+  doorSiblingLink,
   FLEET_NOTICE_MS,
   initPubSub,
   shutdownPubSub,
 } from "./pubsub";
+import { startDoors } from "./door/service";
 import { startRoomRetention } from "./utils/roomRetention";
 
 import type {
@@ -88,6 +90,8 @@ export async function startSignaling(
     FLEET_NOTICE_MS,
   );
   await initPubSub();
+  // Door mode: its channel and heartbeat (door/service.ts).
+  const stopDoors = await startDoors(doorSiblingLink);
   // Not before every other worker has read this one's lease (pubsub.ts,
   // localRegistryTrusted).
   await awaitFleetNotice();
@@ -115,5 +119,6 @@ export async function startSignaling(
       wsServer?.drain(),
       Promise.resolve(renewalsStopped).then(shutdownPubSub),
     ]);
+    await stopDoors();
   };
 }

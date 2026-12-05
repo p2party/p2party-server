@@ -33,11 +33,11 @@ import {
   MAX_DOOR_MESSAGE_CHARS,
 } from "./protocol";
 import {
-  doorRegistry,
   doorRelayPrincipal,
   type DoorRegistry,
   type DoorSocket,
 } from "./registry";
+import { doorRegistry } from "./service";
 
 /** A protocol-8 socket's own state (P2PartyWSData.door). */
 export interface DoorSocketState {
@@ -75,6 +75,7 @@ const doorSocketOf = (
   ws: P2PartyWSClient,
   state: DoorSocketState,
 ): DoorSocket => ({
+  id: ws.data.socketGeneration,
   source: state.source,
   deliver: (frame) => {
     sendBounded(ws, JSON.stringify(frame));
@@ -164,15 +165,17 @@ const relay = async (
     !isUUID(msg.requestId, 4)
   )
     throw new MalformedDoorMessage("Malformed relay request");
-  // A door session's grants are counted per door, under an HMAC of its
-  // locator, not per signing key: an arrival's key is new at every visit.
-  // Only a socket holding the door, or an arrival its holder accepted, may
-  // draw on them (registry.relayLocator), asked again before a grant is
-  // issued: a pending, refused or abandoned arrival gets nothing.
+  // A door session's grants are counted per door, under its day tag (an
+  // HMAC of the locator), not per signing key: an arrival's key is new at
+  // every visit. Only a socket holding the door, or an arrival its holder
+  // accepted, may draw on them while the door keeps that instance
+  // (store.relayTag), asked again before a grant is issued: a pending,
+  // refused or abandoned arrival gets nothing.
   const end = state.end!;
-  const locator = registry.relayLocator(end);
+  const tag =
+    msg.type === "relay-return" ? undefined : await registry.relayTag(end);
   const result =
-    msg.type !== "relay-return" && locator === undefined
+    msg.type !== "relay-return" && tag === undefined
       ? { code: "invalid_account" as const }
       : await signalingRelayGrant(
           grants,
@@ -180,14 +183,14 @@ const relay = async (
           signalingHost,
           ws.data.socketGeneration,
           ws.data.publicKey,
-          () =>
+          async () =>
             isVerifiedDoorSocket(ws) &&
-            (locator === undefined || registry.relayLocator(end) === locator),
+            (tag === undefined || (await registry.relayTag(end)) === tag),
           state.source,
           identityPolicy,
-          locator === undefined
+          tag === undefined
             ? undefined
-            : { kind: "account", id: doorRelayPrincipal(locator) },
+            : { kind: "account", id: doorRelayPrincipal(tag) },
         );
   sendBounded(
     ws,
@@ -273,7 +276,7 @@ const handleDoorMessage = async (
         );
         if (!isVerifiedDoorSocket(ws)) return;
         const outcome = verified
-          ? registry.open(
+          ? await registry.open(
               state.end!,
               msg.locator,
               msg.doorKey,
@@ -312,7 +315,7 @@ const handleDoorMessage = async (
       case "doorClose":
         if (!isDoorCloseFrame(msg))
           throw new MalformedDoorMessage("Malformed protocol-8 doorClose");
-        registry.close(state.end!, msg.locator);
+        await registry.close(state.end!, msg.locator);
         sendBounded(
           ws,
           JSON.stringify({
@@ -327,13 +330,13 @@ const handleDoorMessage = async (
         if (!isDoorKnockFrame(msg))
           throw new MalformedDoorMessage("Malformed protocol-8 doorKnock");
         // A knock earns nothing by itself: relay eligibility comes only from
-        // the holder's acceptance (registry.relayLocator).
-        registry.knock(state.end!, msg.knockId, msg.locator);
+        // the holder's acceptance (store.relayTag).
+        await registry.knock(state.end!, msg.knockId, msg.locator);
         return;
       case "doorAccept":
         if (!isDoorAcceptFrame(msg))
           throw new MalformedDoorMessage("Malformed protocol-8 doorAccept");
-        registry.accept(state.end!, msg.knockId);
+        await registry.accept(state.end!, msg.knockId);
         return;
       case "doorFrame":
         if (!isDoorDataFrame(msg))
@@ -349,7 +352,7 @@ const handleDoorMessage = async (
       case "doorEnd":
         if (!isDoorEndFrame(msg))
           throw new MalformedDoorMessage("Malformed protocol-8 doorEnd");
-        registry.end(state.end!, msg.knockId, msg.reason);
+        await registry.end(state.end!, msg.knockId, msg.reason);
         return;
       default:
         throw new MalformedDoorMessage("Unknown protocol-8 frame");

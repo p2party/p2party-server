@@ -54,7 +54,7 @@ export async function signalingRelayGrant(
   host: string,
   generation: string,
   key: string,
-  current: () => boolean,
+  current: () => boolean | Promise<boolean>,
   source: GrantSource,
   policy: SignalingIdentityPolicy = ed25519Only,
   /**
@@ -73,7 +73,7 @@ export async function signalingRelayGrant(
     return await grants.redeem(principal, request, source, async () => {
       const identity = readSigningIdentityId(key);
       if (
-        !current() ||
+        !(await current()) ||
         !identity ||
         !policy.suites.has(identity.credential?.suite ?? "Ed25519") ||
         !signingProofFits(identity, key, request.signature)
@@ -85,7 +85,7 @@ export async function signalingRelayGrant(
         relayProof(host, generation, request),
         policy,
       );
-      return verified && current();
+      return verified && (await current());
     });
   } catch (e) {
     if (e instanceof VerifierBusyError) e = relayUnavailable();

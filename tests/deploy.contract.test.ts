@@ -759,9 +759,14 @@ describe("production deployment contract", () => {
     expect(production.signaling_max_connections).toBe(2000);
     expect((3 * 2000 * 1824) / 1024 / 1024).toBeLessThan(11.6);
     const database = production.database as { connection_limit: number };
-    // Each worker: its pool, the routing and the lease connection, and four
-    // for the ledger, under PostgreSQL's 100 with the gateways' 12.
-    expect(3 * (database.connection_limit + 2 + 4) + 12).toBeLessThan(100);
+    // Each worker: its pool, the routing, door and lease connections, and
+    // four for the ledger, under PostgreSQL's 100 with the gateways' 12.
+    expect(3 * (database.connection_limit + 3 + 4) + 12).toBeLessThan(100);
+    // Every worker and host sharing the database derives door tags from one
+    // secret, kept in the vault.
+    expect(environment).toContain(
+      "DOOR_TAG_SECRET={{ vault_door_tag_secret }}",
+    );
   });
 
   test("each worker has its own loopback port, and Caddy sends one source's sockets to one of them", () => {
