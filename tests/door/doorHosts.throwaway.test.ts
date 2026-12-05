@@ -74,6 +74,24 @@ describeWithThrowawayPostgres("door mode across hosts", () => {
     expect(rows[0].n).toBe(0);
   });
 
+  test("finding 3: a replace on the other host tells the old holder doorReplaced through the database", async () => {
+    const [a, b] = servers as [SignalingWorker, SignalingWorker];
+    const locator = newLocator();
+    const key = newDoorKey();
+    const holder = await on(a);
+    expect((await openDoor(holder, locator, key)).type).toBe("doorOpened");
+    // A member the room removed still holds the door key: the server cannot
+    // tell, so its replace succeeds, and the holder is told at once.
+    const removed = await on(b);
+    expect((await openDoor(removed, locator, key)).type).toBe("doorHeld");
+    expect(
+      (await openDoor(removed, locator, key, { replace: true })).type,
+    ).toBe("doorOpened");
+    expect(
+      await holder.next((f) => f.type === "doorReplaced", 5_000),
+    ).toMatchObject({ type: "doorReplaced", locator });
+  });
+
   test("a registration race between hosts leaves one door", async () => {
     const [a, b] = servers as [SignalingWorker, SignalingWorker];
     const locator = newLocator();

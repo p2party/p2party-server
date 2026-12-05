@@ -276,6 +276,8 @@ const handleDoorMessage = async (
           new Uint8Array(decodeFixed(msg.proof, 64)!),
           new Uint8Array(decodeFixed(msg.doorKey, 32)!),
         );
+        // Possession of the door key is proven for this socket's login and
+        // this request; a socket that is no longer current proves nothing.
         if (!isVerifiedDoorSocket(ws)) return;
         const outcome = verified
           ? await registry.open(
@@ -285,6 +287,7 @@ const handleDoorMessage = async (
               msg.replace === true,
             )
           : ({ kind: "refused", reason: "proof" } as const);
+        if (outcome.kind === "closed") return;
         sendBounded(
           ws,
           JSON.stringify(

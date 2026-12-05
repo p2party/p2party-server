@@ -98,7 +98,9 @@ export interface DoorRouter {
 export type DoorOpenOutcome =
   | { kind: "opened" }
   | { kind: "held"; doorKey: string }
-  | { kind: "refused"; reason: "limit" };
+  | { kind: "refused"; reason: "limit" }
+  /** The socket closed before its registration: nothing was registered. */
+  | { kind: "closed" };
 
 interface Holding {
   instance: string;
@@ -221,6 +223,15 @@ export class DoorRegistry {
    * `doorOpen` from `socket`, its proof already verified: the database
    * decides (store.register); a socket holds at most
    * DOOR_LIMITS.doorsPerSocket doors.
+   *
+   * The proof shows that the socket holds the door key now; the server
+   * cannot know whether the room still counts it as a member (a removed
+   * member keeps the key until the room rotates it). What it can hold to: a
+   * socket that closed before its registration is written registers nothing
+   * and displaces nobody, and a holder that is displaced is always told
+   * `doorReplaced`, whatever becomes of the socket that displaced it, so
+   * that a holder that passed nothing on can tell a takeover it did not
+   * start.
    */
   async open(
     socket: DoorSocket,
@@ -228,6 +239,7 @@ export class DoorRegistry {
     key: string,
     replace: boolean,
   ): Promise<DoorOpenOutcome> {
+    if (this.closed.has(socket)) return { kind: "closed" };
     const day = utcDay(this.now());
     const own = this.held.get(socket);
     for (const holding of own ?? []) {
@@ -256,6 +268,8 @@ export class DoorRegistry {
       );
       if (outcome.kind === "held")
         return { kind: "held", doorKey: outcome.key };
+      if (outcome.replaced)
+        this.route(outcome.replaced.worker, ["R", outcome.replaced.instance]);
       if (this.closed.has(socket)) {
         await this.store.startGrace(outcome.instance);
         return { kind: "opened" };
@@ -276,8 +290,6 @@ export class DoorRegistry {
         };
         this.hold(holding);
       }
-      if (outcome.replaced)
-        this.route(outcome.replaced.worker, ["R", outcome.replaced.instance]);
       // Opened in the last minutes of the day: its next-day tag at once,
       // not at the next heartbeat, which may come after midnight.
       if (untilNextDay(this.now()) <= DOOR_CARRY_MS)
