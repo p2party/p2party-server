@@ -1,7 +1,7 @@
 import { descriptorPath, type ServerDirectory } from "./directory";
 import { maxAccountRelayBody, type PublicRelay } from "./relay/http";
 import { hostedBodyBytes, type HostedGateway } from "./rendezvous/gateway";
-import { admissionAddress, admissionSources } from "./utils/admission";
+import { requestSources } from "./utils/admission";
 
 export type LedgerHandler = (
   request: Request,
@@ -27,22 +27,13 @@ export function httpRoles(
         return directory?.fetch(req) ?? new Response(null, { status: 404 });
       if (url.pathname === "/rpc" || url.pathname === "/rpc/health") {
         if (!ledger) return new Response(null, { status: 404 });
-        const address = admissionAddress(
-          remote(),
-          req.headers.get("x-real-ip"),
-          process.env.TRUST_LOCAL_PROXY === "true",
-        );
-        const source = address
-          ? admissionSources(address)
-          : {
-              key: "unparseable",
-              aggregate: "unparseable",
-              coarse: "unparseable",
-            };
+        const source = requestSources(remote(), req);
         return ledger(req, source.key, source.aggregate, source.coarse);
       }
-      if (publicGrants?.accepts(url)) return publicGrants.fetch(req);
-      if (hosted?.accepts(url)) return hosted.fetch(req);
+      if (publicGrants?.accepts(url))
+        return publicGrants.fetch(req, requestSources(remote(), req));
+      if (hosted?.accepts(url))
+        return hosted.fetch(req, requestSources(remote(), req));
       if (
         url.pathname.startsWith("/service/") ||
         url.pathname.startsWith("/p2party/prototype-") ||

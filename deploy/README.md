@@ -570,9 +570,18 @@ The introduction endpoint accepts a live seat from its primary origin. Set
 `RENDEZVOUS_STORE_PORTS` to the two existing local stores. A named client
 uses the authenticated socket's challenge ID when signing the grant request.
 Both clients solve a fresh puzzle before the server issues credentials. Four
-grants per rolling hour can be issued to a named account. With the secret
-unset, named rooms and sponsored introductions can still open and a relay
-request receives `relay_busy` with a retry time.
+grants per rolling hour can be issued to a named account, and, whatever the
+account, key or seat, four to one client address (IPv4, or IPv6 /64) and eight
+to its /24 or /48. With the secret unset, named rooms and sponsored
+introductions can still open and a relay request receives `relay_busy` with a
+retry time.
+
+The hosted relay host sees its HTTPS grant requests from the signaling host's
+Caddy, not from the client. `proxied-relay.caddy.j2` writes the client's
+address into `X-Real-IP`, overwriting any the client sent, and
+`hosted-relay.yml` sets `TRUSTED_PROXY_ADDRESSES={{ network.signaling }}` on
+the relay host, the one address its firewall lets reach the issuer. Without
+both, every client would share one budget, the proxy's.
 
 The issuer signs v2 work with HMAC-SHA-512 and verifies the SHA-512 of the
 domain, the full challenge digest and an eight-byte big-endian nonce.

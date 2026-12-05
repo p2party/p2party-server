@@ -1,5 +1,9 @@
 reverse_proxy {{ network.coturn }}:{{ operator_relay_http_port }} {
+    # The relay host counts grants per client address. It reads X-Real-IP
+    # only from this host's private address (TRUSTED_PROXY_ADDRESSES in
+    # hosted-relay.yml), and this line overwrites any X-Real-IP the client
+    # sent.
     header_up -X-Forwarded-For
-    header_up -X-Real-IP
     header_up -Forwarded
+    header_up X-Real-IP {client_ip}
 }

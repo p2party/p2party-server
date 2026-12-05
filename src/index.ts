@@ -1,4 +1,5 @@
 import { httpRoles } from "./httpRoles";
+import { configuredTrustedProxies } from "./utils/admission";
 import { publicRelay, type PublicRelay } from "./relay/http";
 import {
   signalingIdentityConfig,
@@ -62,6 +63,7 @@ if (process.argv[2] === "--import-hosted-store") {
   await importStoreCommand(env, process.argv.slice(3));
   process.exit(0);
 }
+configuredTrustedProxies();
 if (process.argv[2] === "--check-config") {
   console.log("p2party: configuration valid");
   if (hostedConfig)

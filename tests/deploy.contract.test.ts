@@ -847,6 +847,47 @@ describe("production deployment contract", () => {
       expect(facts?.tags).toContain(tag);
   });
 
+  test("the relay host counts grants per client: the proxy writes X-Real-IP, and only the signaling host is trusted to", () => {
+    const proxied = readAnsible("templates/proxied-relay.caddy.j2");
+    // Overwritten from the connection, never passed on from the client.
+    expect(proxied).toContain("header_up X-Real-IP {client_ip}");
+    expect(proxied).not.toContain("header_up -X-Real-IP");
+    for (const header of ["X-Forwarded-For", "Forwarded"])
+      expect(proxied).toContain(`header_up -${header}`);
+    // Both sites that front the grant path use this one template.
+    for (const file of [
+      "templates/Caddyfile.j2",
+      "templates/rendezvous.caddy.j2",
+    ])
+      expect(readAnsible(file)).toContain(
+        "{% include 'proxied-relay.caddy.j2' %}",
+      );
+    // The relay host trusts the header only from the address the firewall
+    // lets reach its issuer.
+    const owner = readAnsible("playbooks/hosted-relay.yml");
+    expect(owner).toContain("TRUSTED_PROXY_ADDRESSES={{ network.signaling }}");
+    const rules = (Bun.YAML.parse(owner) as { tasks?: { loop?: unknown }[] }[])
+      .flatMap((play) => play.tasks ?? [])
+      .flatMap((task) => (Array.isArray(task.loop) ? task.loop : []));
+    expect(rules).toContainEqual([
+      "ufw",
+      "insert",
+      "1",
+      "allow",
+      "from",
+      "{{ network.signaling }}",
+      "to",
+      "{{ network.coturn }}",
+      "port",
+      "{{ operator_relay_http_port }}",
+      "proto",
+      "tcp",
+    ]);
+    expect(readAnsible("templates/signaling.env.j2")).not.toContain(
+      "TRUSTED_PROXY_ADDRESSES",
+    );
+  });
+
   test("coturn keeps no log file of usernames and client addresses", () => {
     expect(turnserverConfig).toMatch(/^log-file=\/dev\/null$/m);
     expect(turnserverConfig).toMatch(/^no-stdout-log$/m);

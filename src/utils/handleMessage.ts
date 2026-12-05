@@ -1,5 +1,6 @@
 import type { SignalingIdentityPolicy } from "./signalingIdentity";
 import { signalingRelayGrant, type RelayRequest } from "../relay/signaling";
+import { UNREADABLE_SOURCE } from "../relay/sourceGrants";
 import type { RelayGrants } from "../relay/grants";
 import handleInterval from "./handleInterval";
 import { isRoomLocator } from "./roomIdentifier";
@@ -346,6 +347,7 @@ const handleMessage = async (
           ws.data.socketGeneration,
           ws.data.publicKey,
           () => isCurrentVerifiedSocket(wsClients, ws),
+          ws.data.source ?? UNREADABLE_SOURCE,
           identityPolicy,
         );
         sendBounded(

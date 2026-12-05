@@ -416,10 +416,11 @@ local("only paid checkouts require the pinned Hazel ledger", async () => {
         ).paidEnabled,
       ).toBe(false);
       const localStores = ["http://127.0.0.1:59991", "http://127.0.0.1:59992"];
+      const ledgerGateway = gateway(bookings, origins, localStores);
       const ledgerProcess = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
-        fetch: gateway(bookings, origins, localStores),
+        fetch: (request) => ledgerGateway(request),
       });
       try {
         const routed = gateway(

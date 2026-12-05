@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { freshSource } from "./utils/grantSources";
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
 import { RelayGrants, relayConfig } from "../src/relay/grants";
@@ -168,17 +169,25 @@ local(
           await grants.initialize();
           if (allowed)
             expect(
-              (await grants.challenge({ kind: "seat", id: seat })).difficulty,
+              (
+                await grants.challenge(
+                  { kind: "seat", id: seat },
+                  freshSource(),
+                )
+              ).difficulty,
             ).toBe(4);
           else
             await expect(
-              grants.challenge({ kind: "seat", id: seat }),
+              grants.challenge({ kind: "seat", id: seat }, freshSource()),
             ).rejects.toMatchObject({ code: "invalid_seat" });
           await expect(
-            grants.challenge({
-              kind: "seat",
-              id: op === a ? seatsB.host : seatsA.host,
-            }),
+            grants.challenge(
+              {
+                kind: "seat",
+                id: op === a ? seatsB.host : seatsA.host,
+              },
+              freshSource(),
+            ),
           ).rejects.toMatchObject({ code: "invalid_seat" });
         } finally {
           await pool.end();

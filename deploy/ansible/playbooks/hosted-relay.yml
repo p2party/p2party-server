@@ -265,6 +265,7 @@
           P2PARTY_STATE_DIR=/var/lib/p2party-relay
           PORT={{ operator_relay_http_port }}
           SIGNALING_BIND_HOST={{ network.coturn }}
+          TRUSTED_PROXY_ADDRESSES={{ network.signaling }}
           DATABASE_URL=postgresql://p2party_turn:{{ db_pw.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name | urlencode }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}
           COTURN_SECRET={{ turn_secret.content | b64decode | trim }}
           COTURN_REALM={{ domains.turn }}

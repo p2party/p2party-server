@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.2] — unreleased
+
+The relay counts grants per client address. Anyone could take the hosted relay's whole capacity over the public HTTPS grant path (`/service/relay-grant`): an account is a signing key, a fresh key is free, and the only limit was four grants an hour per account, so thirteen keys from one address took all 50 grants, each relaying for 15 minutes, and every other client got `relay_busy`.
+
+- Every grant the relay issues, over HTTPS (accounts and seats) and over signaling sockets, now also counts against the client's address: 4 an hour for an IPv4 address or IPv6 /64, and 8 for its /24 or /48, whatever key or seat asks. A source past either budget gets `relay_busy` and its wait before any work is asked of it. The counts live in the issuing process's memory; no grant row holds an address (`src/relay/sourceGrants.ts`, `RelayGrants`).
+- The hosted relay host saw every HTTPS grant request from the signaling host's Caddy, which removed the client's address. Caddy now writes it into `X-Real-IP` from the connection, overwriting any the client sent (`templates/proxied-relay.caddy.j2`), and the relay host trusts that header only from the signaling host's private address.
+- `TRUSTED_PROXY_ADDRESSES`, a comma-separated list of IP addresses, names the peers whose `X-Real-IP` is the client's address, besides loopback with `TRUST_LOCAL_PROXY=true`. The signaling worker's own client-address rule reads it too (`admissionAddress`). An entry that is not an IP address stops the server at startup.
+
+### Deployment
+
+Roll out in this order, so that no step makes every client share one budget. The relay build of 0.12.1 ignores `X-Real-IP`.
+
+1. The introduction sites' Caddy: `ansible-playbook playbooks/rendezvous.yml --tags caddy_config`.
+2. The signaling release, which also renders the signaling site's Caddyfile: `../deploy.sh`.
+3. The relay host, with the new build and `TRUSTED_PROXY_ADDRESSES`: `ansible-playbook playbooks/hosted-relay.yml`.
+
 ## [0.12.1] — 2026-12-05
 
 The hosted signaling and introduction sites accept TLS 1.3 only and, by default, one key exchange: the post-quantum hybrid X25519MLKEM768. Their certificates move to ECDSA P-384. TURN over TLS accepts TLS 1.3 only. The website's edge setting is written in Terraform and not yet applied (see Deployment). The signaling protocol is unchanged, and a self-hosted server keeps whatever its own TLS terminator allows. [Public TLS](deploy/README.md#public-tls)

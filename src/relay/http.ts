@@ -15,6 +15,7 @@ import {
   relayUnavailable,
   type RelayGrants,
 } from "./grants";
+import type { GrantSource } from "./sourceGrants";
 
 export const maxAccountRelayBody = 96 * 1024;
 const cors = {
@@ -40,10 +41,17 @@ export function accountRelayProof(
   );
 }
 
+/**
+ * The HTTPS grant path. `source` is the client's network source, read by
+ * the caller from the connection, or from X-Real-IP when the connection
+ * comes from a trusted proxy (admission.ts, requestSources): every grant
+ * counts against it (sourceGrants.ts).
+ */
 export async function relayGrantResponse(
   request: Request,
   grants: RelayGrants | null | undefined,
   seat: boolean,
+  source: GrantSource,
   origin?: string,
   policy: SignalingIdentityPolicy = ed25519Only,
 ) {
@@ -91,8 +99,9 @@ export async function relayGrantResponse(
       )
         throw new RelayRefusal(401, "invalid_account");
       const principal = { kind: "account" as const, id: body.account };
-      if (fields === "account") return json(await grants.challenge(principal));
-      const grant = await grants.redeem(principal, body, async () => {
+      if (fields === "account")
+        return json(await grants.challenge(principal, source));
+      const grant = await grants.redeem(principal, body, source, async () => {
         if (!signingProofFits(identity, body.account, body.signature))
           return false;
         return verifySignalingProof(
@@ -107,9 +116,9 @@ export async function relayGrantResponse(
     if (!seat || !raw || !validBearer(raw))
       throw new RelayRefusal(401, "invalid_seat");
     const principal = { kind: "seat" as const, id: raw };
-    if (fields === "") return json(await grants.challenge(principal));
+    if (fields === "") return json(await grants.challenge(principal, source));
     if (fields === "challenge,nonce")
-      return json(await grants.redeem(principal, body));
+      return json(await grants.redeem(principal, body, source));
     return json({ error: "Invalid relay request." }, 400);
   } catch (error) {
     const failure = error instanceof RelayRefusal ? error : relayUnavailable();
@@ -122,7 +131,7 @@ export async function relayGrantResponse(
 }
 export type PublicRelay = {
   accepts: (url: URL) => boolean;
-  fetch: (req: Request) => Promise<Response>;
+  fetch: (req: Request, source: GrantSource) => Promise<Response>;
 };
 export function publicRelay(
   origin: string,
@@ -143,13 +152,14 @@ export function publicRelay(
       : undefined;
   return {
     accepts: (url) => !!authority(url),
-    fetch: async (req) => {
+    fetch: async (req, source) => {
       const issuer = authority(new URL(req.url));
       if (!issuer) return new Response(null, { status: 404 });
       return relayGrantResponse(
         req,
         grants,
         issuer.seat,
+        source,
         issuer.origin,
         policy,
       );

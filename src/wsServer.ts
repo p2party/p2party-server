@@ -3,11 +3,13 @@ import type { PublicRelay } from "./relay/http";
 import type { ServerDirectory } from "./directory";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
 import type { RelayGrants } from "./relay/grants";
+import type { GrantSource } from "./relay/sourceGrants";
 import type { HostedGateway } from "./rendezvous/gateway";
 import { requireSignalingHost } from "./utils/loginProof";
 import {
   admission,
   admissionAddress,
+  admissionSources,
   admissionLimits,
   admissionPool,
   isAllowedOrigin,
@@ -50,6 +52,8 @@ export interface P2PartyWSData extends SocketAuthState, MembershipState {
   messageDrain?: Promise<void>;
   messageQueueClosed?: boolean;
   admission?: AdmissionLease;
+  /** The client's network source (admission.ts), for its relay grants. */
+  source?: GrantSource;
   authenticationTimeout?: Timer;
   authenticationDeadline?: number;
   /** Set once the socket became its identity's current socket. */
@@ -280,6 +284,7 @@ export class P2PartyWS {
               publicKey: "",
               legacyUpgrade: url.searchParams.has("publickey"),
               admission: lease,
+              source: admissionSources(address!),
               peerId: "",
               challengeNonce: "",
               challengeId: "",

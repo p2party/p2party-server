@@ -8,6 +8,7 @@ import { readRequestBody } from "../utils/readRequestBody";
 import { readFileSync } from "node:fs";
 import { relayGrantPath, type RelayGrants } from "../relay/grants";
 import { relayGrantResponse } from "../relay/http";
+import { UNREADABLE_SOURCE, type GrantSource } from "../relay/sourceGrants";
 import { meetWaitSeconds } from "./seatNotifications";
 import {
   Bookings,
@@ -112,7 +113,11 @@ export function gateway(
     r.headers
       .get("authorization")
       ?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1] ?? "";
-  return async (request: Request): Promise<Response> => {
+  // `source` is the client's network source, for the relay grant path.
+  return async (
+    request: Request,
+    source: GrantSource = UNREADABLE_SOURCE,
+  ): Promise<Response> => {
     try {
       const url = new URL(request.url),
         store = hosts.indexOf(url.host);
@@ -140,7 +145,7 @@ export function gateway(
             !!(paidRole && (await paidRole.available(request))),
         });
       if (store === 0 && url.pathname === relayGrantPath)
-        return relayGrantResponse(request, relay, true);
+        return relayGrantResponse(request, relay, true, source);
       if (
         request.method === "POST" &&
         store === 0 &&

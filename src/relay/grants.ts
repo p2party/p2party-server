@@ -16,6 +16,7 @@ import { validBearer, bookingBearerDigest } from "../rendezvous/bearer";
 import schema from "./schema.sql" with { type: "text" };
 import { startPeriodicCleanup } from "../db/periodicCleanup";
 import { grantUsername, type RelayPermits } from "./permits";
+import { GrantSourceLimits, type GrantSource } from "./sourceGrants";
 
 export const relayGrantPath = "/service/relay-grant";
 export const RELAY_LIMITS = Object.freeze({
@@ -25,6 +26,10 @@ export const RELAY_LIMITS = Object.freeze({
   allocations: 200,
   allocationsPerGrant: 4,
   accountGrantsPerHour: 4,
+  /** Grants per rolling hour for one address (IPv4) or /64 (IPv6). */
+  sourceGrantsPerHour: 4,
+  /** Grants per rolling hour for one IPv4 /24 or IPv6 /48. */
+  aggregateGrantsPerHour: 8,
 });
 const defaultCapacity = Math.min(
   Math.floor(RELAY_LIMITS.allocations / RELAY_LIMITS.allocationsPerGrant),
@@ -135,15 +140,22 @@ export class RelayGrants {
   private readonly work: AdmissionWork;
   private readonly capacity: number;
   private readonly baseBits: number;
+  /** Every grant this process issues, counted per source (sourceGrants.ts). */
+  private readonly sources: GrantSourceLimits;
 
   constructor(
     private readonly pool: Pool,
     private readonly config: RelayConfig,
     private readonly ready: () => boolean,
     private readonly permits: Pick<RelayPermits, "issue" | "retire">,
-    options: { capacity?: number; baseBits?: number } = {},
+    options: { capacity?: number; baseBits?: number; now?: () => number } = {},
   ) {
     this.work = new AdmissionWork(config.secret, config.scope);
+    this.sources = new GrantSourceLimits(
+      RELAY_LIMITS.sourceGrantsPerHour,
+      RELAY_LIMITS.aggregateGrantsPerHour,
+      options.now,
+    );
     this.capacity = options.capacity ?? defaultCapacity;
     this.baseBits = options.baseBits ?? 18;
     if (
@@ -248,8 +260,16 @@ export class RelayGrants {
     }
   }
 
-  challenge(principal: RelayPrincipal) {
+  /**
+   * A puzzle for `principal`'s next grant. `source` is the client's network
+   * source (admission.ts, admissionSources): every path that issues grants
+   * (HTTP accounts and seats, signaling sockets) names one, and a source
+   * past its hourly budget is refused before any work is asked of it.
+   */
+  challenge(principal: RelayPrincipal, source: GrantSource) {
     const binding = principalBinding(principal);
+    const wait = this.sources.wait(source);
+    if (wait) return Promise.reject(new RelayRefusal(429, "relay_busy", wait));
     return this.transaction(async (db) => {
       const { now, active } = await this.available(db, principal, binding);
       return this.work.issue(
@@ -264,6 +284,7 @@ export class RelayGrants {
   async redeem(
     principal: RelayPrincipal,
     solution: WorkSolution,
+    source: GrantSource,
     authorize?: () => Promise<boolean>,
   ) {
     if (!this.ready()) throw relayUnavailable();
@@ -271,6 +292,24 @@ export class RelayGrants {
     const puzzle = this.work.verify("relay", binding.toString("hex"), solution);
     if (!puzzle || (authorize && !(await authorize())))
       throw new RelayRefusal(401, "invalid_work");
+    // Counted before the grant is issued, so that requests of one source in
+    // flight at once cannot all pass; taken back if none is issued.
+    const take = this.sources.take(source);
+    if (!take.taken)
+      throw new RelayRefusal(429, "relay_busy", take.retryAfterSeconds);
+    try {
+      return await this.issue(principal, binding, puzzle);
+    } catch (error) {
+      take.release();
+      throw error;
+    }
+  }
+
+  private issue(
+    principal: RelayPrincipal,
+    binding: Buffer,
+    puzzle: NonNullable<ReturnType<AdmissionWork["verify"]>>,
+  ) {
     return this.transaction(async (db) => {
       // The shared lock serializes redemption only. Hash and signature verification happen before it.
       await db.query("SELECT pg_advisory_xact_lock(179246123,hashtext($1))", [

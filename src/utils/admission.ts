@@ -1460,19 +1460,80 @@ const canonicalIpv6 = (address: string): string | undefined => {
   }
 };
 
+/** One spelling of an address, for comparing a peer with a configured one. */
+const proxyKey = (address: string): string | undefined => {
+  if (isIP(address) === 4) return address;
+  const canonical = canonicalIpv6(address)?.slice(1, -1);
+  // URL canonicalization writes an IPv4-mapped address in hex.
+  const mapped = canonical?.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (!mapped) return canonical;
+  const [high, low] = [parseInt(mapped[1]!, 16), parseInt(mapped[2]!, 16)];
+  return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+};
+
 /**
- * Only a loopback proxy may supply the address; arbitrary forwarded headers
- * never win. Undefined refuses the upgrade, for unparseable input of any kind.
+ * TRUSTED_PROXY_ADDRESSES: a comma-separated list of IP addresses whose
+ * X-Real-IP names the client, such as the private address of the host whose
+ * Caddy fronts this one (the relay host trusts the signaling host's). An
+ * entry that is not an IP address stops the server at startup.
+ */
+export const trustedProxyAddresses = (
+  value: string | undefined,
+): ReadonlySet<string> => {
+  const addresses = new Set<string>();
+  for (const entry of value?.split(",") ?? []) {
+    const address = entry.trim();
+    if (!address) continue;
+    const key = isIP(address) ? proxyKey(address) : undefined;
+    if (!key)
+      throw Error("TRUSTED_PROXY_ADDRESSES must list IP addresses only");
+    addresses.add(key);
+  }
+  return addresses;
+};
+let configuredProxies: ReadonlySet<string> | undefined;
+/** This process's TRUSTED_PROXY_ADDRESSES, read once. */
+export const configuredTrustedProxies = (): ReadonlySet<string> =>
+  (configuredProxies ??= trustedProxyAddresses(
+    process.env.TRUSTED_PROXY_ADDRESSES,
+  ));
+
+/**
+ * Only a trusted proxy may supply the address: a loopback one when
+ * `trustLocalProxy` (TRUST_LOCAL_PROXY=true), and one at an address in
+ * `trustedProxies`. Arbitrary forwarded headers never win. Undefined refuses
+ * the upgrade, for unparseable input of any kind.
  */
 export const admissionAddress = (
   remote: string | undefined,
   forwarded: string | null,
   trustLocalProxy: boolean,
+  trustedProxies: ReadonlySet<string> = configuredTrustedProxies(),
 ): string | undefined => {
   if (!remote || !isIP(remote)) return undefined;
   const loopback =
     remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-  const address = trustLocalProxy && loopback ? forwarded : remote;
+  const proxied =
+    (trustLocalProxy && loopback) || trustedProxies.has(proxyKey(remote)!);
+  const address = proxied ? forwarded : remote;
   if (!address || !isIP(address)) return undefined;
   return isIP(address) === 6 ? canonicalIpv6(address) : address;
+};
+
+/**
+ * The accounting keys of an HTTP request's client (admissionAddress), or
+ * one shared "unparseable" bucket when its address cannot be read.
+ */
+export const requestSources = (
+  remote: string | undefined,
+  request: Request,
+): AdmissionSources => {
+  const address = admissionAddress(
+    remote,
+    request.headers.get("x-real-ip"),
+    process.env.TRUST_LOCAL_PROXY === "true",
+  );
+  return address
+    ? admissionSources(address)
+    : { key: "unparseable", aggregate: "unparseable", coarse: "unparseable" };
 };

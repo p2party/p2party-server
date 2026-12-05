@@ -1,4 +1,10 @@
 import { accountRelayProof, publicRelay } from "../src/relay/http";
+import { freshSource } from "./utils/grantSources";
+import {
+  admissionAddress,
+  admissionSources,
+  trustedProxyAddresses,
+} from "../src/utils/admission";
 import { ed25519Only } from "../src/utils/signalingIdentity";
 import { solve, reserveSponsored } from "./utils/sponsoredAdmission";
 import { expect, test } from "bun:test";
@@ -291,6 +297,7 @@ local(
         generation,
         key,
         () => true,
+        freshSource(),
       );
       if (!("challenge" in puzzle)) throw Error("missing challenge");
       const request = {
@@ -316,6 +323,7 @@ local(
             session,
             key,
             () => true,
+            freshSource(),
           ),
         ).toMatchObject({ code: "invalid_work" });
       }
@@ -327,6 +335,7 @@ local(
           generation,
           key,
           () => false,
+          freshSource(),
         ),
       ).toMatchObject({ code: "invalid_work" });
       expect(
@@ -337,6 +346,7 @@ local(
           generation,
           key,
           () => true,
+          freshSource(),
         ),
       ).toHaveProperty("credential");
       expect(
@@ -347,6 +357,7 @@ local(
           generation,
           key,
           () => true,
+          freshSource(),
         ),
       ).toMatchObject({ code: "invalid_work" });
       expect(
@@ -357,6 +368,7 @@ local(
           generation,
           key,
           () => true,
+          freshSource(),
         ),
       ).toMatchObject({ code: "relay_busy" });
     } finally {
@@ -440,14 +452,14 @@ local(
     );
     try {
       await Promise.all([first.initialize(), second.initialize()]);
-      const challenge = await first.challenge(account);
+      const challenge = await first.challenge(account, freshSource());
       const work = solve(challenge);
       await expect(
-        second.redeem({ ...account, id: "other-account" }, work),
+        second.redeem({ ...account, id: "other-account" }, work, freshSource()),
       ).rejects.toMatchObject({ status: 401 });
       const replies = await Promise.allSettled([
-        first.redeem(account, work),
-        second.redeem(account, work),
+        first.redeem(account, work, freshSource()),
+        second.redeem(account, work, freshSource()),
       ]);
       expect(replies.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       const success = replies.find((r) => r.status === "fulfilled")!;
@@ -464,14 +476,16 @@ local(
         grant.expiresAtUnixSeconds - Math.floor(Date.now() / 1000),
       ).toBeWithin(899, 901);
       const other = { ...account, id: "another-account" };
-      const waiting = solve(await first.challenge(other));
+      const waiting = solve(await first.challenge(other, freshSource()));
       for (let i = 1; i < 4; i++) {
-        const puzzle = await second.challenge(account);
+        const puzzle = await second.challenge(account, freshSource());
         if (i === 3)
           expect(puzzle.difficulty).toBeGreaterThan(challenge.difficulty);
-        await first.redeem(account, solve(puzzle));
+        await first.redeem(account, solve(puzzle), freshSource());
       }
-      await expect(second.redeem(other, waiting)).rejects.toMatchObject({
+      await expect(
+        second.redeem(other, waiting, freshSource()),
+      ).rejects.toMatchObject({
         code: "relay_busy",
         status: 429,
       });
@@ -491,19 +505,27 @@ local(
           )
         ).rows[0].n,
       ).toBe(1);
-      await expect(first.challenge(account)).rejects.toMatchObject({
+      await expect(
+        first.challenge(account, freshSource()),
+      ).rejects.toMatchObject({
         code: "relay_busy",
         status: 429,
       });
-      expect((await second.redeem(other, waiting)).username).not.toBe(
-        grant.username,
-      );
+      expect(
+        (await second.redeem(other, waiting, freshSource())).username,
+      ).not.toBe(grant.username);
       await db.client.query(
         "UPDATE p2party_relay.grants SET issued_at=now()-interval '61 minutes',ends_at=now()-interval '46 minutes'",
       );
-      await first.redeem(account, solve(await second.challenge(account)));
+      await first.redeem(
+        account,
+        solve(await second.challenge(account, freshSource())),
+        freshSource(),
+      );
       const stopped = new RelayGrants(pools[0], config, () => false, permits);
-      await expect(stopped.challenge(account)).rejects.toMatchObject({
+      await expect(
+        stopped.challenge(account, freshSource()),
+      ).rejects.toMatchObject({
         code: "relay_busy",
         status: 503,
       });
@@ -537,18 +559,25 @@ local(
       await grants.initialize();
       const grant = await grants.redeem(
         account,
-        solve(await grants.challenge(account)),
+        solve(await grants.challenge(account, freshSource())),
+        freshSource(),
       );
       await expect(
         grants.returnGrant(grant.username, grant.credential),
       ).rejects.toMatchObject({ status: 503 });
-      await expect(grants.challenge(next)).rejects.toMatchObject({
-        status: 429,
-      });
+      await expect(grants.challenge(next, freshSource())).rejects.toMatchObject(
+        {
+          status: 429,
+        },
+      );
       busy = false;
       await grants.returnGrant(grant.username, grant.credential);
       expect(
-        await grants.redeem(next, solve(await grants.challenge(next))),
+        await grants.redeem(
+          next,
+          solve(await grants.challenge(next, freshSource())),
+          freshSource(),
+        ),
       ).toHaveProperty("credential");
     } finally {
       await pool.end();
@@ -582,8 +611,14 @@ local(
       await grants.initialize();
       await grants.initialize();
       for (let i = 0; i < 3; i++)
-        await grants.redeem(account, solve(await grants.challenge(account)));
-      await expect(grants.challenge(account)).rejects.toMatchObject({
+        await grants.redeem(
+          account,
+          solve(await grants.challenge(account, freshSource())),
+          freshSource(),
+        );
+      await expect(
+        grants.challenge(account, freshSource()),
+      ).rejects.toMatchObject({
         status: 429,
       });
       expect(
@@ -596,8 +631,14 @@ local(
       await db.client.query(
         "UPDATE p2party_relay.grants SET issued_at=now()-interval '61 minutes' WHERE octet_length(account)=32",
       );
-      await grants.redeem(account, solve(await grants.challenge(account)));
-      await expect(grants.challenge(account)).rejects.toMatchObject({
+      await grants.redeem(
+        account,
+        solve(await grants.challenge(account, freshSource())),
+        freshSource(),
+      );
+      await expect(
+        grants.challenge(account, freshSource()),
+      ).rejects.toMatchObject({
         status: 429,
       });
     } finally {
@@ -623,7 +664,7 @@ local(
       port: 0,
       fetch(req) {
         return handler.accepts(new URL(req.url))
-          ? handler.fetch(req)
+          ? handler.fetch(req, freshSource())
           : new Response(null, { status: 404 });
       },
     });
@@ -729,6 +770,7 @@ local(
                 headers: { authorization: "Bearer " + seat },
                 body: "{}",
               }),
+              freshSource(),
             );
         }),
       );
@@ -777,6 +819,7 @@ local(
           headers: { authorization: "Bearer " + seat },
           body: "{}",
         }),
+        freshSource(),
       );
     try {
       await db.client.query("CREATE SCHEMA p2party_rendezvous");
@@ -819,6 +862,91 @@ local(
       } finally {
         await db.drop();
       }
+    }
+  },
+);
+
+local(
+  "the HTTPS grant path counts per source, whatever the key, and reads X-Real-IP only from a trusted proxy",
+  async () => {
+    const db = await freshDatabase([]);
+    const pool = new Pool({ connectionString: db.url });
+    const grants = new RelayGrants(pool, config, () => true, permits, {
+      baseBits: 4,
+    });
+    const origin = "https://relay.example";
+    const handler = publicRelay(origin, grants, false, ed25519Only);
+    // The relay host trusts the signaling host's private address, whose
+    // Caddy writes the client's address into X-Real-IP.
+    const proxies = trustedProxyAddresses("10.9.0.2");
+    const post = (remote: string, realIp: string, body: object) => {
+      const request = new Request(origin + "/service/relay-grant", {
+        method: "POST",
+        headers: { "x-real-ip": realIp },
+        body: JSON.stringify(body),
+      });
+      const address = admissionAddress(
+        remote,
+        request.headers.get("x-real-ip"),
+        false,
+        proxies,
+      );
+      return handler.fetch(request, admissionSources(address!));
+    };
+    /** A grant for a fresh key, as a stranger with a new key every time. */
+    const grantFor = async (remote: string, realIp: string) => {
+      const keys = generateKeyPairSync("ed25519");
+      const account = Buffer.from(
+        keys.publicKey.export({ format: "jwk" }).x!,
+        "base64url",
+      ).toString("hex");
+      const puzzle = await post(remote, realIp, { account });
+      if (puzzle.status !== 200) return (await puzzle.json()).code as string;
+      const work = solve(await puzzle.json());
+      const signature = sign(
+        null,
+        accountRelayProof(origin, account, work.challenge, work.nonce),
+        keys.privateKey,
+      ).toString("hex");
+      const reply = await post(remote, realIp, {
+        account,
+        ...work,
+        signature,
+      });
+      return reply.status === 200 ? "granted" : (await reply.json()).code;
+    };
+    try {
+      await grants.initialize();
+      const four = ["granted", "granted", "granted", "granted"];
+      // Thirteen fresh keys from one address used to take 52 grants.
+      const first = [];
+      for (let i = 0; i < 5; i++)
+        first.push(await grantFor("10.9.0.2", "203.0.113.7"));
+      expect(first).toEqual([...four, "relay_busy"]);
+      // Its /24 has eight in all.
+      const neighbour = [];
+      for (let i = 0; i < 5; i++)
+        neighbour.push(await grantFor("10.9.0.2", "203.0.113.8"));
+      expect(neighbour).toEqual([...four, "relay_busy"]);
+      // Another network is not held back.
+      expect(await grantFor("10.9.0.2", "198.51.100.7")).toBe("granted");
+      // A connection that is not the trusted proxy counts as itself, so
+      // naming a new address in X-Real-IP gains it nothing.
+      const direct = [];
+      for (let i = 0; i < 5; i++)
+        direct.push(await grantFor("192.0.2.50", `198.18.${String(i)}.1`));
+      expect(direct).toEqual([...four, "relay_busy"]);
+      // No grant row holds an address or anything derived from one.
+      const { rows } = await db.client.query<{ row: string }>(
+        "SELECT row_to_json(g)::text AS row FROM p2party_relay.grants g",
+      );
+      expect(rows.length).toBe(13);
+      for (const { row } of rows)
+        for (const text of ["203.0.113", "198.51.100", "192.0.2", "10.9.0"])
+          expect(row).not.toContain(text);
+    } finally {
+      await pool.end();
+      await db.drop();
     }
   },
 );

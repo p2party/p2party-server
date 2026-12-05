@@ -10,6 +10,7 @@ import {
 } from "../utils/signalingProof";
 import { VerifierBusyError } from "../ledger/v2/verifierPool";
 import { RelayRefusal, relayUnavailable, type RelayGrants } from "./grants";
+import type { GrantSource } from "./sourceGrants";
 
 type Frame = { fromPeerId: string; protocolVersion: number; requestId: string };
 export type RelayRequest = Frame &
@@ -49,6 +50,7 @@ export async function signalingRelayGrant(
   generation: string,
   key: string,
   current: () => boolean,
+  source: GrantSource,
   policy: SignalingIdentityPolicy = ed25519Only,
 ) {
   try {
@@ -57,8 +59,8 @@ export async function signalingRelayGrant(
       return await grants.returnGrant(request.username, request.credential);
     const principal = { kind: "account" as const, id: key };
     if (request.type === "relay-challenge")
-      return await grants.challenge(principal);
-    return await grants.redeem(principal, request, async () => {
+      return await grants.challenge(principal, source);
+    return await grants.redeem(principal, request, source, async () => {
       const identity = readSigningIdentityId(key);
       if (
         !current() ||
