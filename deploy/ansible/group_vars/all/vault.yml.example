@@ -32,8 +32,10 @@ vault_postgres_db_name: "p2party"
 # ---- door mode -------------------------------------------------------------
 # The key every signaling worker and host sharing the database derives its
 # daily door tags from (src/door/tags.ts): at least 32 bytes on one line.
-# Generate it once with `openssl rand -base64 48`; changing it voids every
-# open door, which its holder then registers again.
+# Required: a signaling service without it refuses to start (there is no
+# fallback to the database URL). Generate it once with
+# `openssl rand -base64 48`; changing it voids every open door, which its
+# holder then registers again when its socket reconnects after the restart.
 vault_door_tag_secret: "replace-me-with-openssl-rand-base64-48-output"
 
 # ---- wireguard -------------------------------------------------------------

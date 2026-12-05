@@ -644,11 +644,11 @@ pg_dump --no-unlogged-table-data --format=custom \
 
 The dump still creates the four tables, empty. A restore needs nothing more: each holder's worker registers its doors again within five seconds (`src/door/registry.ts`). A dump made without the flag holds door tags, door keys, worker host names and socket session ids from the last two minutes. Treat it as a log and delete it.
 
-No door table names a locator. A door is keyed by an HMAC-SHA-512 of its locator under a key derived from `DOOR_TAG_SECRET` (`vault_door_tag_secret`) and the UTC day, and rows of an earlier day are swept. Keep that secret out of the backup storage: a dump together with the secret could test a guessed locator.
+No door table names a locator. A door is keyed by an HMAC-SHA-512 of its locator under a key derived from `DOOR_TAG_SECRET` (`vault_door_tag_secret`) and the UTC day, and rows of an earlier day are swept. Keep that secret out of the backup storage: a dump together with the secret could test a guessed locator. The relay grants of door sessions are rows of the logged `p2party_relay.grants` and so are in every backup, but their accounts are SHA-512 of random per-socket values that only worker memory held. They name no door, and the secret does not help to link them to one.
 
 ### Before deploying 0.13.0
 
-Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. Without it the server derives the tags from `DATABASE_URL` and warns at start. The migration `20261206000000_door_tables` creates the four tables. Like every migration, it runs with every worker stopped.
+Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. It is required: a signaling service without it, or with a shorter one, refuses to start, and `--check-config` fails. The migrations `20261206000000_door_tables` and `20261206000100_door_lineage` create the four tables and let a door's instance own its next day's row. Like every migration, they run with every worker stopped.
 
 ## Database trust
 
