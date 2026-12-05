@@ -35,7 +35,7 @@ run "existing_server_operation_does_not_manage_edge_tls_or_redirects" {
   }
 }
 
-run "managed_tls_settings_enforce_https_and_tls12_only" {
+run "managed_tls_settings_enforce_https_and_tls13_only" {
   command = plan
 
   variables {
@@ -51,8 +51,8 @@ run "managed_tls_settings_enforce_https_and_tls12_only" {
   }
 
   assert {
-    condition     = cloudflare_zone_setting.frontend_tls["min_tls_version"].value == "1.2"
-    error_message = "The edge must refuse TLS 1.0 and 1.1."
+    condition     = cloudflare_zone_setting.frontend_tls["min_tls_version"].value == "1.3"
+    error_message = "The edge must refuse TLS 1.0, 1.1 and 1.2."
   }
 
   assert {

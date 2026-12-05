@@ -32,7 +32,7 @@ locals {
 locals {
   frontend_tls_values = var.manage_frontend_tls_settings ? {
     always_use_https = "on"
-    min_tls_version  = "1.2"
+    min_tls_version  = "1.3"
   } : var.frontend_tls_previous_settings
 }
 
