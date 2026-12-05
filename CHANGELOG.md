@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.12.1] — 2026-12-05
+
+The hosted signaling and introduction sites accept TLS 1.3 only and, by default, one key exchange: the post-quantum hybrid X25519MLKEM768. Their certificates move to ECDSA P-384. TURN over TLS and the website's edge accept TLS 1.3 only. The signaling protocol is unchanged, and a self-hosted server keeps whatever its own TLS terminator allows. [Public TLS](deploy/README.md#public-tls)
+
+- Current Chromium, Firefox and Safari, Bun, Node built on OpenSSL 3.5 (24.8 and later were checked), Go 1.24 or later, and curl and other tools on OpenSSL 3.5 or later offer the hybrid and connect. Node 22 and older, tools on OpenSSL 3.0 such as Ubuntu 24.04's Python and curl, and macOS's own curl and LibreSSL are refused while the hybrid is required. One Ansible variable, `tls_require_post_quantum_key_exchange` (default `true`), sets the requirement; `false` also accepts classical X25519, still over TLS 1.3 only.
+- P-384, not Ed25519: Chromium 159, Firefox 159, WebKit 27.2 and curl 8.7.1 each refused a site with an Ed25519 certificate and loaded the same site with P-384 (research record `2026-12-05-tls-posture`). Let's Encrypt issues ECDSA P-256 and P-384 and RSA certificates only, and recommends 384 bits ([3 December 2026](https://letsencrypt.org/2026/12/03/crypto-algorithms)). Its ML-DSA certificates through Merkle Tree Certificates aim at early February 2027 ([3 June 2026](https://letsencrypt.org/2026/06/03/pq-certs)). Caddy re-keys a certificate at its next renewal; existing P-256 certificates stay until then.
+- The hosted relay's coturn configuration, which the server writes, adds `no-tlsv1_2`. It names no curve, so the relay prefers the hybrid once its host has OpenSSL 3.5 and accepts X25519 meanwhile. This is the release's only change to the server program.
+- `tools/check-public-tls.sh strict|fallback|relay <host> [port]` checks a public endpoint with OpenSSL 3.5: the chain, the key exchanges accepted and refused, TLS 1.2 refused and the certificate key.
+
+### Deployment
+
+- `Caddyfile.j2`: a global `key_type p384` and one policy, `(p2party_tls)`, with `protocols tls1.3` and `curves x25519mlkem768` (`curves x25519mlkem768 x25519` when the variable is `false`). The signaling site and both introduction sites (`rendezvous.caddy.j2`) import it first. `rendezvous.yml` refuses to install the introduction sites until the installed Caddyfile defines it.
+- Caddy is pinned to `caddy_version` (2.11.9) and held: `tasks/install-pinned-caddy.yml` installs it, and `tasks/require-pinned-caddy.yml` refuses to render a Caddy configuration on another release in `initial-setup.yml`, `deploy.yml` and `rendezvous.yml`. The tags `caddy_package` and `caddy_config` select those steps alone, for the rollout.
+- Ansible's reads of public URLs (the public `/health` check and the ledger health checks in `deploy.yml`) run `files/read-json.mjs` under the host's pinned Bun instead of `uri`, whose Python on Ubuntu 24.04 cannot reach a strict site. The certificate is still verified, against the host's store and Bun's.
+- The standalone coturn template adds `no-tlsv1_2` and drops `cipher-list` and `ec-curve-name=prime256v1`, which held every handshake to P-256. `hosted-relay.yml` and `setup-coturn.yml` check that the running listener completes TLS 1.3 and refuses TLS 1.2, and `hosted-relay.yml` restores the previous owner if it does not. The coturn upgrade's activation requires TLS 1.3 and restores the previous package otherwise.
+- `deploy/coturn/build-deb.sh` builds the pinned coturn for Ubuntu 24.04 or 26.04 from that release's own packaging; the package version names the release (`4.19.2-1p2party4~noble1`, `~resolute1`). The relay needs Ubuntu 26.04 (OpenSSL 3.5.5) to offer the hybrid: [the runbook](deploy/README.md#moving-the-relay-host-to-ubuntu-2604) is written and not yet run.
+- Terraform: the website's Cloudflare zone requires TLS 1.3 (`min_tls_version = "1.3"`). Cloudflare offers the hybrid there; this setting does not make it mandatory.
+- The Caddy reloads in `rendezvous.yml` and the store cutover no longer claim to keep room sockets: a reload closes every WebSocket Caddy proxies, and clients reconnect.
+- The deploy rehearsal installs the pinned Caddy instead of Ubuntu's for releases that pin it, and reads health through Bun.
+- Roll out in the order in [Rollout](deploy/README.md#rollout); `-e tls_require_post_quantum_key_exchange=false` on the `caddy_config` step rolls the key-exchange requirement back.
+
 ## [0.12.0] — 2026-12-05
 
 One signaling service can run several processes, and one process serves far more logins, joins and relayed frames. The wire protocol is unchanged: signaling protocol 7 and SDK 0.23.0 clients are served as before. [Several workers](README.md#several-workers)

@@ -91,7 +91,10 @@ and leaves lock the authenticated peer's database claim and then the shared
 room, so a worker can change membership only while its socket owns the claim.
 
 For an Internet-facing deployment, terminate TLS in front of this process and
-expose the WebSocket over `wss://`. The signaling server exchanges connection details. Its room protocol has no message or attachment delivery method.
+expose the WebSocket over `wss://`. The hosted servers accept TLS 1.3 with the
+post-quantum hybrid X25519MLKEM768 only, so a client needs a current browser,
+Bun, or Node or another tool built on OpenSSL 3.5 or later
+([Public TLS](deploy/README.md#public-tls)). The signaling server exchanges connection details. Its room protocol has no message or attachment delivery method.
 
 Run the release checks with:
 
@@ -811,8 +814,12 @@ bind them to the same session. It suits a future read-only chain-head feed.
 [WebSocket protocol](https://www.rfc-editor.org/rfc/rfc6455) · [HTML EventSource](https://html.spec.whatwg.org/multipage/server-sent-events.html)
 
 ```sh
-curl -s https://signaling.p2party.com/health | jq
+bun --no-env-file -e 'console.log(await (await fetch("https://signaling.p2party.com/health")).json())'
 ```
+
+The hosted servers require the post-quantum hybrid key exchange, which
+macOS's `curl` and tools built on OpenSSL 3.0 cannot offer; curl built on
+OpenSSL 3.5 or later works ([Public TLS](deploy/README.md#public-tls)).
 
 ```json
 {
@@ -1480,7 +1487,8 @@ of them except `Challenge`.
 
 [`deploy/`](deploy/README.md) provisions and updates the reference deployment. None of it is
 required to run the server; a self-hoster needs only Bun, Postgres, and a TLS
-terminator in front.
+terminator in front. The reference deployment's TLS policy, its client
+requirements and its rollout are in [Public TLS](deploy/README.md#public-tls).
 
 [`deploy/terraform`](deploy/terraform) (Hetzner Cloud + Cloudflare) declares
 four servers on one private `10.231.0.0/24` network — PostgreSQL, coturn,
