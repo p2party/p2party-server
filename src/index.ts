@@ -12,34 +12,46 @@ import { postgresConnection } from "./db/ssl";
 import { describeError } from "./utils/logError";
 import {
   followFirstWorker,
+  isSocketOnlyWorker,
   prepareFirstWorker,
+  rolesOfWorker,
   signalingWorkerIndex,
   signalingWorkersFor,
   startSiblingWorkers,
+  workerListenPort,
 } from "./signalingWorkers";
 
 // An existing signaling installation can upgrade without binding new listeners.
 const env = process.env;
-const roles = serverRoles(env);
+const configuredRoles = serverRoles(env);
+const workers = signalingWorkersFor(env, configuredRoles);
+const firstWorker = signalingWorkerIndex(env) === 0;
+// A socket-only worker leaves the introduction role and the ledger to the
+// first worker (signalingWorkers.ts).
+const roles = rolesOfWorker(configuredRoles, env);
 const ledger = roles.has("ledger")
   ? (await import("./ledger/role")).ledgerRole(env)
   : undefined;
 const rawPort = env.PORT ?? "3001";
 if (!/^\d+$/.test(rawPort) || +rawPort < 1 || +rawPort > 65535)
   throw Error("PORT must be an integer between 1 and 65535");
+const listenPort = workerListenPort(+rawPort, env);
 
 const signaling = roles.has("signal")
   ? await import("./signalingWorker")
   : undefined;
-const workers = signalingWorkersFor(env, roles);
-const firstWorker = signalingWorkerIndex(env) === 0;
+
 const turnConfig = turnSettings(env, roles);
 const hostedConfig = roles.has("introduce")
   ? hostedGatewayConfig(env)
   : undefined;
 const identityConfig =
   signaling || turnConfig?.relay ? signalingIdentityConfig(env) : undefined;
-const publication = directoryConfig(env, roles, hostedConfig, turnConfig);
+// The operator directory is the first worker's to publish; the proxy sends
+// a socket-only worker nothing but WebSockets.
+const publication = isSocketOnlyWorker(env)
+  ? undefined
+  : directoryConfig(env, roles, hostedConfig, turnConfig);
 if (hostedConfig)
   postgresConnection(env.RENDEZVOUS_DATABASE_URL ?? env.DATABASE_URL ?? "");
 
@@ -124,7 +136,7 @@ try {
     const first =
       workers > 1 && firstWorker ? prepareFirstWorker(env) : undefined;
     stopListener = await signaling.startSignaling(
-      +rawPort,
+      listenPort,
       identity!,
       turn?.grants,
       hosted,

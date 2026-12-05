@@ -42,6 +42,7 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     ["MAX_CONNECTIONS", "unknown"],
     ["SIGNALING_WORKERS", "0"],
     ["SIGNALING_WORKERS", "65"],
+    ["SIGNALING_PORT_PER_WORKER", "yes"],
     ["MAX_LOGINS_IN_FLIGHT", "many"],
     ["SIGNALING_TRUSTED_ORIGINS", "p2party.com"],
     ["SIGNALING_ALLOWED_ORIGINS", "https://p2party.com/app"],
@@ -58,6 +59,21 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     expect(result.exitCode, name).toBe(1);
     expect(result.stderr.toString(), name).not.toContain("config-secret");
   }
+});
+
+test("a port per worker needs every worker's port and takes the introduction role on the first", () => {
+  const ported = {
+    ...valid,
+    SIGNALING_WORKERS: "3",
+    SIGNALING_PORT_PER_WORKER: "true",
+  };
+  expect(check({ ...ported, PORT: "65534" }).exitCode).toBe(1);
+  expect(check({ ...ported, PORT: "65533" }).exitCode).toBe(0);
+  // On a shared port the introduction role would reach any worker.
+  const introduce = { P2PARTY_ROLES: "signal,introduce" };
+  expect(
+    check({ ...valid, SIGNALING_WORKERS: "3", ...introduce }).stderr.toString(),
+  ).toContain("introduce");
 });
 
 test("the worker lease timings default to 10, 20 and 30 seconds", async () => {

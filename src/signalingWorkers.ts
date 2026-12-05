@@ -12,14 +12,26 @@ import { describeError } from "./utils/logError";
  *
  * With SIGNALING_WORKERS=N (N > 1) the process systemd starts is the first
  * worker. Once it serves, it starts N - 1 more copies of the same program,
- * which bind the same port with SO_REUSEPORT (Bun.serve's reusePort), so the
- * kernel spreads new connections over all N; on Linux every worker gets a
- * share, and each runs its own event loop on its own core. They form one
- * service: each claims its peers in PostgreSQL under its own SERVER_ID, as
- * separate workers always have, and they hand frames to each other over
- * local Unix sockets in SIGNALING_SIBLING_DIR (siblings.ts, pubsub.ts).
- * Session and room fencing between them are PostgreSQL's row and advisory
- * locks, as between any two workers (membershipTransaction.ts).
+ * each on its own core with its own event loop. They form one service: each
+ * claims its peers in PostgreSQL under its own SERVER_ID, as separate workers
+ * always have, and they hand frames to each other over local Unix sockets in
+ * SIGNALING_SIBLING_DIR (siblings.ts, pubsub.ts). Session and room fencing
+ * between them are PostgreSQL's row and advisory locks, as between any two
+ * workers (membershipTransaction.ts).
+ *
+ * Where the workers listen (SIGNALING_PORT_PER_WORKER):
+ *
+ * - `true`: worker i on PORT + i. A proxy in front sends every connection
+ *   from one source to one worker (the hosted Caddy hashes each client's
+ *   coarse prefix, deploy/ansible/templates/Caddyfile.j2), so every
+ *   per-source limit holds exactly as with one worker. Every other request
+ *   goes to the first worker, which alone runs the introduction role and the
+ *   ledger and publishes the operator directory.
+ * - `false` (the default): all on PORT with SO_REUSEPORT (Bun.serve's
+ *   reusePort), for a deployment without such a proxy. The kernel spreads one
+ *   source's connections over the workers at random, so each per-source limit
+ *   is divided among them (admission.ts, sourceLimitDivisor): the total a
+ *   source gets is the configured limit only approximately.
  *
  * The first worker restarts a worker that exits, after a delay that doubles
  * with each exit within a minute (up to 30 s), and on SIGTERM stops them
@@ -45,9 +57,69 @@ export const signalingWorkerIndex = (
   return raw && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : 0;
 };
 
+/** Whether each worker listens on its own port (SIGNALING_PORT_PER_WORKER). */
+export const portPerWorker = (
+  env: NodeJS.ProcessEnv = process.env,
+): boolean => {
+  const raw = env.SIGNALING_PORT_PER_WORKER;
+  if (raw === undefined) return false;
+  if (raw !== "true" && raw !== "false")
+    throw new Error("SIGNALING_PORT_PER_WORKER must be true or false");
+  return raw === "true";
+};
+
 /** Whether this process binds its port with SO_REUSEPORT. */
 export const reusesPort = (env: NodeJS.ProcessEnv = process.env): boolean =>
-  signalingWorkerCount(env) > 1;
+  signalingWorkerCount(env) > 1 && !portPerWorker(env);
+
+/**
+ * The divisor of every per-source limit in this worker: the number of
+ * workers sharing one port, over which the kernel spreads a source's
+ * connections; 1 when each source reaches one worker.
+ */
+export const sourceLimitDivisor = (
+  env: NodeJS.ProcessEnv = process.env,
+): number => (reusesPort(env) ? signalingWorkerCount(env) : 1);
+
+/** The port this worker listens on: PORT, or PORT + its index. */
+export const workerListenPort = (
+  base: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number => {
+  if (signalingWorkerCount(env) === 1 || !portPerWorker(env)) return base;
+  if (base + signalingWorkerCount(env) - 1 > 65535)
+    throw new Error("PORT + SIGNALING_WORKERS - 1 must be at most 65535");
+  return base + signalingWorkerIndex(env);
+};
+
+/**
+ * Whether this worker serves only signaling WebSockets: a worker other than
+ * the first, with a port of its own. The proxy sends it nothing else.
+ */
+export const isSocketOnlyWorker = (
+  env: NodeJS.ProcessEnv = process.env,
+): boolean =>
+  signalingWorkerCount(env) > 1 &&
+  portPerWorker(env) &&
+  signalingWorkerIndex(env) > 0;
+
+/**
+ * The roles this worker runs. A socket-only worker leaves the introduction
+ * role and the ledger to the first worker, which alone receives their
+ * requests: the gateways' funded reservations on PORT, the ledger RPC through
+ * the proxy and the Hazel replica on PORT.
+ */
+export const rolesOfWorker = (
+  roles: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv = process.env,
+): Set<string> => {
+  const own = new Set(roles);
+  if (isSocketOnlyWorker(env)) {
+    own.delete("introduce");
+    own.delete("ledger");
+  }
+  return own;
+};
 
 /**
  * The id /health reports: the first worker's SERVER_ID for every worker of
@@ -57,23 +129,26 @@ export const reusesPort = (env: NodeJS.ProcessEnv = process.env): boolean =>
 export const healthServerId = (env: NodeJS.ProcessEnv = process.env): string =>
   env.P2PARTY_WORKER_GROUP ?? SERVER_ID;
 
-/** Roles that own something one host may run once: not replicated. */
-const SINGLE_ROLES = ["introduce", "relay"];
-
 /**
  * The number of workers this service runs, after refusing roles that must
- * run once per host. 1 for a service without the signaling role.
+ * run once per host and cannot be: the relay (it supervises coturn) always,
+ * and the introduction role on a shared port, where its requests would reach
+ * any worker. With a port per worker the first worker runs it alone. 1 for a
+ * service without the signaling role.
  */
 export const signalingWorkersFor = (
   env: NodeJS.ProcessEnv,
   roles: ReadonlySet<string>,
 ): number => {
   const count = signalingWorkerCount(env);
+  portPerWorker(env); // refuses a malformed setting, whatever the count
   if (count === 1 || !roles.has("signal")) return 1;
-  const single = SINGLE_ROLES.filter((role) => roles.has(role));
+  const single = ["relay", ...(portPerWorker(env) ? [] : ["introduce"])].filter(
+    (role) => roles.has(role),
+  );
   if (single.length > 0)
     throw new Error(
-      `SIGNALING_WORKERS > 1 needs P2PARTY_ROLES without ${single.join(" and ")}; run those in their own service`,
+      `SIGNALING_WORKERS > 1 needs P2PARTY_ROLES without ${single.join(" and ")}${portPerWorker(env) ? "" : " (or SIGNALING_PORT_PER_WORKER=true for introduce)"}; run those in their own service`,
     );
   return count;
 };

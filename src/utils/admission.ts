@@ -2,6 +2,19 @@ import { isIP } from "node:net";
 
 import { MAX_SIGNALING_MESSAGE_CHARS } from "./signalingProtocol";
 import { newTableEntry, SocketTable } from "./socketTable";
+import { sourceLimitDivisor } from "../signalingWorkers";
+
+/**
+ * A per-source limit as this worker applies it: the configured limit divided
+ * by the workers sharing one port (rounded up), over which the kernel spreads
+ * one source's connections (signalingWorkers.ts). With one worker, or one
+ * port per worker behind a proxy that sends each source to one worker, it is
+ * the configured limit. Divided, the total a source gets across the workers
+ * is the configured limit only approximately: up to N - 1 more from rounding,
+ * and a source whose connections happen to land unevenly is refused earlier.
+ */
+const perSource = (limit: number): number =>
+  Math.max(1, Math.ceil(limit / sourceLimitDivisor()));
 
 const integer = (
   name: string,
@@ -78,7 +91,7 @@ export const admissionLimits = Object.freeze({
    * Sockets per source key (an IPv4 address or IPv6 /64). Carrier-grade NAT
    * puts many honest users behind one IPv4 address, so it is not lower.
    */
-  connectionsPerIp: integer("MAX_CONNECTIONS_PER_IP", 32, 10000),
+  connectionsPerIp: perSource(integer("MAX_CONNECTIONS_PER_IP", 32, 10000)),
   /**
    * The share of the socket table one aggregate (an IPv4 /24 or an IPv6 /48)
    * may hold in each budget pool (AdmissionPool), in percent: 85 sockets at
@@ -120,30 +133,24 @@ export const admissionLimits = Object.freeze({
    */
   lingeringSharePercent: integer("MAX_LINGERING_SHARE_PERCENT", 2, 100),
   connectionsPerIdentity: integer("MAX_CONNECTIONS_PER_IDENTITY", 4, 100, 2),
-  attemptsPerIpPerMinute: integer(
-    "CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE",
-    60,
-    10000,
+  attemptsPerIpPerMinute: perSource(
+    integer("CONNECTION_ATTEMPTS_PER_IP_PER_MINUTE", 60, 10000),
   ),
   /**
    * Upgrade attempts per aggregate (IPv4 /24, IPv6 /48) per minute: ten
    * addresses' worth. Without it a /48's 65,536 /64s, or a /24's 256
    * addresses, would each have their own 60.
    */
-  attemptsPerAggregatePerMinute: integer(
-    "CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE",
-    600,
-    1000000,
+  attemptsPerAggregatePerMinute: perSource(
+    integer("CONNECTION_ATTEMPTS_PER_AGGREGATE_PER_MINUTE", 600, 1000000),
   ),
   /**
    * Upgrade attempts per coarse prefix (IPv4 /16, IPv6 /32) per minute: five
    * aggregates' worth, 50 a second. One organisation's allocation then has a
    * ceiling: a /32's 65,536 /48s, or a /16's 256 /24s, share it.
    */
-  attemptsPerCoarsePrefixPerMinute: integer(
-    "CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE",
-    3000,
-    10000000,
+  attemptsPerCoarsePrefixPerMinute: perSource(
+    integer("CONNECTION_ATTEMPTS_PER_COARSE_PREFIX_PER_MINUTE", 3000, 10000000),
   ),
   /**
    * Frames one socket may send before it proves an identity, in all, not per
@@ -201,38 +208,26 @@ export const admissionLimits = Object.freeze({
    * PostgreSQL absorbs 100 membership inserts a second; new identities each
    * cost a serializable transaction with a count.
    */
-  newIdentitiesPerSourcePerMinute: integer(
-    "NEW_IDENTITIES_PER_SOURCE_PER_MINUTE",
-    6,
-    100000,
+  newIdentitiesPerSourcePerMinute: perSource(
+    integer("NEW_IDENTITIES_PER_SOURCE_PER_MINUTE", 6, 100000),
   ),
-  newIdentitiesPerAggregatePerMinute: integer(
-    "NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE",
-    12,
-    100000,
+  newIdentitiesPerAggregatePerMinute: perSource(
+    integer("NEW_IDENTITIES_PER_AGGREGATE_PER_MINUTE", 12, 100000),
   ),
   /** Five aggregates' worth; 20 coarse prefixes reach the fleet backstop. */
-  newIdentitiesPerCoarsePrefixPerMinute: integer(
-    "NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE",
-    60,
-    100000,
+  newIdentitiesPerCoarsePrefixPerMinute: perSource(
+    integer("NEW_IDENTITIES_PER_COARSE_PREFIX_PER_MINUTE", 60, 100000),
   ),
   newIdentitiesPerMinute: integer("NEW_IDENTITIES_PER_MINUTE", 1200, 1000000),
-  newMembershipsPerSourcePerMinute: integer(
-    "NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE",
-    30,
-    100000,
+  newMembershipsPerSourcePerMinute: perSource(
+    integer("NEW_MEMBERSHIPS_PER_SOURCE_PER_MINUTE", 30, 100000),
   ),
-  newMembershipsPerAggregatePerMinute: integer(
-    "NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE",
-    60,
-    100000,
+  newMembershipsPerAggregatePerMinute: perSource(
+    integer("NEW_MEMBERSHIPS_PER_AGGREGATE_PER_MINUTE", 60, 100000),
   ),
   /** Five aggregates' worth; 20 coarse prefixes reach the fleet backstop. */
-  newMembershipsPerCoarsePrefixPerMinute: integer(
-    "NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE",
-    300,
-    1000000,
+  newMembershipsPerCoarsePrefixPerMinute: perSource(
+    integer("NEW_MEMBERSHIPS_PER_COARSE_PREFIX_PER_MINUTE", 300, 1000000),
   ),
   newMembershipsPerMinute: integer(
     "NEW_MEMBERSHIPS_PER_MINUTE",
@@ -473,9 +468,10 @@ export const MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT =
  * attempts a minute it may make (60 * 8,128 = 487,680). An announcement the
  * budget cannot hold whole is skipped whole.
  */
-export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE =
+export const MAX_DEPARTURE_FRAMES_PER_SOURCE_PER_MINUTE = perSource(
   MAX_OFFLINE_ANNOUNCEMENTS_PER_IDENTITY_PER_MINUTE *
-  MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT;
+    MAX_FRAMES_PER_OFFLINE_ANNOUNCEMENT,
+);
 /**
  * The same budget for a whole aggregate (an IPv4 /24 or an IPv6 /48, whose
  * addresses or /64s each have their own): twice a source key's.
