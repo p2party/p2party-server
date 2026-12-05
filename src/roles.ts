@@ -8,6 +8,7 @@ import { relayGrantPath, RELAY_LIMITS } from "./relay/grants";
 import type { turnSettings } from "./relay/role";
 import type { hostedGatewayConfig } from "./rendezvous/gateway";
 import { seatsForUplink } from "./rendezvous/bookings";
+import { SIGNALING_PATH } from "./utils/signalingProtocol";
 
 const newInstallRoles = ["signal", "introduce", "lookup", "relay"];
 export function serverRoles(env: NodeJS.ProcessEnv) {
@@ -61,7 +62,7 @@ export function directoryConfig(
   const url = new URL(origin);
   const roles: DirectoryRoles = {};
   if (enabled.has("signal"))
-    roles.signal = { url: "wss://" + env.SIGNALING_HOST };
+    roles.signal = { url: "wss://" + env.SIGNALING_HOST + SIGNALING_PATH };
   if (hosted) {
     if (!env.RENDEZVOUS_ORIGINS)
       throw Error(

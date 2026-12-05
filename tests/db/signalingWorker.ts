@@ -493,10 +493,11 @@ export const upgradeStatus = async (
   worker: Pick<SignalingWorker, "host">,
   ip: string,
   origin?: string,
+  { path = "/ws", upgrade = "websocket" } = {},
 ): Promise<number> => {
-  const response = await fetch(`http://${worker.host}/ws`, {
+  const response = await fetch(`http://${worker.host}${path}`, {
     headers: {
-      upgrade: "websocket",
+      upgrade,
       connection: "Upgrade",
       "sec-websocket-key": crypto.randomBytes(16).toString("base64"),
       "sec-websocket-version": "13",

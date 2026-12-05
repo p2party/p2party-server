@@ -29,6 +29,7 @@ import { healthServerId, reusesPort } from "./signalingWorkers";
 import {
   PROTOCOL_VERSION_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION_MISMATCH_REASON,
+  SIGNALING_PATH,
   SIGNALING_PROTOCOL_VERSION,
 } from "./utils/signalingProtocol";
 import { SERVER_VERSION } from "./version";
@@ -205,7 +206,18 @@ export class P2PartyWS {
           () => server.requestIP(req)?.address,
         );
         if (response) return response;
-        if (req.headers.get("upgrade") !== "websocket") {
+        // Upgrade tokens are case-insensitive (RFC 9110).
+        const upgrade = req.headers.get("upgrade")?.trim().toLowerCase();
+        // Sockets are served on SIGNALING_PATH alone, in every worker: an
+        // upgrade elsewhere is refused, so no route around the proxy's
+        // per-source placement (deploy/ansible/templates/Caddyfile.j2) can
+        // open one.
+        if (upgrade !== undefined && url.pathname !== SIGNALING_PATH)
+          return new Response(
+            `WebSocket upgrades are served on ${SIGNALING_PATH} only`,
+            { status: 400 },
+          );
+        if (upgrade !== "websocket") {
           // Everything else here needs an authenticated socket, which means a
           // deploy could not be verified without a valid Ed25519 key. Report
           // the two things an operator has to check after a rollout, and

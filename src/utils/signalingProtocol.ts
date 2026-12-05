@@ -1,6 +1,11 @@
 /** The one signaling protocol version this server speaks; there is no negotiation. */
 export const SIGNALING_PROTOCOL_VERSION = 7;
 /**
+ * The one path that accepts a WebSocket upgrade, in every worker (wsServer.ts),
+ * and the one the operator directory publishes (roles.ts).
+ */
+export const SIGNALING_PATH = "/ws";
+/**
  * The close-code contract's code for a build mismatch, which retrying on a
  * new socket cannot fix: the SDK's 1003 ("unsupported data"), which its
  * reconnect ladder treats as final. Defined here once; socketAuth.ts names it
