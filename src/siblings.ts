@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import type { Socket, UnixSocketListener } from "bun";
 
+import type { DoorSiblingMessage } from "./door/registry";
+
 /**
  * The messages siblings exchange. Every one names its target peer; none
  * carries anything a PendingSignal row does not.
@@ -17,6 +19,11 @@ import type { Socket, UnixSocketListener } from "bun";
  *   ["e", peer, generation]            close that socket: replaced elsewhere
  *   ["h", peer, generation]            the writer now holds the peer's socket
  *   ["g", peer, generation]            the writer no longer holds it
+ *
+ * and door mode's messages (door/registry.ts, DoorSiblingMessage): the
+ * doors and graces each process holds, and knocks and their frames for a
+ * door held by another process. Those name a locator or a knock id, never a
+ * peer, and nothing of them is written anywhere.
  */
 export type SiblingMessage =
   | ["hello", string]
@@ -24,7 +31,8 @@ export type SiblingMessage =
   | ["r", string, string, string, string]
   | ["e", string, string]
   | ["h", string, string]
-  | ["g", string, string];
+  | ["g", string, string]
+  | DoorSiblingMessage;
 
 export interface SiblingHandlers {
   /** A message from the sibling `from`. */
@@ -33,6 +41,8 @@ export interface SiblingHandlers {
   lost(from: string): void;
   /** This process's current sockets, announced first on every new link. */
   presence(): Iterable<readonly [peer: string, generation: string]>;
+  /** Further state announced after them: the doors this process holds. */
+  announcements?(): Iterable<SiblingMessage>;
 }
 
 /** A server id as SERVER_ID writes it: a lowercase UUID. */
@@ -248,6 +258,8 @@ export class SiblingMesh {
           this.enqueue(current, ["hello", this.self]);
           for (const [peer, generation] of this.handlers.presence())
             this.enqueue(current, ["h", peer, generation]);
+          for (const message of this.handlers.announcements?.() ?? [])
+            this.enqueue(current, message);
         },
         drain: () => {
           this.flush(current);

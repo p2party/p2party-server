@@ -28,6 +28,8 @@ export interface ChallengeVerificationOptions {
   signalingHost?: string;
   identityPolicy?: SignalingIdentityPolicy;
   verifySignature?: VerifySignature;
+  /** The version the answer names: the socket's (7, or 8 in door mode). */
+  protocolVersion?: number;
 }
 
 /**
@@ -111,7 +113,7 @@ const handleChallenge = async (
       type: "challenge",
       peerId: ws.data.peerId,
       challengeId: consumeSocketChallenge(ws.data),
-      protocolVersion: SIGNALING_PROTOCOL_VERSION,
+      protocolVersion: options.protocolVersion ?? SIGNALING_PROTOCOL_VERSION,
     } satisfies WebSocketMessageSuccessfulChallenge;
   } catch (error) {
     ws.data.isAuthenticating = false;

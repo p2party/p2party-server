@@ -9,7 +9,12 @@ import {
   verifySignalingProof,
 } from "../utils/signalingProof";
 import { VerifierBusyError } from "../ledger/v2/verifierPool";
-import { RelayRefusal, relayUnavailable, type RelayGrants } from "./grants";
+import {
+  RelayRefusal,
+  relayUnavailable,
+  type RelayGrants,
+  type RelayPrincipal,
+} from "./grants";
 import type { GrantSource } from "./sourceGrants";
 
 type Frame = { fromPeerId: string; protocolVersion: number; requestId: string };
@@ -52,12 +57,17 @@ export async function signalingRelayGrant(
   current: () => boolean,
   source: GrantSource,
   policy: SignalingIdentityPolicy = ed25519Only,
+  /**
+   * Whom the grant is counted against: the signing key's account by default;
+   * a door session's door in protocol 8 (door/handleDoorMessage.ts). The
+   * grant is signed with `key` either way.
+   */
+  principal: RelayPrincipal = { kind: "account", id: key },
 ) {
   try {
     if (!grants) throw relayUnavailable();
     if (request.type === "relay-return")
       return await grants.returnGrant(request.username, request.credential);
-    const principal = { kind: "account" as const, id: key };
     if (request.type === "relay-challenge")
       return await grants.challenge(principal, source);
     return await grants.redeem(principal, request, source, async () => {

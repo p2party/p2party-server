@@ -12,6 +12,8 @@ import { postgresConnection } from "./db/ssl";
 import { SERVER_ID } from "./serverId";
 import { pgPool, prisma } from "./prismaClient";
 import { SiblingMesh, type SiblingMessage } from "./siblings";
+import { DOOR_SIBLING_TAGS, doorRegistry } from "./door/registry";
+import type { DoorSiblingMessage } from "./door/registry";
 import { createBatcher } from "./utils/batch";
 import {
   knownMember,
@@ -363,6 +365,10 @@ const relayFromSibling = (
 };
 
 const onSiblingMessage = (from: string, message: SiblingMessage): void => {
+  if (DOOR_SIBLING_TAGS.has(message[0])) {
+    doorRegistry.fromSibling(from, message as DoorSiblingMessage);
+    return;
+  }
   switch (message[0]) {
     case "d":
       deliverFromSibling(message[1], message[2]);
@@ -416,19 +422,30 @@ const expireHeld = (now = Date.now()): void => {
 const startSiblingMesh = (): void => {
   const dir = process.env.SIGNALING_SIBLING_DIR;
   if (!dir) return;
-  mesh = new SiblingMesh(dir, SERVER_ID, {
+  const siblings = new SiblingMesh(dir, SERVER_ID, {
     message: onSiblingMessage,
     lost: (from) => {
       for (const [peerId, entry] of siblingPresence)
         if (entry.serverId === from) siblingPresence.delete(peerId);
+      doorRegistry.siblingLost(from);
     },
     presence: function* () {
       for (const [peerId, ws] of wsClients)
         if (isCurrentVerifiedSocket(wsClients, ws))
           yield [peerId, ws.data.socketGeneration] as const;
     },
+    announcements: () => doorRegistry.announcements(),
   });
-  mesh.start();
+  mesh = siblings;
+  // Door mode shares this host's doors over the same links (door/registry.ts).
+  doorRegistry.attach(SERVER_ID, {
+    send: (serverId, message) => siblings.send(serverId, message),
+    broadcast: (message) => {
+      siblings.broadcast(message);
+    },
+    linked: (serverId) => siblings.linked(serverId),
+  });
+  siblings.start();
 };
 
 /** The LISTEN channel of the process `serverId`. */
@@ -1282,6 +1299,7 @@ export const shutdownPubSub = async (): Promise<void> => {
   stopListener = undefined;
   mesh?.stop();
   mesh = undefined;
+  doorRegistry.detach();
   siblingPresence.clear();
   held.clear();
   if (fleetCheck) clearInterval(fleetCheck);

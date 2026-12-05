@@ -113,6 +113,7 @@ export const createFreshSocketChallenge = (
   state: SocketAuthState,
   nonce = crypto.randomBytes(32).toString("hex"),
   challengeId: string = crypto.randomUUID(),
+  protocolVersion: number = SIGNALING_PROTOCOL_VERSION,
 ) => {
   if (!isUuid(challengeId))
     throw new Error("WebSocket peer or challenge id is malformed");
@@ -132,7 +133,7 @@ export const createFreshSocketChallenge = (
   return {
     type: "authChallenge" as const,
     challenge: nonce,
-    protocolVersion: SIGNALING_PROTOCOL_VERSION,
+    protocolVersion,
   };
 };
 

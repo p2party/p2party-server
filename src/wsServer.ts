@@ -9,9 +9,9 @@ import { requireSignalingHost } from "./utils/loginProof";
 import {
   admission,
   admissionAddress,
-  admissionSources,
   admissionLimits,
   admissionPool,
+  admissionSources,
   isAllowedOrigin,
   type AdmissionLease,
 } from "./utils/admission";
@@ -19,6 +19,13 @@ import { mayLinger, noteSocketDrained } from "./utils/socketSend";
 
 import handleConnection from "./utils/handleConnection";
 import handleMessage from "./utils/handleMessage";
+import handleDoorMessage, {
+  doorSocketClosed,
+  isVerifiedDoorSocket,
+  type DoorSocketState,
+} from "./door/handleDoorMessage";
+import { DOOR_PROTOCOL_QUERY, DOOR_PROTOCOL_VERSION } from "./door/protocol";
+import { doorRegistry } from "./door/registry";
 import {
   closeSocketMessageQueue,
   type SocketMessage,
@@ -44,6 +51,8 @@ export type P2PartyWSMsg = SocketMessage;
 
 export interface P2PartyWSData extends SocketAuthState, MembershipState {
   legacyUpgrade?: boolean;
+  /** Set on a socket that speaks protocol 8, door mode (door/). */
+  door?: DoorSocketState;
   isAlive: boolean;
   pingInterval?: Timer;
   pongTimeout?: Timer;
@@ -140,7 +149,11 @@ export class P2PartyWS {
           ws.data.authenticationDeadline =
             performance.now() + admissionLimits.authenticationTimeoutMs;
           ws.data.authenticationTimeout = setTimeout(() => {
-            if (!isCurrentVerifiedSocket(wsClients, ws))
+            if (
+              ws.data.door
+                ? !isVerifiedDoorSocket(ws)
+                : !isCurrentVerifiedSocket(wsClients, ws)
+            )
               ws.close(1013, "Authentication timed out");
           }, admissionLimits.authenticationTimeoutMs);
           handleConnection(ws);
@@ -155,7 +168,9 @@ export class P2PartyWS {
             wsClients,
             ws,
             message,
-            handleMessageWithEvents,
+            ws.data.door
+              ? handleDoorMessageWithEvents
+              : handleMessageWithEvents,
           );
         },
 
@@ -174,6 +189,14 @@ export class P2PartyWS {
             clearTimeout(ws.data.authenticationTimeout);
           if (ws.data.pongTimeout) clearTimeout(ws.data.pongTimeout);
           if (ws.data.pingInterval) clearInterval(ws.data.pingInterval);
+          // A door-mode socket holds nothing in PostgreSQL and no identity
+          // claim: its doors keep their keys for the grace, its knocks end.
+          if (ws.data.door) {
+            doorSocketClosed(ws);
+            ws.terminate();
+            events.close(ws);
+            return;
+          }
           // A reconnect can replace this peer's registry entry before the old
           // socket's close event runs, or be committing its own claim while it
           // does. Never evict that successor or clear its claim.
@@ -242,6 +265,15 @@ export class P2PartyWS {
               { headers: { "cache-control": "no-store" } },
             );
           }
+          // Acceptance test R4.2 reads the sizes of the door maps; counts
+          // only, and only in a worker a test started with the hook on.
+          if (
+            url.pathname === "/test/doors" &&
+            process.env.P2PARTY_TEST_HOOKS === "1"
+          )
+            return Response.json(doorRegistry.counts(), {
+              headers: { "cache-control": "no-store" },
+            });
 
           return new Response("Upgrade required", { status: 426 });
         }
@@ -278,10 +310,18 @@ export class P2PartyWS {
                 headers: { "retry-after": "60" },
               });
 
+        // Until the site's cutover a socket chooses door mode in its URL
+        // (door/protocol.ts); its first frame already names protocol 8.
+        const door: DoorSocketState | undefined =
+          url.searchParams.get(DOOR_PROTOCOL_QUERY) ===
+          String(DOOR_PROTOCOL_VERSION)
+            ? { source: admissionSources(address!) }
+            : undefined;
         if (
           server.upgrade(req, {
             data: {
               publicKey: "",
+              ...(door && { door }),
               legacyUpgrade: url.searchParams.has("publickey"),
               admission: lease,
               source: admissionSources(address!),
@@ -303,6 +343,20 @@ export class P2PartyWS {
       port,
       hostname: process.env.SIGNALING_BIND_HOST,
     });
+
+    function handleDoorMessageWithEvents(
+      ws: P2PartyWSClient,
+      message: P2PartyWSMsg,
+    ) {
+      return handleDoorMessage(
+        ws,
+        message,
+        events,
+        signalingHost,
+        identityPolicy,
+        relay,
+      );
+    }
 
     function handleMessageWithEvents(
       ws: P2PartyWSClient,

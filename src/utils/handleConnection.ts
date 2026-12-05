@@ -1,4 +1,5 @@
 import { createFreshSocketChallenge } from "./socketAuth";
+import { DOOR_PROTOCOL_VERSION } from "../door/protocol";
 import { describeError } from "./logError";
 import { sendBounded } from "./socketSend";
 
@@ -10,7 +11,15 @@ import type {
 
 const handleConnection = (ws: P2PartyWSClient): void => {
   try {
-    const request = createFreshSocketChallenge(ws.data);
+    // A socket opened in door mode is told protocol 8 from its first frame.
+    const request = ws.data.door
+      ? createFreshSocketChallenge(
+          ws.data,
+          undefined,
+          undefined,
+          DOOR_PROTOCOL_VERSION,
+        )
+      : createFreshSocketChallenge(ws.data);
     sendBounded(
       ws,
       JSON.stringify(request satisfies WebSocketMessageChallengeRequest),

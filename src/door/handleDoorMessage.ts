@@ -1,0 +1,362 @@
+import { signalingRelayGrant, type RelayRequest } from "../relay/signaling";
+import type { RelayGrants } from "../relay/grants";
+import type { SignalingIdentityPolicy } from "../utils/signalingIdentity";
+import handleChallenge from "../utils/handleChallenge";
+import handleInterval from "../utils/handleInterval";
+import { isHexadecimal, isUUID } from "../utils/formats";
+import { isExactPongMessage } from "../utils/handlePong";
+import { describeError } from "../utils/logError";
+import { reportRefusedFrame } from "../utils/logCounters";
+import { requireSignalingHost } from "../utils/loginProof";
+import { MALFORMED_PROTOCOL_CLOSE_CODE } from "../utils/socketAuth";
+import { BUILD_MISMATCH_CLOSE_CODE } from "../utils/signalingProtocol";
+import { verifyEd25519 } from "../utils/signalingProof";
+import { sendBounded } from "../utils/socketSend";
+
+import type {
+  P2PartyWSClient,
+  P2PartyWSEvents,
+  P2PartyWSMsg,
+} from "../wsServer";
+import type { KnockSource } from "./knockLimits";
+import {
+  decodeFixed,
+  DOOR_PROTOCOL_VERSION,
+  doorOpenProof,
+  frameDataBytes,
+  isDoorCloseFrame,
+  isDoorDataFrame,
+  isDoorEndFrame,
+  isDoorKnockFrame,
+  isDoorOpenFrame,
+  MAX_DOOR_MESSAGE_CHARS,
+} from "./protocol";
+import {
+  doorRegistry,
+  doorRelayPrincipal,
+  type DoorRegistry,
+  type DoorSocket,
+} from "./registry";
+
+/** A protocol-8 socket's own state (P2PartyWSData.door). */
+export interface DoorSocketState {
+  /** Its source, as admission.ts keys it, for the knock limits. */
+  source: KnockSource;
+  /** Its handle in the registry, once it has logged in. */
+  end?: DoorSocket;
+  /**
+   * The locator of the door it last opened or knocked at: the relay-grant
+   * principal of its door session (spec section 2.3), never stored as such.
+   */
+  relayLocator?: string;
+}
+
+export const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
+
+class MalformedDoorMessage extends Error {}
+class UnsupportedDoorVersion extends Error {}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const hasExactKeys = (value: object, allowed: readonly string[]): boolean => {
+  const keys = Object.keys(value);
+  return (
+    keys.length === allowed.length && keys.every((key) => allowed.includes(key))
+  );
+};
+
+/** A logged-in protocol-8 socket: the only one that may send door frames. */
+export const isVerifiedDoorSocket = (ws: P2PartyWSClient): boolean =>
+  ws.readyState === 1 &&
+  ws.data.isVerified &&
+  !ws.data.isAuthenticating &&
+  ws.data.becameCurrent === true &&
+  ws.data.door?.end !== undefined;
+
+/** The registry's handle for a socket. */
+const doorSocketOf = (
+  ws: P2PartyWSClient,
+  state: DoorSocketState,
+): DoorSocket => ({
+  source: state.source,
+  deliver: (frame) => {
+    sendBounded(ws, JSON.stringify(frame));
+  },
+  joined: (tag) => ws.data.admission?.joinedRoom(tag),
+  left: (tag) => ws.data.admission?.leftRoom(tag),
+});
+
+/** A protocol-8 socket closed (wsServer.ts). */
+export const doorSocketClosed = (
+  ws: P2PartyWSClient,
+  registry: DoorRegistry = doorRegistry,
+): void => {
+  const end = ws.data.door?.end;
+  if (end) registry.socketClosed(end);
+};
+
+/**
+ * Log in a protocol-8 socket: the same challenge and proof as protocol 7,
+ * answered with `protocolVersion: 8`. Nothing is written to PostgreSQL: the
+ * identity is this socket's key, and its id the same derived UUID, kept in
+ * memory while the socket is open. One key may have several such sockets
+ * (MAX_CONNECTIONS_PER_IDENTITY); none replaces another.
+ */
+const login = async (
+  ws: P2PartyWSClient,
+  state: DoorSocketState,
+  msg: Record<string, unknown>,
+  events: P2PartyWSEvents,
+  signalingHost: string | undefined,
+  identityPolicy: SignalingIdentityPolicy | undefined,
+): Promise<void> => {
+  if (
+    !hasExactKeys(msg, [
+      "type",
+      "publicKey",
+      "challenge",
+      "signature",
+      "protocolVersion",
+    ]) ||
+    typeof msg.publicKey !== "string" ||
+    typeof msg.challenge !== "string" ||
+    typeof msg.signature !== "string" ||
+    !isHexadecimal(msg.challenge) ||
+    msg.challenge.length !== 64
+  )
+    throw new MalformedDoorMessage("Malformed protocol-8 challenge response");
+  const authenticated = await handleChallenge(
+    msg.publicKey,
+    ws,
+    msg.challenge,
+    msg.signature,
+    { signalingHost, identityPolicy, protocolVersion: DOOR_PROTOCOL_VERSION },
+  );
+  if (!authenticated || ws.readyState !== 1) return;
+  if (ws.data.admission && !ws.data.admission.authenticate(msg.publicKey)) {
+    ws.data.isVerified = false;
+    ws.close(1013, "Identity admission limit reached");
+    return;
+  }
+  state.end = doorSocketOf(ws, state);
+  sendBounded(ws, JSON.stringify(authenticated));
+  if (ws.data.authenticationTimeout)
+    clearTimeout(ws.data.authenticationTimeout);
+  ws.data.pingInterval = handleInterval(ws);
+  ws.data.admission?.current();
+  ws.data.becameCurrent = true;
+  events.open(ws);
+};
+
+const relay = async (
+  ws: P2PartyWSClient,
+  state: DoorSocketState,
+  msg: RelayRequest,
+  signalingHost: string,
+  identityPolicy: SignalingIdentityPolicy | undefined,
+  grants: RelayGrants | undefined,
+): Promise<void> => {
+  const keys = ["type", "protocolVersion", "fromPeerId", "requestId"];
+  if (msg.type === "relay-grant") keys.push("challenge", "nonce", "signature");
+  if (msg.type === "relay-return") keys.push("username", "credential");
+  if (
+    !hasExactKeys(msg, keys) ||
+    msg.fromPeerId !== ws.data.peerId ||
+    typeof msg.requestId !== "string" ||
+    !isUUID(msg.requestId, 4)
+  )
+    throw new MalformedDoorMessage("Malformed relay request");
+  // A door session's grants are counted per door, under an HMAC of its
+  // locator, not per signing key: an arrival's key is new at every visit.
+  const locator = state.relayLocator;
+  const result =
+    msg.type !== "relay-return" && locator === undefined
+      ? { code: "invalid_account" as const }
+      : await signalingRelayGrant(
+          grants,
+          msg,
+          signalingHost,
+          ws.data.socketGeneration,
+          ws.data.publicKey,
+          () => isVerifiedDoorSocket(ws),
+          state.source,
+          identityPolicy,
+          locator === undefined
+            ? undefined
+            : { kind: "account", id: doorRelayPrincipal(locator) },
+        );
+  sendBounded(
+    ws,
+    JSON.stringify({
+      type: msg.type,
+      protocolVersion: DOOR_PROTOCOL_VERSION,
+      requestId: msg.requestId,
+      result,
+    }),
+  );
+};
+
+/**
+ * Handle one frame of a protocol-8 socket (wsServer.ts routes a socket opened
+ * on `/ws?protocol=8` here). The close-code contract is protocol 7's: 1003
+ * for a frame of another version or the wrong shape, a bare close for any
+ * other refusal, so the client retries.
+ */
+const handleDoorMessage = async (
+  ws: P2PartyWSClient,
+  message: P2PartyWSMsg,
+  events: P2PartyWSEvents,
+  signalingHost = process.env.SIGNALING_HOST,
+  identityPolicy?: SignalingIdentityPolicy,
+  grants?: RelayGrants,
+  registry: DoorRegistry = doorRegistry,
+): Promise<void> => {
+  const state = ws.data.door!;
+  try {
+    const serialized = message.toString();
+    if (serialized.length > MAX_DOOR_MESSAGE_CHARS)
+      throw new Error("Signaling message exceeds the protocol-8 limit");
+    const msg: unknown = JSON.parse(serialized);
+    if (!isRecord(msg))
+      throw new Error("Signaling message is not a JSON object");
+    if (
+      (msg.type !== "pong" || "protocolVersion" in msg) &&
+      msg.protocolVersion !== DOOR_PROTOCOL_VERSION
+    )
+      throw new UnsupportedDoorVersion(
+        "Unsupported signaling protocol version",
+      );
+    if (msg.type !== "challenge" && !isVerifiedDoorSocket(ws))
+      throw new Error("WebSocket identity is not freshly authenticated");
+
+    switch (msg.type) {
+      case "challenge":
+        await login(ws, state, msg, events, signalingHost, identityPolicy);
+        return;
+      case "pong":
+        if (!isExactPongMessage(msg) || msg.fromPeerId !== ws.data.peerId)
+          throw new MalformedDoorMessage("Malformed protocol-8 pong");
+        ws.data.isAlive = true;
+        clearTimeout(ws.data.pongTimeout);
+        ws.data.pongTimeout = undefined;
+        return;
+      case "relay-challenge":
+      case "relay-grant":
+      case "relay-return":
+        await relay(
+          ws,
+          state,
+          msg as unknown as RelayRequest,
+          requireSignalingHost(signalingHost),
+          identityPolicy,
+          grants,
+        );
+        return;
+      case "doorOpen": {
+        if (!isDoorOpenFrame(msg))
+          throw new MalformedDoorMessage("Malformed protocol-8 doorOpen");
+        const proof = doorOpenProof(
+          requireSignalingHost(signalingHost),
+          ws.data.socketGeneration,
+          msg.locator,
+          msg.requestId,
+        );
+        const verified = await verifyEd25519(
+          proof,
+          new Uint8Array(decodeFixed(msg.proof, 64)!),
+          new Uint8Array(decodeFixed(msg.doorKey, 32)!),
+        );
+        if (!isVerifiedDoorSocket(ws)) return;
+        const outcome = verified
+          ? registry.open(
+              state.end!,
+              msg.locator,
+              msg.doorKey,
+              msg.replace === true,
+            )
+          : ({ kind: "refused", reason: "proof" } as const);
+        if (outcome.kind === "opened") state.relayLocator = msg.locator;
+        sendBounded(
+          ws,
+          JSON.stringify(
+            outcome.kind === "opened"
+              ? {
+                  type: "doorOpened",
+                  protocolVersion: DOOR_PROTOCOL_VERSION,
+                  requestId: msg.requestId,
+                  locator: msg.locator,
+                }
+              : outcome.kind === "held"
+                ? {
+                    type: "doorHeld",
+                    protocolVersion: DOOR_PROTOCOL_VERSION,
+                    requestId: msg.requestId,
+                    locator: msg.locator,
+                    doorKey: outcome.doorKey,
+                  }
+                : {
+                    type: "doorRefused",
+                    protocolVersion: DOOR_PROTOCOL_VERSION,
+                    requestId: msg.requestId,
+                    locator: msg.locator,
+                    reason: outcome.reason,
+                  },
+          ),
+        );
+        return;
+      }
+      case "doorClose":
+        if (!isDoorCloseFrame(msg))
+          throw new MalformedDoorMessage("Malformed protocol-8 doorClose");
+        registry.close(state.end!, msg.locator);
+        sendBounded(
+          ws,
+          JSON.stringify({
+            type: "doorClosed",
+            protocolVersion: DOOR_PROTOCOL_VERSION,
+            requestId: msg.requestId,
+            locator: msg.locator,
+          }),
+        );
+        return;
+      case "doorKnock":
+        if (!isDoorKnockFrame(msg))
+          throw new MalformedDoorMessage("Malformed protocol-8 doorKnock");
+        if (
+          registry.knock(state.end!, msg.knockId, msg.locator) === "forwarded"
+        )
+          state.relayLocator = msg.locator;
+        return;
+      case "doorFrame":
+        if (!isDoorDataFrame(msg))
+          throw new MalformedDoorMessage("Malformed protocol-8 doorFrame");
+        registry.frame(
+          state.end!,
+          msg.knockId,
+          msg.seq,
+          msg.data,
+          frameDataBytes(msg.data),
+        );
+        return;
+      case "doorEnd":
+        if (!isDoorEndFrame(msg))
+          throw new MalformedDoorMessage("Malformed protocol-8 doorEnd");
+        registry.end(state.end!, msg.knockId, msg.reason);
+        return;
+      default:
+        throw new MalformedDoorMessage("Unknown protocol-8 frame");
+    }
+  } catch (error) {
+    // Counted with a fixed reason, never with frame contents: no locator
+    // reaches a log.
+    reportRefusedFrame(describeError(error));
+    if (error instanceof UnsupportedDoorVersion)
+      ws.close(BUILD_MISMATCH_CLOSE_CODE, DOOR_VERSION_MISMATCH_REASON);
+    else if (error instanceof MalformedDoorMessage)
+      ws.close(MALFORMED_PROTOCOL_CLOSE_CODE, error.message);
+    else ws.close();
+  }
+};
+
+export default handleDoorMessage;
