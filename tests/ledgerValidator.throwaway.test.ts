@@ -12,6 +12,7 @@ import {
   throwawayServerUrl,
   type ThrowawayDatabase,
 } from "./db/throwawayPostgres";
+import { TEST_DOOR_TAG_SECRET } from "./db/signalingWorker";
 
 const verifier = process.env.P2PARTY_TEST_LEDGER_VERIFIER,
   fixture = process.env.P2PARTY_TEST_LEDGER_FIXTURE;
@@ -50,6 +51,7 @@ function launch(dbUrl: string, env: Record<string, string> = {}) {
       env: {
         PATH: process.env.PATH,
         DATABASE_URL: dbUrl,
+        DOOR_TAG_SECRET: TEST_DOOR_TAG_SECRET,
         PORT: String(port),
         SIGNALING_BIND_HOST: "127.0.0.1",
         SIGNALING_HOST: `127.0.0.1:${port}`,

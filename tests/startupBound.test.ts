@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
+import { TEST_DOOR_TAG_SECRET } from "./db/signalingWorker";
 
 /**
  * A start against a database that refuses, or that accepts and never
@@ -36,6 +37,7 @@ const start = async (
       env: {
         PATH: process.env.PATH ?? "",
         HOME: process.env.HOME ?? "",
+        DOOR_TAG_SECRET: TEST_DOOR_TAG_SECRET,
         DATABASE_URL: `postgresql://nobody:nothing@127.0.0.1:${String(databasePort)}/none?sslmode=disable`,
         PORT: String(freePort()),
         ...(signalingHost === null ? {} : { SIGNALING_HOST: signalingHost }),

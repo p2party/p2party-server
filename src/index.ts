@@ -11,6 +11,7 @@ import { openTurnRole, turnSettings } from "./relay/role";
 import { hostedGatewayConfig, openHostedGateway } from "./rendezvous/gateway";
 import { postgresConnection } from "./db/ssl";
 import { describeError } from "./utils/logError";
+import { doorTagSecret } from "./door/tags";
 import {
   followFirstWorker,
   isSocketOnlyWorker,
@@ -38,6 +39,9 @@ if (!/^\d+$/.test(rawPort) || +rawPort < 1 || +rawPort > 65535)
   throw Error("PORT must be an integer between 1 and 65535");
 const listenPort = workerListenPort(+rawPort, env);
 
+// The signaling role serves the words-and-PIN doors: their day tags derive
+// from DOOR_TAG_SECRET, which has no fallback (door/tags.ts).
+if (roles.has("signal")) doorTagSecret(env);
 const signaling = roles.has("signal")
   ? await import("./signalingWorker")
   : undefined;

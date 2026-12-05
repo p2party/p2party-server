@@ -20,12 +20,13 @@ import { DoorTags, doorTagSecret } from "./tags";
  *   `door_<SERVER_ID>`, committed asynchronously (UNLOGGED table, no WAL).
  */
 
-const tagSecret = doorTagSecret();
 export const doorStore = new DoorStore(pgPool);
+// Read at the first tag, which comes after startDoors checked it; index.ts
+// refuses to start the signaling role without it.
 export const doorRegistry = new DoorRegistry(
   SERVER_ID,
   doorStore,
-  new DoorTags(tagSecret.secret),
+  new DoorTags(() => doorTagSecret()),
 );
 
 /** The sibling links, as pubsub.ts holds them. */
@@ -45,10 +46,8 @@ const RETRY_MAX_MS = 3_000;
 export const startDoors = async (
   siblings: () => DoorSiblingLink | undefined,
 ): Promise<() => Promise<void>> => {
-  if (!tagSecret.configured)
-    console.warn(
-      "p2party: DOOR_TAG_SECRET is unset; door tags derive from DATABASE_URL",
-    );
+  // No fallback: without DOOR_TAG_SECRET door mode does not start (tags.ts).
+  doorTagSecret();
   // One chain of inserts per target worker: each commits before the next
   // starts, so the target drains them in the order they were sent (a frame
   // never overtakes its knock).

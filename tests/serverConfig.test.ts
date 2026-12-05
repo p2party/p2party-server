@@ -5,6 +5,7 @@ const valid = {
   DATABASE_URL: "postgresql://u:config-secret@127.0.0.1:1/app?sslmode=disable",
   SIGNALING_HOST: "relay.example:8443",
   PORT: "3001",
+  DOOR_TAG_SECRET: "a door tag secret of more than 32 bytes",
 };
 
 const check = (env: Record<string, string>) =>
@@ -59,6 +60,17 @@ test("rejects invalid staged settings without disclosing credentials", () => {
     expect(result.exitCode, name).toBe(1);
     expect(result.stderr.toString(), name).not.toContain("config-secret");
   }
+});
+
+test("the signaling role refuses to start without DOOR_TAG_SECRET, or with a short one", () => {
+  const { DOOR_TAG_SECRET: _, ...unset } = valid;
+  const missing = check(unset);
+  expect(missing.exitCode).toBe(1);
+  expect(missing.stderr.toString()).toContain("DOOR_TAG_SECRET must be set");
+  expect(missing.stderr.toString()).not.toContain("config-secret");
+  const short = check({ ...valid, DOOR_TAG_SECRET: "too short" });
+  expect(short.exitCode).toBe(1);
+  expect(short.stderr.toString()).not.toContain("too short");
 });
 
 test("a port per worker needs every worker's port and takes the introduction role on the first", () => {

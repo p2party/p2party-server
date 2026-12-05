@@ -31,6 +31,10 @@ export const measurement = (line: string): void => {
   if (process.env.P2PARTY_TEST_MEASUREMENTS === "1") console.info(line);
 };
 
+/** The door tag secret every worker these tests start shares. */
+export const TEST_DOOR_TAG_SECRET =
+  "a throwaway door tag secret for tests, over 32 bytes";
+
 export interface SignalingWorker {
   port: number;
   host: string;
@@ -64,6 +68,8 @@ export const startSignalingWorker = async (
         PATH: process.env.PATH ?? "",
         HOME: process.env.HOME ?? "",
         DATABASE_URL: databaseUrl,
+        // Required by the signaling role, with no fallback (door/tags.ts).
+        DOOR_TAG_SECRET: TEST_DOOR_TAG_SECRET,
         PORT: String(port),
         SIGNALING_BIND_HOST: "127.0.0.1",
         TRUST_LOCAL_PROXY: "true",

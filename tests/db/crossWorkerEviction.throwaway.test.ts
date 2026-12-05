@@ -19,6 +19,7 @@ import {
 } from "./throwawayPostgres";
 
 import type { Subprocess } from "bun";
+import { TEST_DOOR_TAG_SECRET } from "./signalingWorker";
 
 /** A free port from the operating system's ephemeral range (above 5000). */
 const freePort = (): number => {
@@ -53,6 +54,7 @@ const startWorker = async (
         PATH: process.env.PATH ?? "",
         HOME: process.env.HOME ?? "",
         DATABASE_URL: databaseUrl,
+        DOOR_TAG_SECRET: TEST_DOOR_TAG_SECRET,
         PORT: String(port),
         ...settings,
         SIGNALING_HOST: `127.0.0.1:${port}`,

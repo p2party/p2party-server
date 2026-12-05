@@ -25,6 +25,7 @@ import {
 import { provisionalPeerId } from "../../src/utils/peerIdentity";
 
 import type { Subprocess } from "bun";
+import { TEST_DOOR_TAG_SECRET } from "./signalingWorker";
 
 const tools = Bun.which("caddy") && Bun.which("ansible");
 const describeWithProxy = tools ? describeWithThrowawayPostgres : describe.skip;
@@ -179,6 +180,7 @@ beforeAll(async () => {
         PATH: process.env.PATH ?? "",
         HOME: process.env.HOME ?? "",
         DATABASE_URL: database.url,
+        DOOR_TAG_SECRET: TEST_DOOR_TAG_SECRET,
         PORT: String(base),
         SIGNALING_HOST: proxyHost,
         SIGNALING_BIND_HOST: "127.0.0.1",

@@ -100,15 +100,29 @@ describe("door tags", () => {
     expect(untilNextDay(midnight - 1_000)).toBe(1_000);
   });
 
-  test("DOOR_TAG_SECRET: at least 32 bytes; unset, the database URL stands in", () => {
+  test("DOOR_TAG_SECRET: required, at least 32 bytes, no fallback to the database URL", () => {
     expect(() => doorTagSecret({ DOOR_TAG_SECRET: "short" })).toThrow();
-    expect(doorTagSecret({ DOOR_TAG_SECRET: "x".repeat(32) }).configured).toBe(
-      true,
+    expect(() => doorTagSecret({})).toThrow(/DOOR_TAG_SECRET must be set/);
+    expect(() => doorTagSecret({ DATABASE_URL: "postgresql://a@b/c" })).toThrow(
+      /DOOR_TAG_SECRET must be set/,
     );
-    const fallback = doorTagSecret({ DATABASE_URL: "postgresql://a@b/c" });
-    expect(fallback.configured).toBe(false);
-    expect(fallback.secret).toEqual(
-      doorTagSecret({ DATABASE_URL: "postgresql://a@b/c" }).secret,
+    expect(() => doorTagSecret({ DOOR_TAG_SECRET: "" })).toThrow();
+    expect(doorTagSecret({ DOOR_TAG_SECRET: "x".repeat(32) }).toString()).toBe(
+      "x".repeat(32),
     );
+  });
+
+  test("a tag key read lazily is read once, at the first tag", () => {
+    let reads = 0;
+    const lazy = new DoorTags(() => {
+      reads++;
+      return Buffer.alloc(32, 3);
+    });
+    expect(reads).toBe(0);
+    const eager = new DoorTags(Buffer.alloc(32, 3));
+    const locator = "ef".repeat(64);
+    expect(lazy.tag(locator, 1)).toEqual(eager.tag(locator, 1));
+    expect(lazy.tag(locator, 2)).toEqual(eager.tag(locator, 2));
+    expect(reads).toBe(1);
   });
 });
