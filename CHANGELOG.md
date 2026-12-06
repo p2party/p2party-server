@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+The ledger client, `@p2party/ledger-client`, is released on its own: each version is a GitHub release of this repository tagged `ledger-client-v<version>`, carrying the npm tarball and its SHA-512 checksum. The server's releases no longer carry the client or list its changes, which are in its own changelog. The validators still import the client's source from `clients/evm`, and building or deploying the server needs no client tarball. `npm run release:pack` in `clients/evm` builds and checks a release. [Install the client](clients/evm/README.md#install-from-a-github-release) · [Client changes](clients/evm/CHANGELOG.md) · [Releasing the client](clients/evm/RELEASING.md)
+
 ## [0.13.0] — 2026-12-06
 
 **Breaking at the site's cutover.** This release adds signaling protocol 8, the words-and-PIN door of a one room. A final commit, marked for the cutover, removes protocol 7: from then on SDK 0.23.0 and every protocol-7 client are refused with the version close (1003), and the protocol-7 room tables are dropped. Until then a socket opened on `/ws?protocol=8` speaks protocol 8 and every other socket speaks protocol 7. [Protocol 8](README.md#protocol-8-the-words-and-pin-door)
