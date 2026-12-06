@@ -1,0 +1,32 @@
+# Every file the release tarball may carry, and must carry, below package/.
+# `npm run release:pack` refuses a tarball with a file missing or added.
+CHANGELOG.md
+LICENSE.md
+README.md
+package.json
+dist/index.d.ts
+dist/index.js
+dist/node.d.ts
+dist/node.js
+dist/payout.d.ts
+dist/payout.js
+dist/suites.d.ts
+dist/suites.js
+dist/upgrade.d.ts
+dist/upgrade.js
+dist/wire.d.ts
+dist/wire.js
+native/LICENSE.libdemos
+native/LICENSE.libsodium
+native/LICENSE.openssl
+native/README.md
+native/build-receipt.sh
+native/build-wallet.sh
+native/provider.mjs
+native/receipt-bytes.mjs
+native/receipt.c
+native/receipt.d.mts
+native/receipt.mjs
+native/wallet.c
+native/wallet.d.mts
+native/wallet.mjs

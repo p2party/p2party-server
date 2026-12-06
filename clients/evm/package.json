@@ -5,6 +5,15 @@
   "description": "Native post-quantum ledger transport for ethers and viem",
   "type": "module",
   "license": "(Apache-2.0 AND AGPL-3.0-only AND ISC)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/p2party/p2party-server.git",
+    "directory": "clients/evm"
+  },
+  "homepage": "https://github.com/p2party/p2party-server/tree/master/clients/evm#readme",
+  "bugs": {
+    "url": "https://github.com/p2party/p2party-server/issues"
+  },
   "files": [
     "CHANGELOG.md",
     "dist",
@@ -31,6 +40,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
+    "release:pack": "bash scripts/pack-release.sh",
     "test": "npm run build && node --test tests/transport.test.mjs",
     "test:validator": "npm run build && bun test ./tests/live.test.ts"
   },
