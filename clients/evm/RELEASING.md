@@ -42,8 +42,8 @@ Use Node 26 and npm 12.
 
 1. **Server, when the validators must accept something new.** A change to the wire format, a signed statement or an RPC method lands here with the validator change. Release and deploy the server first. Then release the client that produces the new form. A change to the client alone needs no server release.
 2. **Ledger client.** The steps above. The server never waits for it: the server builds from the client source in the same tree and never installs the tarball. Client changes go in this directory's `CHANGELOG.md`, not in the server's changelog or release notes.
-3. **`@p2party/wallet` in `p2party-js`.** Point its dependency at the new install URL, exact version. npm records the tarball's SHA-512 integrity in the lockfile. Test and release the wallet.
-4. **Website.** Move its dependency to the new release, directly or through the wallet. Update the developer guide's install line, rebuild and deploy.
+3. **`@p2party/wallet` in `p2party-js`.** Point its dependency at the new install URL, exact version. npm records the tarball's SHA-512 integrity in the lockfile. npm 12 fetches a URL dependency only under `allow-remote=root` or `all`, so the repository's `.npmrc` sets it. Test and release the wallet.
+4. **Website.** Move its dependency to the new release, directly or through the wallet. A URL dependency inside another URL dependency needs `allow-remote=all`, unless the site's own `package.json` lists the same client URL. Update the developer guide's install line, rebuild and deploy.
 
 ## Rebuilt WebAssembly
 

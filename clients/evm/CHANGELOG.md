@@ -8,7 +8,7 @@ The client's source lives in the `p2party-server` repository, and the validators
 
 The first release on GitHub. Its executable code is the same as 0.7.1-testnet.1, which was tagged but never offered as a download. Compared with 0.7.0-testnet.1, the last download on p2party.com, it has no runtime npm dependencies (see 0.7.1-testnet.1 below).
 
-- Install the package from its GitHub release URL. The checksum beside it is SHA-512 in the `sha512sum` format. The p2party.com downloads stop at 0.7.0-testnet.1.
+- Install the package from its GitHub release URL. The checksum beside it is SHA-512 in the `sha512sum` format. npm 12 needs `allow-remote=root` to install from a URL. The p2party.com downloads stop at 0.7.0-testnet.1.
 - The package carries this changelog.
 - `native.sha512` pins the SHA-512 of the two compiled WebAssembly files. They are the same bytes as in 0.7.0-testnet.1.
 - `native/build-wallet.sh` checks the OpenSSL source archive by SHA-512.
