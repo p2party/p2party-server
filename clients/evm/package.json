@@ -1,7 +1,6 @@
 {
   "name": "@p2party/ledger-client",
-  "version": "0.7.2-testnet.1",
-  "private": true,
+  "version": "0.7.2-testnet.2",
   "description": "Native post-quantum ledger transport for ethers and viem",
   "type": "module",
   "license": "(Apache-2.0 AND AGPL-3.0-only AND ISC)",
@@ -46,6 +45,9 @@
   },
   "engines": {
     "node": ">=26"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

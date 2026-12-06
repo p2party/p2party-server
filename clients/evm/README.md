@@ -4,24 +4,30 @@ The public testnet supports native transfers in ethers and viem. From height 4, 
 
 This testnet package connects an ethers `BrowserProvider` or a viem `custom` transport to the validator's HTTPS `/rpc` endpoint. A balance is the integer weight of a whole native unit. The owner supplies a signature suite and a full 64-byte commitment. Each receive commitment can hold one unit once over its lifetime.
 
-## Install from a GitHub release
+## Install
 
-Each version of the client is a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the npm tarball and its SHA-512 checksum. Depend on the exact version's tarball URL. npm records the tarball's SHA-512 integrity in your lockfile.
+Depend on the exact version from npm. npm records the tarball's SHA-512 integrity in your lockfile.
 
 ```sh
-npm install --allow-remote=root https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.2-testnet.1/p2party-ledger-client-0.7.2-testnet.1.tgz
+npm install @p2party/ledger-client@0.7.2-testnet.2
 ```
 
-npm 12 installs a tarball URL only when you allow it. `allow-remote=root` allows the URLs in your own `package.json`. Put it in the project's `.npmrc` so that later installs keep it. An application that gets the client through another package installed by URL, such as a wallet library, needs `allow-remote=all`, or lists the same client URL in its own `package.json`.
-
-To check the checksum yourself, download both files, verify the tarball and install the local copy. Without `sha512sum`, use `shasum -a 512 -c` on the same file.
+Each version is also a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the same tarball as npm and its SHA-512 checksum in the `sha512sum` format. To check that npm serves GitHub's tarball, compare npm's integrity with the checksum file. The second command prints the file's SHA-512 in npm's form, and both lines must be equal.
 
 ```sh
-base=https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.2-testnet.1
-curl -fsSLO "$base/p2party-ledger-client-0.7.2-testnet.1.tgz"
-curl -fsSLO "$base/p2party-ledger-client-0.7.2-testnet.1.tgz.sha512"
-sha512sum --check --strict p2party-ledger-client-0.7.2-testnet.1.tgz.sha512
-npm install ./p2party-ledger-client-0.7.2-testnet.1.tgz
+v=0.7.2-testnet.2
+npm view "@p2party/ledger-client@$v" dist.integrity
+curl -fsSL "https://github.com/p2party/p2party-server/releases/download/ledger-client-v$v/p2party-ledger-client-$v.tgz.sha512" |
+  node -p '"sha512-" + Uint8Array.fromHex(require("node:fs").readFileSync(0, "utf8").slice(0, 128)).toBase64()'
+```
+
+To install from GitHub instead, download both files, verify the tarball and install the local copy. Without `sha512sum`, use `shasum -a 512 -c` on the same file. 0.7.2-testnet.1 is on GitHub only. npm 12 installs from a tarball URL only under `allow-remote=root`, or `allow-remote=all` when another package installed by URL depends on it.
+
+```sh
+curl -fsSLO https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.2-testnet.2/p2party-ledger-client-0.7.2-testnet.2.tgz
+curl -fsSLO https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.2-testnet.2/p2party-ledger-client-0.7.2-testnet.2.tgz.sha512
+sha512sum --check --strict p2party-ledger-client-0.7.2-testnet.2.tgz.sha512
+npm install ./p2party-ledger-client-0.7.2-testnet.2.tgz
 ```
 
 | Import                           | Contents                                                                      |

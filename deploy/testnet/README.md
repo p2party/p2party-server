@@ -13,7 +13,7 @@ This is a public development network for experimenting with native post-quantum 
 
 Every receive commitment is single-use. Generate a fresh wallet key and nonce locally. To request one test unit, open a public issue titled **Testnet unit request** on the public p2party-js issue tracker with the **public payment request** exported by the wallet. Keep the private key and nonce in your wallet. The operator pays the public request in one signed transfer and returns the output ID. Use that ID to verify the result and spend it. [Public testnet guide](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Request a test unit](https://github.com/p2party/p2party-js/issues/new) · [Public genesis](https://p2party.com/downloads/testnet-1/genesis.json) · [Genesis checksum](https://p2party.com/downloads/testnet-1/genesis.json.sha512)
 
-Install the ledger client from its GitHub release in this repository. Each tarball has its SHA-512 checksum beside it, and its source is `clients/evm` at the release tag. [Install the ledger client](../../clients/evm/README.md#install-from-a-github-release) · [Client changes](../../clients/evm/CHANGELOG.md)
+Install the ledger client from npm at an exact version. Its GitHub release in this repository carries the same tarball with its SHA-512 checksum, and its source is `clients/evm` at the release tag. [Install the ledger client](../../clients/evm/README.md#install) · [Client changes](../../clients/evm/CHANGELOG.md)
 
 ## Operator grants
 

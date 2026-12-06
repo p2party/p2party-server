@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-The ledger client, `@p2party/ledger-client`, is released on its own: each version is a GitHub release of this repository tagged `ledger-client-v<version>`, carrying the npm tarball and its SHA-512 checksum. The server's releases no longer carry the client or list its changes, which are in its own changelog. The validators still import the client's source from `clients/evm`, and building or deploying the server needs no client tarball. `npm run release:pack` in `clients/evm` builds and checks a release. [Install the client](clients/evm/README.md#install-from-a-github-release) · [Client changes](clients/evm/CHANGELOG.md) · [Releasing the client](clients/evm/RELEASING.md)
+The ledger client, `@p2party/ledger-client`, is released on its own: each version is on npm, and on a GitHub release of this repository tagged `ledger-client-v<version>` as the same tarball with its SHA-512 checksum. The server's releases no longer carry the client or list its changes, which are in its own changelog. The validators still import the client's source from `clients/evm`, and building or deploying the server needs no client tarball. `npm run release:pack` in `clients/evm` builds and checks a release. [Install the client](clients/evm/README.md#install) · [Client changes](clients/evm/CHANGELOG.md) · [Releasing the client](clients/evm/RELEASING.md)
 
 We no longer call the public ledger network Hazel; it is the testnet. The READMEs, the operator and research documents, the server's messages and the test names say so. The network itself is unchanged: its genesis, chain IDs, receipts and RPC methods are as before.
 

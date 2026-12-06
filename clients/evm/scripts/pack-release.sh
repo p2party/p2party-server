@@ -58,7 +58,9 @@ if tagged=$(git -C "$repo" rev-parse -q --verify "refs/tags/$tag^{commit}"); the
 fi
 awk -v heading="## [$version]" 'index($0, heading) == 1 { found = 1 } END { exit !found }' CHANGELOG.md ||
   refuse "CHANGELOG.md has no section for $version"
-grep -qF "$url" README.md || refuse "README.md does not install from $url"
+grep -qF "npm install $name@$version" README.md || refuse "README.md does not install $name@$version from npm"
+grep -qF "$url" README.md || refuse "README.md does not give $url"
+[[ $(jq -r '.private // false' package.json) == false ]] || refuse "package.json is private; npm refuses to publish it"
 if [[ -n $out && (-e $out/$file || -e $out/$file.sha512) ]]; then
   refuse "$out already holds $file"
 fi
