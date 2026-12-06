@@ -9,7 +9,7 @@ This testnet package connects an ethers `BrowserProvider` or a viem `custom` tra
 Each version of the client is a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the npm tarball and its SHA-512 checksum. Depend on the exact version's tarball URL. npm records the tarball's SHA-512 integrity in your lockfile.
 
 ```sh
-npm install --allow-remote=root https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.1-testnet.2/p2party-ledger-client-0.7.1-testnet.2.tgz
+npm install --allow-remote=root https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.2-testnet.1/p2party-ledger-client-0.7.2-testnet.1.tgz
 ```
 
 npm 12 installs a tarball URL only when you allow it. `allow-remote=root` allows the URLs in your own `package.json`. Put it in the project's `.npmrc` so that later installs keep it. An application that gets the client through another package installed by URL, such as a wallet library, needs `allow-remote=all`, or lists the same client URL in its own `package.json`.
@@ -17,11 +17,11 @@ npm 12 installs a tarball URL only when you allow it. `allow-remote=root` allows
 To check the checksum yourself, download both files, verify the tarball and install the local copy. Without `sha512sum`, use `shasum -a 512 -c` on the same file.
 
 ```sh
-base=https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.1-testnet.2
-curl -fsSLO "$base/p2party-ledger-client-0.7.1-testnet.2.tgz"
-curl -fsSLO "$base/p2party-ledger-client-0.7.1-testnet.2.tgz.sha512"
-sha512sum --check --strict p2party-ledger-client-0.7.1-testnet.2.tgz.sha512
-npm install ./p2party-ledger-client-0.7.1-testnet.2.tgz
+base=https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.2-testnet.1
+curl -fsSLO "$base/p2party-ledger-client-0.7.2-testnet.1.tgz"
+curl -fsSLO "$base/p2party-ledger-client-0.7.2-testnet.1.tgz.sha512"
+sha512sum --check --strict p2party-ledger-client-0.7.2-testnet.1.tgz.sha512
+npm install ./p2party-ledger-client-0.7.2-testnet.1.tgz
 ```
 
 | Import                           | Contents                                                                      |

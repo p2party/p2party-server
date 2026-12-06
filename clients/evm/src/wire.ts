@@ -92,7 +92,7 @@ export function tagged(tag: string, data: Uint8Array) {
 export const sha512 = (data: Uint8Array) => nativeHash("", data);
 export function heightTime(height: bigint) {
   if (height < 0n || height > 0xffffffffffffffffn / 1000n)
-    throw new RangeError("Height exceeds the Hazel consensus clock");
+    throw new RangeError("Height exceeds the ledger's consensus clock");
   return height * 1000n;
 }
 export function receiveOwnerV2FromNonceHash(

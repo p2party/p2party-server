@@ -6,7 +6,7 @@
 
 | Part        | Form                                                                                                                       |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Version     | `version` in `package.json`, for example `0.7.1-testnet.2`. The `-testnet.<n>` suffix counts builds of the same version.   |
+| Version     | `version` in `package.json`, for example `0.7.2-testnet.1`. The `-testnet.<n>` suffix counts builds of the same version.   |
 | Tag         | `ledger-client-v<version>`, annotated, on the commit that sets the version.                                                |
 | Assets      | Exactly two: `p2party-ledger-client-<version>.tgz` and `p2party-ledger-client-<version>.tgz.sha512` (`sha512sum` format).  |
 | Install URL | `https://github.com/p2party/p2party-server/releases/download/ledger-client-v<version>/p2party-ledger-client-<version>.tgz` |
@@ -17,7 +17,7 @@ Raise the build number when the executable code is unchanged and only the packag
 
 Use Node 26 and npm 12.
 
-1. Set the version from `clients/evm` with `npm version --no-git-tag-version <version>`, which updates `package.json` and `package-lock.json`. Add a `## [<version>] — <date>` section to `CHANGELOG.md`. Change the install URL in `README.md` to the new version. Commit these together and merge to `master`.
+1. Set the version from `clients/evm` with `npm version --no-git-tag-version <version>`, which updates `package.json` and `package-lock.json`. Add a `## [<version>] - <date>` section to `CHANGELOG.md`. Change the install URL in `README.md` to the new version. Commit these together and merge to `master`.
 2. Run `git fetch --tags origin`, then `npm run release:pack -- <directory outside Git>` from `clients/evm`. The command copies `clients/evm` as committed at `HEAD` into a temporary directory, installs its locked development dependencies and runs `npm test`. It then packs the tarball, installs it as a consumer would and loads `.`, `./node`, `./receipt` and `./crypto`. It refuses:
    - uncommitted changes under `clients/evm`;
    - an existing tag of this version on another commit;
