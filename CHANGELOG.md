@@ -11,6 +11,8 @@ We no longer call the public ledger network Hazel; it is the testnet. The README
 - The heading in `src/ledger/README.md` is "The testnet’s two RPC endpoints", at `#the-testnets-two-rpc-endpoints`.
 - Deployed names keep the old word until a deploy renames them: the Ansible variable `with_hazel`, the database `p2party_hazel_validator2`, the systemd unit `p2party-hazel-replica` with its description, template and task files, and the `network` value of `deploy/rendezvous/pilot.json`. Changing the unit's description alone would restart the replica. The link `https://p2party.com/protocol/#what-hazel-still-needs` stays as published.
 
+`CONTRIBUTING.md` now says that this repository, the website and the SDK are public. It still said the server and website repositories were private.
+
 ## [0.13.0] — 2026-12-06
 
 **Breaking at the site's cutover.** This release adds signaling protocol 8, the words-and-PIN door of a one room. A final commit, marked for the cutover, removes protocol 7: from then on SDK 0.23.0 and every protocol-7 client are refused with the version close (1003), and the protocol-7 room tables are dropped. Until then a socket opened on `/ws?protocol=8` speaks protocol 8 and every other socket speaks protocol 7. [Protocol 8](README.md#protocol-8-the-words-and-pin-door)
