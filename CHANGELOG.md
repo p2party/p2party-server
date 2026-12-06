@@ -155,10 +155,6 @@ The introduction role now runs the signed stores inside the server and persists 
 
 New sponsored reservations use an occupancy-priced SHA-512 challenge and a measured seat limit. The current website can solve the challenge and recover after a capacity wait. Introduction workers can run without Hazel. An operator that enables a ledger can still offer paid checkout. Hosted TURN has its own activation setting. [Migration and release measurements](deploy/rendezvous/README.md)
 
-## Ledger client 0.7.1-testnet.1
-
-The EVM client uses native typed arrays for wire bytes and TextEncoder for signing contexts. It has no runtime npm dependencies. Node 26 and current browsers use the built-in hex methods. Older browsers retain strict hex parsing. The package keeps the same ledger wire format and EVM hashes.
-
 ## [0.9.0] — 2026-12-02
 
 Named rooms can authenticate Ed25519, ML-DSA-65 or SLH-DSA-SHA2-192s over the same socket challenge. Operators can retire any suite at login. A schema migration preserves routing and membership for tagged signing identities across worker restarts. [Wire format and operator settings](README.md#signing-identities)
@@ -203,10 +199,6 @@ The hosted gateway advertises complete signed-window reads and wakes a waiting v
 ## Hosted introduction timing
 
 The hosted pair starts one shared minute when both browsers check in. Waiting alone uses no store traffic. PostgreSQL gives both gateways the same expiry, including after a reconnect. [Admission and limits](deploy/rendezvous/README.md)
-
-## Ledger client 0.7.0-testnet.1
-
-Wallet developers can import the compiled receipt proof verifier in browsers and Node. [Package, source and usage](clients/evm/README.md)
 
 ## Local validator timing, 30 November 2026
 

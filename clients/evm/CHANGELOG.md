@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to `@p2party/ledger-client` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/), and the package adheres to [Semantic Versioning](https://semver.org/). The `-testnet` suffix marks a build for the valueless public testnet; its number counts builds of the same version.
+
+The client's source lives in the `p2party-server` repository, and the validators import that source directly. Each version is released on its own, as `p2party-ledger-client-<version>.tgz` and its SHA-512 checksum on the GitHub release tagged `ledger-client-v<version>`. The server's own releases do not carry the client. [How to install it](README.md#install-from-a-github-release)
+
+## [0.7.1-testnet.1] — 2026-12-03
+
+The client uses native typed arrays for wire bytes and `TextEncoder` for signing contexts. It has no runtime npm dependencies. Node 26 and current browsers use the built-in hex methods. Older browsers keep strict hex parsing. The ledger wire format and EVM hashes are unchanged.
+
+## [0.7.0-testnet.1] — 2026-11-30
+
+Wallet developers can import the compiled receipt proof verifier, `verifyLogInclusion` from `@p2party/ledger-client/receipt`, in browsers and Node. It is the validator's C implementation in a 6,969-byte WebAssembly module.
+
+## [0.6.0-testnet.1] — 2026-11-30
+
+The client exports the signature suite registry, `signatureSuites`, and reads the network's suite policy with `demos_getSuitePolicy`.
+
+## [0.5.0-testnet.1] — 2026-11-30
+
+Funded networks can pin a payout envelope in genesis. `payoutCapacity` gives the suite-specific capacity, and `signPayoutSeries` signs longer lists in several payments with recoverable change.
+
+## [0.4.0-testnet.1] — 2026-11-30
+
+`signPayout` signs an atomic payout of up to 1,024 ordinary credits on separately funded ledgers. `payoutOutputId` gives a recipient's unit ID from the receipt.
+
+## [0.3.0-testnet.1] — 2026-11-30
+
+From height 4 of the testnet, `signPaymentV2` spends any unspent unit to either generation of public receive request in one payment.
+
+## [0.2.0-testnet.2] — 2026-11-30
+
+The same executable code as 0.2.0-testnet.1, with new installation and signing examples.
+
+## [0.2.0-testnet.1] — 2026-11-30
+
+Native ownership claims and binary payments for the testnet's height-4 upgrade.
+
+## [0.1.0-testnet.0] — 2026-11-27
+
+The first client: chain ID, ledger height and indexed balances through ethers and viem HTTP providers, and native transfers signed with a post-quantum key over the full owner commitment.
