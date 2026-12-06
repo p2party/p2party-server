@@ -6,7 +6,10 @@
  * relay host's issuer over the HTTPS account path, with the client's
  * address in X-Real-IP, which the relay host trusts only from the signaling
  * host (TRUSTED_PROXY_ADDRESSES). The relay process runs without its coturn
- * child (a test hook), so every grant here is real.
+ * child (a test hook), so every grant here is real. Two more servers, of
+ * another origin and on their own database, stand for a staging server
+ * beside the operator's (playbooks/staging.yml): one names the operator's
+ * origin in P2PARTY_RELAY_ISSUER_ORIGIN and one does not.
  */
 import crypto from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,6 +18,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { descriptorPath } from "../../src/directoryPeer";
+import { issuerUnavailable } from "../../src/door/relayIssuer";
 import { RELAY_LIMITS } from "../../src/relay/grants";
 import {
   startSignalingWorker,
@@ -42,11 +46,16 @@ import {
 
 const WORKERS = 3;
 const ORIGIN = "https://signal.test";
+const STAGING_ORIGIN = "https://staging.test";
 let database: ThrowawayDatabase | undefined;
+let stagingDatabase: ThrowawayDatabase | undefined;
 let relayHost: SignalingWorker | undefined;
 let service: SignalingWorker | undefined;
+/** Servers of another origin: one naming the operator's origin, one not. */
+let staging: SignalingWorker | undefined;
+let unnamed: SignalingWorker | undefined;
 const sessions: DoorSession[] = [];
-const states = [1, 2].map(() =>
+const states = [1, 2, 3, 4].map(() =>
   mkdtempSync(join(tmpdir(), "p2party-door-issuer-")),
 );
 let nextAddress = 1;
@@ -56,32 +65,40 @@ const ip = () => {
   return `10.30.${String(n)}.1`;
 };
 
-/** A socket on worker `i`'s own port, signing for the service's host. */
-const on = async (i: number, address = ip()) => {
-  const session = await doorLogin(
-    {
-      host: `127.0.0.1:${String(service!.port + i)}`,
-      signHost: service!.host,
-    },
-    { ip: address },
-  );
+/** A socket on `host`, signing for `signHost`. */
+const login = async (host: string, signHost: string, address = ip()) => {
+  const session = await doorLogin({ host, signHost }, { ip: address });
   sessions.push(session);
   return session;
 };
 
-/** A door on worker 1, and an arrival on worker 2 it admitted. */
-const admittedArrival = async (address = ip(), worker = 2) => {
-  const holder = await on(1);
+/** A socket on worker `i`'s own port, signing for the service's host. */
+const on = (i: number, address = ip()) =>
+  login(`127.0.0.1:${String(service!.port + i)}`, service!.host, address);
+
+/** A door held by a socket from `hold`, and an arrival from `enter` it admitted. */
+const admittedVia = async (
+  hold: () => Promise<DoorSession>,
+  enter: () => Promise<DoorSession>,
+) => {
+  const holder = await hold();
   const locator = newLocator();
   expect((await openDoor(holder, locator, newDoorKey())).type).toBe(
     "doorOpened",
   );
   const door = serveDoor(holder, "2468");
-  const arrival = await on(worker, address);
+  const arrival = await enter();
   expect((await arrive(arrival, locator, "2468")).kind).toBe("admitted");
   door.stop();
   return arrival;
 };
+
+/** A door on worker 1, and an arrival on worker 2 it admitted. */
+const admittedArrival = (address = ip(), worker = 2) =>
+  admittedVia(
+    () => on(1),
+    () => on(worker, address),
+  );
 
 /** A puzzle from the relay host's HTTPS path, as a stranger at `address`. */
 const httpsChallenge = async (address: string) => {
@@ -162,14 +179,33 @@ describeWithThrowawayPostgres(
             throw new Error(`worker ${String(i)} never served`);
           await Bun.sleep(50);
         }
+      // The two servers beside it start once every worker has its port:
+      // service.port + i is not reserved, and their sockets could take it.
+      stagingDatabase = await freshDatabase();
+      const beside = (state: string, settings: Record<string, string>) =>
+        startSignalingWorker(stagingDatabase!.url, {
+          P2PARTY_ROLES: "signal",
+          P2PARTY_ORIGIN: STAGING_ORIGIN,
+          P2PARTY_STATE_DIR: state,
+          P2PARTY_RELAY_ISSUER: `http://${relayHost!.host}`,
+          P2PARTY_TEST_HOOKS: "1",
+          ...settings,
+        });
+      staging = await beside(states[2]!, {
+        P2PARTY_RELAY_ISSUER_ORIGIN: ORIGIN,
+      });
+      unnamed = await beside(states[3]!, {});
       await Bun.sleep(500);
     }, 90_000);
 
     afterAll(async () => {
       for (const session of sessions.splice(0)) session.close();
       await service?.stop();
+      await staging?.stop();
+      await unnamed?.stop();
       await relayHost?.stop();
       await database?.drop();
+      await stagingDatabase?.drop();
       for (const state of states)
         rmSync(state, { recursive: true, force: true });
     });
@@ -225,6 +261,17 @@ describeWithThrowawayPostgres(
       }
     }, 60_000);
 
+    test("a server of another origin draws on the operator's relay when P2PARTY_RELAY_ISSUER_ORIGIN names the operator's origin", async () => {
+      const at = (server: SignalingWorker) => () =>
+        login(server.host, server.host);
+      const arrival = await admittedVia(at(staging!), at(staging!));
+      expect((await relayGrant(arrival)).username).toBeString();
+      // Without it the server's requests name its own origin, whose grant
+      // path the relay host does not serve.
+      const stranger = await admittedVia(at(unnamed!), at(unnamed!));
+      expect(await relayGrant(stranger)).toEqual(issuerUnavailable());
+    }, 60_000);
+
     test("a holder nobody is entering gets nothing from the relay host", async () => {
       const holder = await on(1);
       await openDoor(holder, newLocator(), newDoorKey());
@@ -233,7 +280,7 @@ describeWithThrowawayPostgres(
   },
 );
 
-test("P2PARTY_RELAY_ISSUER names an issuer origin and needs P2PARTY_ORIGIN", async () => {
+test("P2PARTY_RELAY_ISSUER names an issuer, and P2PARTY_RELAY_ISSUER_ORIGIN or P2PARTY_ORIGIN the origin it serves", async () => {
   const { doorIssuerConfig } = await import("../../src/door/relayIssuer");
   const issuer = "http://10.0.0.3:5942";
   expect(doorIssuerConfig({}, false)).toBeUndefined();
@@ -264,6 +311,40 @@ test("P2PARTY_RELAY_ISSUER names an issuer origin and needs P2PARTY_ORIGIN", asy
       true,
     ),
   ).toThrow("runs the relay role");
+  // Another origin's issuer: the origin the requests name and proofs bind.
+  expect(
+    doorIssuerConfig(
+      {
+        P2PARTY_RELAY_ISSUER: issuer,
+        P2PARTY_RELAY_ISSUER_ORIGIN: ORIGIN,
+        P2PARTY_ORIGIN: STAGING_ORIGIN,
+      },
+      false,
+    ),
+  ).toEqual({ issuer, origin: ORIGIN });
+  expect(
+    doorIssuerConfig(
+      { P2PARTY_RELAY_ISSUER: issuer, P2PARTY_RELAY_ISSUER_ORIGIN: ORIGIN },
+      false,
+    ),
+  ).toEqual({ issuer, origin: ORIGIN });
+  for (const bad of [ORIGIN + "/", "http://signal.test", "signal.test"])
+    expect(() =>
+      doorIssuerConfig(
+        {
+          P2PARTY_RELAY_ISSUER: issuer,
+          P2PARTY_RELAY_ISSUER_ORIGIN: bad,
+          P2PARTY_ORIGIN: STAGING_ORIGIN,
+        },
+        false,
+      ),
+    ).toThrow("P2PARTY_RELAY_ISSUER_ORIGIN must be");
+  expect(() =>
+    doorIssuerConfig(
+      { P2PARTY_RELAY_ISSUER_ORIGIN: ORIGIN, P2PARTY_ORIGIN: STAGING_ORIGIN },
+      false,
+    ),
+  ).toThrow("P2PARTY_RELAY_ISSUER, which is not set");
 });
 
 test("the address a worker sends stands for its client's source at the relay host", async () => {

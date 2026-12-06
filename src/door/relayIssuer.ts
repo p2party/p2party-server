@@ -114,15 +114,25 @@ export const remoteDoorIssuer = (
 
 /**
  * P2PARTY_RELAY_ISSUER: the relay host's issuer, as `http://host:port`,
- * for signaling workers that do not run the relay role themselves. It
- * needs P2PARTY_ORIGIN, the origin whose grant path the relay host serves.
+ * for signaling workers that do not run the relay role themselves.
+ * P2PARTY_RELAY_ISSUER_ORIGIN names the origin whose grant path the relay
+ * host serves, which every request names and every proof binds; it
+ * defaults to this server's P2PARTY_ORIGIN. A server of another origin,
+ * such as a staging server beside the operator's own, sets it to the
+ * operator's origin to draw on the operator's relay.
  */
 export function doorIssuerConfig(
   env: NodeJS.ProcessEnv,
   runsRelay: boolean,
 ): { issuer: string; origin: string } | undefined {
   const issuer = env.P2PARTY_RELAY_ISSUER;
-  if (issuer === undefined) return;
+  if (issuer === undefined) {
+    if (env.P2PARTY_RELAY_ISSUER_ORIGIN !== undefined)
+      throw Error(
+        "P2PARTY_RELAY_ISSUER_ORIGIN names the origin of P2PARTY_RELAY_ISSUER, which is not set",
+      );
+    return;
+  }
   if (runsRelay)
     throw Error(
       "P2PARTY_RELAY_ISSUER names a separate relay host, and this process runs the relay role",
@@ -136,11 +146,14 @@ export function doorIssuerConfig(
     throw Error(
       "P2PARTY_RELAY_ISSUER must be the relay host's issuer origin, such as http://10.0.0.3:5942",
     );
-  if (!httpsOrigin(env.P2PARTY_ORIGIN))
+  const origin = env.P2PARTY_RELAY_ISSUER_ORIGIN ?? env.P2PARTY_ORIGIN;
+  if (!httpsOrigin(origin))
     throw Error(
-      "P2PARTY_RELAY_ISSUER needs P2PARTY_ORIGIN, the origin whose grant path the relay host serves",
+      env.P2PARTY_RELAY_ISSUER_ORIGIN === undefined
+        ? "P2PARTY_RELAY_ISSUER needs P2PARTY_ORIGIN, the origin whose grant path the relay host serves"
+        : "P2PARTY_RELAY_ISSUER_ORIGIN must be a canonical HTTPS origin, such as https://signaling.p2party.com",
     );
-  return { issuer, origin: env.P2PARTY_ORIGIN };
+  return { issuer, origin };
 }
 
 /**
