@@ -685,7 +685,7 @@ In this order, from `deploy/ansible` with the production inventory and vault:
    changelog entry gives, so that the signaling workers' door grants are
    counted per client address.
 2. `vault_door_tag_secret` is in the vault ([Before deploying 0.13.0](#before-deploying-0130)).
-3. The release has been tried from the phone on [staging](#staging).
+3. A phone test is planned right after the deploy. For 0.13.0 the owner chose to skip [staging](#staging) (6 December 2026): the test ran on production on an iPhone on mobile data, straight after the site upload.
 4. Before the deploy, read both operator keys (with Bun, whose TLS offers
    the hybrid the sites require):
 
