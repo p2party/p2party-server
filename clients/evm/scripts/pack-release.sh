@@ -82,7 +82,8 @@ fi
 
 mkdir "$stage/unpacked"
 tar -xzf "$tarball" -C "$stage/unpacked"
-(cd -- "$stage/unpacked/package" && sha512sum --check --strict "$source/native.sha512")
+(cd -- "$stage/unpacked/package" && sha512sum --check --strict "$source/native.sha512") ||
+  refuse "the compiled WebAssembly in $file differs from native.sha512"
 [[ $(jq -er .version "$stage/unpacked/package/package.json") == "$version" ]] ||
   refuse "the packed package.json has another version"
 
