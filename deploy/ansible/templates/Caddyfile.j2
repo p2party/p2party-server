@@ -102,6 +102,10 @@
 
 			# Flush immediately for WebSocket
 			flush_interval -1
+			# A Caddy reload unloads this proxy; its open WebSockets are closed
+			# ten minutes later instead of at once (deploy/README.md, "Caddy
+			# reloads and open WebSockets").
+			stream_close_delay 10m
 		}
 	}
 
@@ -116,6 +120,7 @@
 		header_up X-Real-IP {client_ip}
 
 		flush_interval -1
+		stream_close_delay 10m
 	}
 {% else %}
 	# Reverse proxy to Bun signaling server instances
@@ -130,6 +135,7 @@
 
 		# Flush immediately for WebSocket
 		flush_interval -1
+		stream_close_delay 10m
 	}
 {% endif %}
 

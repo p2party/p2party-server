@@ -364,8 +364,9 @@
       ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       changed_when: false
       tags: [caddy_config]
-    # A reload closes every WebSocket Caddy proxies (code 1001); clients
-    # reconnect (deploy/README.md, "Public TLS").
+    # A reload closes the WebSockets Caddy proxies: ten minutes later once
+    # 0.12.2's Caddyfile is installed, at once before it; clients reconnect
+    # (deploy/README.md, "Caddy reloads and open WebSockets").
     - name: Reload Caddy onto the introduction sites
       ansible.builtin.systemd_service:
         name: caddy

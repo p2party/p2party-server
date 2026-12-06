@@ -7,6 +7,7 @@ The relay counts grants per client address. Anyone could take the hosted relay's
 - Every grant the relay issues, over HTTPS (accounts and seats) and over signaling sockets, now also counts against the client's address: 4 an hour for an IPv4 address or IPv6 /64, and 8 for its /24 or /48, whatever key or seat asks. A source past either budget gets `relay_busy` and its wait before any work is asked of it. The counts live in the issuing process's memory; no grant row holds an address (`src/relay/sourceGrants.ts`, `RelayGrants`).
 - The hosted relay host saw every HTTPS grant request from the signaling host's Caddy, which removed the client's address. Caddy now writes it into `X-Real-IP` from the connection, overwriting any the client sent (`templates/proxied-relay.caddy.j2`), and the relay host trusts that header only from the signaling host's private address.
 - `TRUSTED_PROXY_ADDRESSES`, a comma-separated list of IP addresses, names the peers whose `X-Real-IP` is the client's address, besides loopback with `TRUST_LOCAL_PROXY=true`. The signaling worker's own client-address rule reads it too (`admissionAddress`). An entry that is not an IP address stops the server at startup.
+- A Caddy reload no longer closes the signaling WebSockets at once. Every proxy of the signaling site sets `stream_close_delay 10m` (`templates/Caddyfile.j2`), so a reload (an introduction-site update, a staging site added or removed, a later deploy's Caddyfile) closes the sockets open at that moment ten minutes later, and their clients reconnect then; a socket that ends sooner is never cut. Measured on Caddy 2.11.9. [Caddy reloads and open WebSockets](deploy/README.md#caddy-reloads-and-open-websockets)
 
 ### Deployment
 
@@ -15,6 +16,8 @@ Roll out in this order, so that no step makes every client share one budget. The
 1. The introduction sites' Caddy: `ansible-playbook playbooks/rendezvous.yml --tags caddy_config`.
 2. The signaling release, which also renders the signaling site's Caddyfile: `../deploy.sh`.
 3. The relay host, with the new build and `TRUSTED_PROXY_ADDRESSES`: `ansible-playbook playbooks/hosted-relay.yml`.
+
+The Caddy reloads of steps 1 and 2 still close every open signaling WebSocket at once (code 1001), because the configuration being unloaded has no `stream_close_delay`; clients reconnect. Step 2 restarts the signaling workers, which ends their sockets too. Later reloads close them ten minutes after the reload instead.
 
 ## [0.12.1] — 2026-12-05
 

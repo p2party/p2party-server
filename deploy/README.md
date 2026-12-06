@@ -317,11 +317,33 @@ the rendered templates against the clients in the table above and
 `tools/check-public-tls.sh`, change `caddy_version`, then run the
 `caddy_package` step below; installing another version restarts Caddy.
 
+### Caddy reloads and open WebSockets
+
+A Caddy reload unloads every proxy and starts new ones. Measured on Caddy
+2.11.9, the pinned release: without `stream_close_delay`, the WebSockets an
+unloaded proxy carries close at once, with code 1001, whichever site the
+reload changed. With it, they stay open for that long and are then closed,
+also with 1001; a socket that ends sooner is never cut. A forced reload
+(`systemctl reload caddy`) behaves the same.
+
+From 0.12.2 every proxy of the signaling site sets `stream_close_delay 10m`
+(`templates/Caddyfile.j2`), so a reload, whether `rendezvous.yml --tags
+caddy_config`, a deploy's Caddyfile, or a site added or removed, closes the
+signaling WebSockets open at that moment ten minutes later instead of at once,
+and their clients reconnect then. The setting of the configuration being
+unloaded decides. The reload that installs 0.12.2's Caddyfile still closes
+them at once, once. A restart of Caddy closes them at once whatever the
+setting, and a deploy that restarts the signaling workers ends them at the
+workers. The introduction sites and the relay grant path proxy processes that
+serve no WebSocket.
+
 ### Rollout
 
-From `deploy/ansible`, with the production inventory and vault. Each Caddy
-reload or restart closes every WebSocket Caddy proxies (code 1001), as every
-deploy already does; clients reconnect. Check a host with OpenSSL 3.5 from the
+From `deploy/ansible`, with the production inventory and vault. A Caddy
+restart closes every WebSocket Caddy proxies (code 1001), and so does a
+reload until 0.12.2's Caddyfile is installed
+([Caddy reloads and open WebSockets](#caddy-reloads-and-open-websockets));
+clients reconnect. Check a host with OpenSSL 3.5 from the
 control machine after each step:
 
 ```bash

@@ -1931,6 +1931,69 @@ describe("public TLS", () => {
   const imported = (t: PlaybookTask) =>
     t.import_tasks ?? (t as unknown as Raw)["ansible.builtin.import_tasks"];
 
+  /** Each `reverse_proxy … {` block of a Caddy template, its braces matched. */
+  const proxyBlocks = (text: string): string[] =>
+    [...text.matchAll(/reverse_proxy [^\n]*\{\n/g)].map((match) => {
+      let depth = 1;
+      let end = match.index + match[0].length;
+      for (; depth > 0; end++)
+        if (text[end] === "{") depth++;
+        else if (text[end] === "}") depth--;
+      return text.slice(match.index, end);
+    });
+
+  test("every proxy that can carry a WebSocket keeps it ten minutes past a Caddy reload", () => {
+    // Measured on Caddy 2.11.9: a reload unloads every proxy, and without
+    // stream_close_delay the WebSockets it carries close at once (1001).
+    const delay = /^\s*stream_close_delay 10m$/m;
+    // The signaling site proxies the signaling workers, the one process that
+    // accepts WebSockets (the signal role, src/index.ts): every proxy in it,
+    // /ws and the rest, in both port layouts.
+    expect(readFileSync(join(repoRoot, "src/index.ts"), "utf8")).toContain(
+      'const signaling = roles.has("signal")',
+    );
+    const signaling = proxyBlocks(caddyfile);
+    expect(signaling.length).toBe(3);
+    for (const block of signaling) expect(block).toMatch(delay);
+    // The other sites proxy processes without the signal role, which serve
+    // no WebSocket: the introduction workers, the relay host's grant issuer,
+    // and the ledger's two RPC paths on a signaling worker, which upgrades
+    // /ws alone.
+    const others = caddyTemplates().filter(
+      ({ file }) => file !== "templates/Caddyfile.j2",
+    );
+    expect(others.map(({ file }) => file).sort()).toEqual([
+      "templates/proxied-relay.caddy.j2",
+      "templates/rendezvous.caddy.j2",
+    ]);
+    const sites = readAnsible("templates/rendezvous.caddy.j2");
+    expect(proxyBlocks(sites).length).toBe(2);
+    expect(sites).toContain("@ledger path /rpc /rpc/health\n");
+    expect(sites).toContain(
+      "reverse_proxy {% for port in rendezvous_gateway_ports %}",
+    );
+    expect(readAnsible("playbooks/rendezvous.yml")).toContain(
+      'dest: /etc/p2party-rendezvous/introduce.env\n        mode: "0600"\n        content: |\n          P2PARTY_ROLES=introduce\n',
+    );
+    expect(readAnsible("templates/p2party-server@.service.j2")).toContain(
+      "EnvironmentFile=/etc/p2party-rendezvous/introduce.env\n",
+    );
+    expect(readAnsible("templates/proxied-relay.caddy.j2")).toContain(
+      "reverse_proxy {{ network.coturn }}:{{ operator_relay_http_port }} {",
+    );
+    expect(readAnsible("playbooks/hosted-relay.yml")).toContain(
+      "P2PARTY_ROLES=lookup,relay\n",
+    );
+    // The README says what a reload does, including the first one.
+    const section = deployReadme
+      .slice(deployReadme.indexOf("### Caddy reloads and open WebSockets"))
+      .replace(/\s+/g, " ");
+    expect(section).toContain("ten minutes later instead of at once");
+    expect(section).toContain(
+      "The reload that installs 0.12.2's Caddyfile still closes them at once",
+    );
+  });
+
   test("one TLS policy is written once and every public site imports it first", () => {
     const templates = caddyTemplates();
     expect(templates.map((t) => t.file).sort()).toEqual([
