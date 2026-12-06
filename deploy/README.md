@@ -703,9 +703,46 @@ In this order, from `deploy/ansible` with the production inventory and vault:
    service at the introduction workers' key ([One operator key](#one-operator-key)).
    Then the same two reads print one key, and `/health` says
    `protocolVersion: 8`.
-6. The site's bundled directory, which names the signaling instance by its
+6. At once, the introduction workers, which serve validator-1 and
+   validator-2 and which `deploy.sh` does not deploy. Until this step they
+   run the release before, whose descriptor says protocol 7 and has a relay
+   role without `addresses`. SDK 0.24.0 refuses such a descriptor, so every
+   link's join loses its private path, and step 7's `--write` stops with
+   "no verified descriptor from https://validator-1.p2party.com".
+   `rendezvous.yml` requires the server binary installed in step 5, byte
+   for byte, so give it the one `deploy.sh` built:
+
+   ```bash
+   bash ../rendezvous/build.sh "$PWD/builds/p2party_linux_x64" "$PWD/builds/rendezvous-0.13.0"
+   P2PARTY_RENDEZVOUS_BUILD="$PWD/builds/rendezvous-0.13.0" ansible-playbook playbooks/rendezvous.yml
+   ```
+
+   If the last full run of `rendezvous.yml` was given
+   `P2PARTY_RENDEZVOUS_PUBLIC_RECEIVERS`, give it the same file again:
+   without it `paid.env` loses `RENDEZVOUS_RECEIVERS`, and the play
+   restarts the signaling service. The play reads the relay host's
+   addresses from its facts (over SSH, reading only) and writes them into
+   the workers' `P2PARTY_RELAY_ADDRESSES`. It stops both workers, then
+   starts and checks them one at a time, so introductions pause until the
+   first is back. On this machine it verifies validator-1's signed
+   descriptor with this checkout's `verifyDescriptor`. It restarts the
+   Hazel replica and reloads Caddy once, which closes the WebSockets Caddy
+   proxies ten minutes later
+   ([Caddy reloads and open WebSockets](#caddy-reloads-and-open-websockets)).
+   It leaves the operator key, the store keys and their generations as
+   they are. If it stops partway, fix the cause and run it again: it
+   restarts only what changed, and reloads Caddy again.
+
+   Then validator-1's descriptor says protocol 8, lists the relay's
+   addresses and has the signaling service's key. validator-2 serves the
+   same document, signed for validator-1's origin: the workers publish one
+   directory entry, at the first store origin, and that is the one the SDK
+   and the site read.
+
+7. The site's bundled directory, which names the signaling instance by its
    key: in the site repository, `node scripts/serverDirectory.mjs --write`,
-   then build and upload the site.
+   then build and upload the site (`npm run upload`, which runs
+   `serverDirectory.mjs --check` first).
 
 ### One operator key
 
