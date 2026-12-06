@@ -230,7 +230,7 @@ describeWithThrowawayPostgres("what a door leaves behind", () => {
       expect(doorDerived).not.toContain(account);
       expect(account.includes(tag.slice(0, 32))).toBe(false);
     }
-    // The grants are their sockets': closing a socket revokes its grants
+    // The grants are their sockets': closing a socket returns its grants
     // (security review of 6 December, H1), which ends their allocations now
     // and keeps them counted for the hour.
     const live = async () =>

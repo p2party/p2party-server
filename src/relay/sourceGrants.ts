@@ -28,7 +28,7 @@ const GRANT_SOURCE_ENTRIES = 100_000;
  * many accounts, seats, sockets or signing keys it uses. An account is a
  * signing key, and a fresh key is free, so counting per account alone let
  * one address take the operator's whole relay with thirteen keys. A grant
- * counts for its hour even when it is returned or revoked early, as the
+ * counts for its hour even when it is returned early, as the
  * account budgets in grants.ts do.
  *
  * The counts live only in the memory of the process that issues the grants
@@ -100,3 +100,12 @@ export class GrantSourceLimits {
     };
   }
 }
+
+/**
+ * An address that stands for `source`, for X-Real-IP when a signaling
+ * worker asks the relay host's issuer on its client's behalf
+ * (door/relayIssuer.ts): the IPv4 address, or the first address of the
+ * IPv6 /64, which the issuer keys to the same source and aggregate.
+ */
+export const sourceAddress = (source: GrantSource): string =>
+  source.key.endsWith("::/64") ? source.key.slice(0, -3) : source.key;

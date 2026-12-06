@@ -459,6 +459,15 @@ export class DoorRegistry {
   }
 
   /**
+   * Whether `socket` has a knock still open on this worker, as arrival or
+   * holder: it may become eligible for relay grants any moment
+   * (handleDoorMessage.ts, relayEligible).
+   */
+  knocking(socket: DoorSocket): boolean {
+    return (this.taking.get(socket)?.size ?? 0) > 0;
+  }
+
+  /**
    * One heartbeat: roll holdings into a new day, renew their rows, register
    * again what was lost, carry the next day's tags in the last
    * DOOR_CARRY_MS of the day, sweep.

@@ -2,6 +2,7 @@ import { httpRoles, type LedgerHandler } from "./httpRoles";
 import type { PublicRelay } from "./relay/http";
 import type { ServerDirectory } from "./directory";
 import type { SignalingIdentityPolicy } from "./utils/signalingIdentity";
+import { openDoorIssuer } from "./door/relayIssuer";
 import type { RelayGrants } from "./relay/grants";
 import type { GrantSource } from "./relay/sourceGrants";
 import type { HostedGateway } from "./rendezvous/gateway";
@@ -107,6 +108,9 @@ export class P2PartyWS {
     directory?: ServerDirectory,
     publicGrants?: PublicRelay,
   ) {
+    // Door relay grants: this process's relay role, or the relay host's
+    // (door/relayIssuer.ts).
+    const doorIssuer = openDoorIssuer(process.env, relay, signalingHost);
     const http = httpRoles(
       ledgerHandler,
       ledgerBodyBytes,
@@ -192,9 +196,9 @@ export class P2PartyWS {
           // A door-mode socket holds nothing in PostgreSQL and no identity
           // claim: its doors keep their keys for the grace, its knocks end,
           // its admission ends (door/registry.ts), its relay grants are
-          // revoked.
+          // returned (door/handleDoorMessage.ts).
           if (ws.data.door) {
-            doorSocketClosed(ws, relay);
+            doorSocketClosed(ws, doorIssuer);
             ws.terminate();
             events.close(ws);
             return;
@@ -356,7 +360,7 @@ export class P2PartyWS {
         events,
         signalingHost,
         identityPolicy,
-        relay,
+        doorIssuer,
       );
     }
 

@@ -52,6 +52,11 @@ export const startSignalingWorker = async (
   databaseUrl: string,
   settings: Record<string, string> = {},
   capture = false,
+  /**
+   * The path that answers once the process serves: /health on a signaling
+   * worker, the operator descriptor on a process without the signal role.
+   */
+  ready = "/health",
 ): Promise<SignalingWorker> => {
   const port = freePort();
   const host = `127.0.0.1:${port}`;
@@ -110,15 +115,15 @@ export const startSignalingWorker = async (
     },
   };
   for (let attempt = 0; attempt < 400; attempt++) {
-    const health = await fetch(`http://${host}/health`).then(
+    const health = await fetch(`http://${host}${ready}`).then(
       async (response) =>
         response.ok
-          ? ((await response.json()) as { serverId: string })
+          ? ((await response.json()) as { serverId?: string })
           : undefined,
       () => undefined,
     );
     if (health) {
-      worker.serverId = health.serverId;
+      worker.serverId = health.serverId ?? "";
       return worker;
     }
     if (child.exitCode !== null) break;

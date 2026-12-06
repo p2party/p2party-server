@@ -12,7 +12,7 @@
  *   (four an hour) and per /24 or /48 (eight), so a new login from the same
  *   address gets no new budget; a socket that holds a door nobody is
  *   entering gets nothing, however many doors and sockets it opens; and a
- *   socket's grants are revoked when it closes.
+ *   socket's grants are returned when it closes.
  */
 import crypto from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -57,7 +57,7 @@ const ip = () => {
   const n = nextAddress++;
   return `10.${String(n >> 8)}.${String(n & 255)}.1`;
 };
-/** Grants not yet returned or revoked, in the logged grant table. */
+/** Grants not yet returned, in the logged grant table. */
 const live = async (): Promise<number> =>
   Number(
     (
@@ -222,7 +222,7 @@ describeWithThrowawayPostgres("relay grants for an admitted arrival", () => {
     expect(await live()).toBe(before);
   }, 60_000);
 
-  test("H1: a socket's grants are revoked when it closes", async () => {
+  test("H1: a socket's grants are returned when it closes", async () => {
     const { arrival } = await admittedArrival();
     const grants = [await relayGrant(arrival), await relayGrant(arrival)];
     for (const grant of grants) expect(grant.username).toBeString();

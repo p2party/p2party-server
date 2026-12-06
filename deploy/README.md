@@ -596,7 +596,7 @@ grants per rolling hour can be issued to a named account, and, whatever the
 account, key or seat, four to one client address (IPv4, or IPv6 /64) and eight
 to its /24 or /48. The socket of an arrival a door admitted may draw door
 grants for as long as that socket stays open, and a door holder's socket
-while somebody is entering through its door; a socket's grants are revoked
+while somebody is entering through its door; a socket's grants are returned
 when it closes ([Protocol 8](../README.md#protocol-8-the-words-and-pin-door)).
 With the secret unset, named rooms, doors and sponsored introductions can
 still open and a relay request receives `relay_busy` with a retry time.
@@ -619,6 +619,14 @@ address into `X-Real-IP`, overwriting any the client sent, and
 `hosted-relay.yml` sets `TRUSTED_PROXY_ADDRESSES={{ network.signaling }}` on
 the relay host, the one address its firewall lets reach the issuer. Without
 both, every client would share one budget, the proxy's.
+
+The relay role runs in one process, on the TURN host, and the signaling
+workers ask it for their door sockets' grants. `signaling.env.j2` sets
+`P2PARTY_RELAY_ISSUER=http://{{ network.coturn }}:{{ operator_relay_http_port }}`:
+the worker that holds a door socket decides whether it may draw a grant, and
+asks the relay host over the same account path and firewall rule as Caddy,
+naming the public origin's host and sending its client's address in
+`X-Real-IP`. A socket's grants are returned the same way when it closes.
 
 The issuer signs v2 work with HMAC-SHA-512 and verifies the SHA-512 of the
 domain, the full challenge digest and an eight-byte big-endian nonce.

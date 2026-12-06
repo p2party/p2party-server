@@ -1,7 +1,4 @@
-import { randomBytes } from "node:crypto";
-
-import { signalingRelayGrant, type RelayRequest } from "../relay/signaling";
-import type { RelayGrants, RelayPrincipal } from "../relay/grants";
+import { relayRequestSigned, type RelayRequest } from "../relay/signaling";
 import type { SignalingIdentityPolicy } from "../utils/signalingIdentity";
 import handleChallenge from "../utils/handleChallenge";
 import handleInterval from "../utils/handleInterval";
@@ -9,6 +6,7 @@ import { isHexadecimal, isUUID } from "../utils/formats";
 import { hasExactKeys, isRecord } from "../utils/frameShape";
 import { isExactPongMessage } from "../utils/handlePong";
 import { describeError } from "../utils/logError";
+import { VerifierBusyError } from "../ledger/v2/verifierPool";
 import { createIntervalReport, reportRefusedFrame } from "../utils/logCounters";
 import { requireSignalingHost } from "../utils/loginProof";
 import { MALFORMED_PROTOCOL_CLOSE_CODE } from "../utils/socketAuth";
@@ -36,6 +34,13 @@ import {
   MAX_DOOR_MESSAGE_CHARS,
 } from "./protocol";
 import type { DoorRegistry, DoorSocket } from "./registry";
+import {
+  DoorRelayAccount,
+  issuerUnavailable,
+  returnDoorGrant,
+  type DoorRelayIssuer,
+  type IssuerReply,
+} from "./relayIssuer";
 import { doorRegistry } from "./service";
 
 /** A protocol-8 socket's own state (P2PartyWSData.door). */
@@ -45,35 +50,21 @@ export interface DoorSocketState {
   /** Its handle in the registry, once it has logged in. */
   end?: DoorSocket;
   /**
-   * Drawn at login, kept only here: the account its door relay grants are
-   * recorded under (doorRelayPrincipal).
+   * Drawn when it first asks for a relay grant, kept only here: its account
+   * at the issuer (relayIssuer.ts).
    */
-  grantAccount?: string;
+  account?: DoorRelayAccount;
   /**
-   * The relay grants issued over this socket and not yet returned, by
-   * username: revoked when the socket closes (doorSocketClosed).
+   * The relay grants issued over this socket and not yet returned: each
+   * username's credential, to return it when the socket closes
+   * (doorSocketClosed).
    */
-  grants?: Set<string>;
-  /** The socket closed: a grant issued after that is revoked at once. */
+  grants?: Map<string, string>;
+  /** The socket closed: a grant issued after that is returned at once. */
   closed?: true;
 }
 
 const DOOR_VERSION_MISMATCH_REASON = `Unsupported signaling protocol version; this server speaks version ${String(DOOR_PROTOCOL_VERSION)} on this socket`;
-
-/**
- * The relay-grant principal of a door session's socket (security review of
- * 5 December, findings 4 and 12). Its account is a random value drawn when
- * the socket logged in and kept only in this worker's memory, so the grant
- * rows, which are in a logged table, hold SHA-512 of a random value: nothing
- * derived from a door, a locator, a tag or an address, and nothing the
- * database maps to one. What bounds a door session's grants is its source's
- * budget, kept in this worker's memory (relay/sourceGrants.ts): a new login
- * draws a new account, but not a new budget.
- */
-const doorRelayPrincipal = (grantAccount: string): RelayPrincipal => ({
-  kind: "account",
-  id: `door:${grantAccount}`,
-});
 
 class MalformedDoorMessage extends Error {}
 class UnsupportedDoorVersion extends Error {}
@@ -100,41 +91,48 @@ const doorSocketOf = (
   left: (tag) => ws.data.admission?.leftRoom(tag),
 });
 
-/** Relay grants a closed door socket left that could not be revoked. */
-const reportUnrevokedGrant = createIntervalReport(
-  "door relay grants not revoked at their socket's close",
+/** Relay grants a closed door socket left that could not be returned. */
+const reportUnreturnedGrant = createIntervalReport(
+  "door relay grants not returned at their socket's close",
 );
 
-/** End now the relay grant `username` that `state`'s socket holds. */
-const revokeGrant = (
-  grants: RelayGrants | undefined,
+/**
+ * End now the relay grant `username` that `state`'s socket holds, by
+ * returning it to the issuer with its credential, as a client would.
+ */
+const returnSocketGrant = (
+  issuer: DoorRelayIssuer | undefined,
   state: DoorSocketState,
   username: string,
 ): void => {
+  const credential = state.grants?.get(username);
   state.grants?.delete(username);
-  if (!grants) return;
-  void grants.revoke(username).catch((error: unknown) => {
-    // Its allocations end at the grant's expiry instead.
-    reportUnrevokedGrant(describeError(error));
-  });
+  if (!issuer || !credential || !state.end) return;
+  // Should the return fail, its allocations end at the grant's expiry.
+  void returnDoorGrant(issuer, state.end.source, username, credential).then(
+    (reply) => {
+      if (reply.returned !== true) reportUnreturnedGrant(String(reply.code));
+    },
+    (error: unknown) => reportUnreturnedGrant(describeError(error)),
+  );
 };
 
 /**
  * A protocol-8 socket closed (wsServer.ts): its doors keep their keys for
  * the grace, its knocks end, its admission ends (registry.ts), and the relay
- * grants issued over it are revoked (security review of 6 December, H1): a
- * grant is the socket's, and lives no longer than it.
+ * grants issued over it are returned to the issuer (security review of 6
+ * December, H1): a grant is the socket's, and lives no longer than it.
  */
 export const doorSocketClosed = (
   ws: P2PartyWSClient,
-  grants?: RelayGrants,
+  issuer?: DoorRelayIssuer,
   registry: DoorRegistry = doorRegistry,
 ): void => {
   const state = ws.data.door;
   if (!state) return;
   state.closed = true;
-  for (const username of [...(state.grants ?? [])])
-    revokeGrant(grants, state, username);
+  for (const username of [...(state.grants?.keys() ?? [])])
+    returnSocketGrant(issuer, state, username);
   if (state.end) registry.socketClosed(state.end);
 };
 
@@ -182,7 +180,6 @@ const login = async (
     return;
   }
   state.end = doorSocketOf(ws, state);
-  state.grantAccount = randomBytes(32).toString("hex");
   sendBounded(ws, JSON.stringify(authenticated));
   if (ws.data.authenticationTimeout)
     clearTimeout(ws.data.authenticationTimeout);
@@ -192,13 +189,54 @@ const login = async (
   events.open(ws);
 };
 
+/** How long a socket with a knock still open may wait to become eligible. */
+const RELAY_ROLE_WAIT_MS = 2_000;
+const RELAY_ROLE_POLL_MS = 100;
+
+/**
+ * Whether `state`'s socket may draw on door relay grants
+ * (registry.relayRole). An arrival may ask as soon as its holder accepts,
+ * before that acceptance is recorded, and a holder as soon as it accepts:
+ * a socket with a knock still open is asked again for a short while.
+ */
+const relayEligible = async (
+  ws: P2PartyWSClient,
+  state: DoorSocketState,
+  registry: DoorRegistry,
+): Promise<boolean> => {
+  const end = state.end!;
+  const deadline = Date.now() + RELAY_ROLE_WAIT_MS;
+  for (;;) {
+    if (state.closed || !isVerifiedDoorSocket(ws)) return false;
+    if ((await registry.relayRole(end)) !== undefined)
+      return !state.closed && isVerifiedDoorSocket(ws);
+    if (!registry.knocking(end) || Date.now() >= deadline) return false;
+    await Bun.sleep(RELAY_ROLE_POLL_MS);
+  }
+};
+
+const refused = (code: string): IssuerReply => ({ code });
+
+/**
+ * A door socket's relay frame. The worker that holds the socket decides
+ * whether it may draw on a door session's grants: one that holds a door
+ * with an accepted knock still open, one a door's holder accepted in a
+ * knock still open, or one a door admitted, for as long as it stays open
+ * (relayEligible), asked again before a grant is redeemed: a pending,
+ * refused or abandoned arrival, and a holder nobody is entering, get
+ * nothing. It then asks the operator's issuer (relayIssuer.ts) under the
+ * socket's own account, which the issuer charges, with the client's
+ * address, against the same per-source budget as every other grant
+ * (relay/sourceGrants.ts). A grant is the socket's: returned when it closes
+ * (doorSocketClosed). Anyone may return a grant it holds.
+ */
 const relay = async (
   ws: P2PartyWSClient,
   state: DoorSocketState,
   msg: RelayRequest,
   signalingHost: string,
   identityPolicy: SignalingIdentityPolicy | undefined,
-  grants: RelayGrants | undefined,
+  issuer: DoorRelayIssuer | undefined,
   registry: DoorRegistry,
 ): Promise<void> => {
   const keys = ["type", "protocolVersion", "fromPeerId", "requestId"];
@@ -211,42 +249,52 @@ const relay = async (
     !isUUID(msg.requestId, 4)
   )
     throw new MalformedDoorMessage("Malformed relay request");
-  // Only a socket that holds a door with an accepted knock still open, one a
-  // door's holder accepted in a knock still open, or one a door admitted,
-  // for as long as it stays open, may draw on a door session's grants
-  // (registry.relayRole), asked again before a grant is issued: a pending,
-  // refused or abandoned arrival, and a holder nobody is entering, get
-  // nothing. They are counted per source and per /24 or /48, whatever the
-  // socket, login or signing key (relay/sourceGrants.ts), and recorded under
-  // the socket's own account (doorRelayPrincipal). A grant is the socket's:
-  // revoked when it closes (doorSocketClosed). Anyone may return a grant it
-  // holds.
-  const end = state.end!;
-  const eligible = async () => (await registry.relayRole(end)) !== undefined;
-  const ask = () =>
-    signalingRelayGrant(
-      grants,
-      msg,
-      signalingHost,
-      ws.data.socketGeneration,
-      ws.data.publicKey,
-      async () => isVerifiedDoorSocket(ws) && (await eligible()),
-      end.source,
-      identityPolicy,
-      doorRelayPrincipal(state.grantAccount!),
-    );
-  let result: Awaited<ReturnType<typeof ask>> | { code: "invalid_account" };
-  if (msg.type === "relay-return") {
-    result = await ask();
-    if ("returned" in result) state.grants?.delete(msg.username);
-  } else if (!(await eligible())) result = { code: "invalid_account" as const };
-  else {
-    result = await ask();
-    if ("username" in result) {
-      (state.grants ??= new Set()).add(result.username);
-      // Closed while the grant was issued: it ends at once.
-      if (state.closed) revokeGrant(grants, state, result.username);
+  const source = state.end!.source;
+  let result: IssuerReply;
+  try {
+    if (msg.type === "relay-return") {
+      result = !issuer
+        ? issuerUnavailable()
+        : typeof msg.username !== "string" ||
+            typeof msg.credential !== "string" ||
+            !/^\S+$/.test(msg.credential)
+          ? refused("invalid_grant")
+          : await returnDoorGrant(issuer, source, msg.username, msg.credential);
+      if (result.returned === true) state.grants?.delete(msg.username);
+    } else if (!(await relayEligible(ws, state, registry)))
+      result = refused("invalid_account");
+    else if (!issuer) result = issuerUnavailable();
+    else if (msg.type === "relay-challenge")
+      result = await (state.account ??= new DoorRelayAccount()).challenge(
+        issuer,
+        source,
+      );
+    else if (
+      !state.account ||
+      !(await relayRequestSigned(
+        msg,
+        signalingHost,
+        ws.data.socketGeneration,
+        ws.data.publicKey,
+        identityPolicy,
+      )) ||
+      !(await relayEligible(ws, state, registry))
+    )
+      result = refused("invalid_work");
+    else {
+      result = await state.account.redeem(issuer, source, msg);
+      if (
+        typeof result.username === "string" &&
+        typeof result.credential === "string"
+      ) {
+        (state.grants ??= new Map()).set(result.username, result.credential);
+        // Closed while the grant was issued: it ends at once.
+        if (state.closed) returnSocketGrant(issuer, state, result.username);
+      }
     }
+  } catch (error) {
+    if (!(error instanceof VerifierBusyError)) throw error;
+    result = issuerUnavailable();
   }
   sendBounded(
     ws,
@@ -271,7 +319,7 @@ const handleDoorMessage = async (
   events: P2PartyWSEvents,
   signalingHost = process.env.SIGNALING_HOST,
   identityPolicy?: SignalingIdentityPolicy,
-  grants?: RelayGrants,
+  issuer?: DoorRelayIssuer,
   registry: DoorRegistry = doorRegistry,
 ): Promise<void> => {
   const state = ws.data.door!;
@@ -312,7 +360,7 @@ const handleDoorMessage = async (
           msg as unknown as RelayRequest,
           requireSignalingHost(signalingHost),
           identityPolicy,
-          grants,
+          issuer,
           registry,
         );
         return;

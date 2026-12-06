@@ -914,6 +914,26 @@ describe("production deployment contract", () => {
     );
   });
 
+  test("the signaling workers ask the relay host's issuer for door grants, with the hosted relay only", () => {
+    const environment = readAnsible("templates/signaling.env.j2");
+    const relayBlock = environment.slice(
+      environment.indexOf("{% if hosted_relay_enabled"),
+      environment.indexOf("{% endif %}"),
+    );
+    // The address and port the relay host binds, which its firewall opens to
+    // the signaling host.
+    expect(relayBlock).toContain(
+      "P2PARTY_RELAY_ISSUER=http://{{ network.coturn }}:{{ operator_relay_http_port }}",
+    );
+    expect(relayBlock).toContain(
+      "P2PARTY_ORIGIN=https://{{ domains.signaling }}",
+    );
+    const owner = readAnsible("playbooks/hosted-relay.yml");
+    expect(owner).toContain("SIGNALING_BIND_HOST={{ network.coturn }}");
+    expect(owner).toContain("PORT={{ operator_relay_http_port }}");
+    expect(owner).toContain("P2PARTY_ORIGIN=https://{{ domains.signaling }}");
+  });
+
   test("coturn keeps no log file of usernames and client addresses", () => {
     expect(turnserverConfig).toMatch(/^log-file=\/dev\/null$/m);
     expect(turnserverConfig).toMatch(/^no-stdout-log$/m);

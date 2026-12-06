@@ -1,5 +1,6 @@
 import { httpRoles } from "./httpRoles";
 import { configuredTrustedProxies } from "./utils/admission";
+import { doorIssuerConfig } from "./door/relayIssuer";
 import { publicRelay, type PublicRelay } from "./relay/http";
 import {
   signalingIdentityConfig,
@@ -68,6 +69,7 @@ if (process.argv[2] === "--import-hosted-store") {
   process.exit(0);
 }
 configuredTrustedProxies();
+if (signaling) doorIssuerConfig(env, roles.has("relay"));
 if (process.argv[2] === "--check-config") {
   console.log("p2party: configuration valid");
   if (hostedConfig)
