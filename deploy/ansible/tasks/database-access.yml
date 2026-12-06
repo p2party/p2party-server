@@ -1,0 +1,86 @@
+---
+# On the database host: who may open a connection to which database. PUBLIC,
+# and so every login that is not named, may neither connect to any database
+# nor create temporary tables in one: template1 and postgres included. The
+# production database, vault_postgres_db_name, admits its owner
+# (vault_postgres_user: the signaling workers, their ledger and their
+# migrations) and database_logins below; the database of a dedicated owner
+# (tasks/owned-database.yml: the Hazel replica's, the staging server's)
+# admits that owner alone. No service creates temporary tables, so no login
+# is granted TEMPORARY; an owner keeps its own. Superusers are not checked.
+#
+# A REVOKE is checked when a connection starts, never later: the sessions
+# open at the time keep working, and only new ones from a login that is not
+# named are refused. Safe to run while production serves. Run again, it
+# changes nothing and reports ok. Before it changes anything, it refuses
+# when a login that can log in owns no database and is not named here,
+# since that login could connect nowhere afterwards (deploy/README.md,
+# "Database access").
+#
+# Imported by every playbook that creates a database login, right after it
+# does and before the service that logs in with it starts: install-postgres.yml,
+# rendezvous.yml, hosted-relay.yml and staging.yml.
+- name: Let each database admit only the logins that use it
+  vars:
+    # Besides the owner: the introduction workers and the first signaling
+    # worker's paid introductions (tasks/rendezvous-booking-database.yml),
+    # and the relay (playbooks/hosted-relay.yml). A login named here that does
+    # not exist yet is skipped; the playbook that creates it runs this again.
+    database_logins: [p2party_rendezvous, p2party_rendezvous_paid, p2party_turn]
+  ansible.builtin.command:
+    argv:
+      [
+        runuser,
+        -u,
+        postgres,
+        --,
+        psql,
+        -X,
+        -v,
+        ON_ERROR_STOP=1,
+        -p,
+        "{{ ports.postgres }}",
+        -d,
+        postgres,
+        -v,
+        "database={{ vault_postgres_db_name }}",
+        -v,
+        "logins={{ ([vault_postgres_user] + database_logins) | join(',') }}",
+      ]
+    stdin: |
+      BEGIN;
+      SELECT format('DO $$BEGIN RAISE EXCEPTION USING MESSAGE = %L; END$$',
+          'These logins own no database and are not named in tasks/database-access.yml, '
+          || 'so they could connect to none after it: '
+          || string_agg(rolname, ', ' ORDER BY rolname)
+          || '. Name each that a service uses, or make it NOLOGIN.')
+        FROM pg_roles r
+        WHERE rolcanlogin AND NOT rolsuper
+          AND NOT EXISTS (SELECT FROM pg_database WHERE datdba = r.oid)
+          AND rolname <> ALL (string_to_array(:'logins', ','))
+        HAVING count(*) > 0
+      \gexec
+      SELECT string_agg(datname || '=' || coalesce(datacl::text, ''), ' ' ORDER BY datname) AS before
+        FROM pg_database
+      \gset
+      SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', datname)
+        FROM pg_database WHERE datallowconn ORDER BY datname
+      \gexec
+      SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'database', rolname)
+        FROM pg_roles WHERE rolname = ANY (string_to_array(:'logins', ','))
+        ORDER BY rolname
+      \gexec
+      SELECT :'before' IS DISTINCT FROM
+          string_agg(datname || '=' || coalesce(datacl::text, ''), ' ' ORDER BY datname) AS changed
+        FROM pg_database
+      \gset
+      COMMIT;
+      \if :changed
+      \echo P2PARTY DATABASE ACCESS CHANGED
+      \endif
+  register: database_access
+  changed_when: "'P2PARTY DATABASE ACCESS CHANGED' in database_access.stdout"
+  become: true
+  become_user: root
+  run_once: true
+  delegate_to: "{{ groups['databases_production'][0] }}"

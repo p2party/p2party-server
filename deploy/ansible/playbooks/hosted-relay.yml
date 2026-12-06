@@ -269,6 +269,8 @@
           COMMIT;
       delegate_to: "{{ relay_db_host }}"
       no_log: true
+    - name: Let the relay's login connect, and no login that is not named
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/database-access.yml"
     - name: Read only the active signing worker's public account verification policy
       ansible.builtin.command:
         argv:

@@ -2726,3 +2726,219 @@ describe("staging", () => {
     ).toBe("absent");
   });
 });
+
+describe("database access", () => {
+  type Command = { argv: string[]; stdin: string };
+  const taskFile = (file: string) => Bun.YAML.parse(readAnsible(file)) as Raw[];
+  const access = () => {
+    const tasks = taskFile("tasks/database-access.yml");
+    expect(tasks.length).toBe(1);
+    return tasks[0]!;
+  };
+  const command = (t: Raw) => t["ansible.builtin.command"] as Command;
+  const logins = [
+    "p2party_rendezvous",
+    "p2party_rendezvous_paid",
+    "p2party_turn",
+  ];
+  const accessFile = "{{ playbook_dir }}/../tasks/database-access.yml";
+
+  test("PUBLIC may neither connect to nor create temporary tables in any database, and the production database admits its owner and the listed logins", () => {
+    const t = access();
+    const { argv, stdin } = command(t);
+    expect(t.delegate_to).toBe("{{ groups['databases_production'][0] }}");
+    expect(t.run_once).toBe(true);
+    // runuser needs root, whatever the importing play's become_user.
+    expect(t.become).toBe(true);
+    expect(t.become_user).toBe("root");
+    expect(argv.slice(0, 5)).toEqual([
+      "runuser",
+      "-u",
+      "postgres",
+      "--",
+      "psql",
+    ]);
+    expect(argv).toContain("ON_ERROR_STOP=1");
+    expect(argv).toContain("database={{ vault_postgres_db_name }}");
+    expect(argv).toContain(
+      "logins={{ ([vault_postgres_user] + database_logins) | join(',') }}",
+    );
+    expect((t.vars as Raw).database_logins).toEqual(logins);
+    // Names reach the SQL only as psql variables, never through Jinja.
+    expect(stdin).not.toContain("{{");
+    // One transaction, so a refusal or an error changes nothing.
+    expect(stdin.startsWith("BEGIN;\n")).toBe(true);
+    expect(stdin).toContain("\nCOMMIT;\n");
+    // Every database that takes connections, template1 and postgres included.
+    expect(stdin).toContain(
+      "SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', datname)\n  FROM pg_database WHERE datallowconn ORDER BY datname\n\\gexec",
+    );
+    // CONNECT only, on the production database, to the listed logins that exist.
+    expect(stdin.match(/GRANT /g)).toEqual(["GRANT "]);
+    expect(stdin).toContain(
+      "SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'database', rolname)\n  FROM pg_roles WHERE rolname = ANY (string_to_array(:'logins', ','))",
+    );
+    // A login that owns no database and is not listed is refused before the
+    // first change: it could connect to nothing afterwards.
+    expect(stdin).toContain("RAISE EXCEPTION USING MESSAGE");
+    expect(stdin).toContain(
+      "WHERE rolcanlogin AND NOT rolsuper\n    AND NOT EXISTS (SELECT FROM pg_database WHERE datdba = r.oid)\n    AND rolname <> ALL (string_to_array(:'logins', ','))",
+    );
+    expect(stdin.indexOf("RAISE EXCEPTION")).toBeLessThan(
+      stdin.indexOf("REVOKE"),
+    );
+    // Reported changed only when an access list changed.
+    expect(t.register).toBe("database_access");
+    expect(t.changed_when).toBe(
+      "'P2PARTY DATABASE ACCESS CHANGED' in database_access.stdout",
+    );
+    expect(stdin).toContain(
+      "\\if :changed\n\\echo P2PARTY DATABASE ACCESS CHANGED\n\\endif",
+    );
+  });
+
+  test("every login a playbook creates owns its database or is listed", () => {
+    const created = new Set<string>();
+    for (const file of trackedAnsible("", [".yml", ".yaml", ".j2"]))
+      for (const [, role] of readAnsible(file).matchAll(
+        /CREATE ROLE ([a-z_][a-z0-9_]*)/g,
+      ))
+        created.add(role!);
+    expect([...created].sort()).toEqual(logins);
+    // The others: the production database's owner, the one login the
+    // postgresql_user module makes, and the owners of tasks/owned-database.yml.
+    const users = trackedAnsible("playbooks/").flatMap((file) =>
+      (Bun.YAML.parse(readAnsible(file)) as Partial<Play>[]).flatMap((p) =>
+        flatten(p.tasks ?? [])
+          .map(
+            (t) =>
+              (t as unknown as Raw)["community.postgresql.postgresql_user"],
+          )
+          .filter((args) => args !== undefined)
+          .map((args) => `${file}: ${String((args as Raw).name)}`),
+      ),
+    );
+    expect(users).toEqual([
+      "playbooks/install-postgres.yml: {{ vault_postgres_user }}",
+    ]);
+    expect(installPostgres).toContain('owner: "{{ vault_postgres_user }}"');
+    expect(readAnsible("tasks/owned-database.yml")).toContain(
+      "CREATE DATABASE %I OWNER %I', :'owned', :'owned'",
+    );
+  });
+
+  test("the dedicated owners may hold 8 connections each, set by the task that creates them", () => {
+    const owned = taskFile("tasks/owned-database.yml");
+    expect(owned.length).toBe(1);
+    const { argv, stdin } = command(owned[0]!);
+    expect(argv).toContain("limit={{ owned_database_connection_limit | int }}");
+    expect(stdin).toContain("SELECT 1 / (:limit > 0)::int;");
+    expect(stdin).toContain(
+      "CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION CONNECTION LIMIT %s', :'owned', :limit)",
+    );
+    // On every run, so a login made before the limit gets it too.
+    expect(stdin).toContain(
+      "ALTER ROLE :\"owned\" CONNECTION LIMIT :limit PASSWORD '{{ owned_database_password }}';",
+    );
+    expect(stdin).toContain('REVOKE ALL ON DATABASE :"owned" FROM PUBLIC;');
+    expect(stdin).toContain('GRANT CONNECT ON DATABASE :"owned" TO :"owned";');
+    // The staging server's and the Hazel replica's.
+    const { staging } = Bun.YAML.parse(productionVars) as {
+      staging: { connection_limit: number };
+    };
+    expect(staging.connection_limit).toBe(8);
+    const stagingImport = task(
+      playWithTask(
+        readAnsible("playbooks/staging.yml"),
+        "Create the staging database and its owner",
+      ),
+      "Create the staging database and its owner",
+    ) as unknown as Raw;
+    expect((stagingImport.vars as Raw).owned_database_connection_limit).toBe(
+      "{{ staging.connection_limit }}",
+    );
+    const replica = taskFile("tasks/hazel-replica-database.yml").find(
+      (t) =>
+        t.name === "Create the second ledger database with a dedicated owner",
+    )!;
+    expect((replica.vars as Raw).owned_database_connection_limit).toBe(8);
+  });
+
+  test("every playbook that creates a login applies it after, before the login's service starts", () => {
+    const importers = trackedAnsible("playbooks/").filter((file) =>
+      readAnsible(file).includes(accessFile),
+    );
+    expect(importers.sort()).toEqual([
+      "playbooks/hosted-relay.yml",
+      "playbooks/install-postgres.yml",
+      "playbooks/rendezvous.yml",
+      "playbooks/staging.yml",
+    ]);
+    const order = (
+      file: string,
+      created: string,
+      applied: string,
+      started: string[],
+    ) => {
+      const play = playWithTask(readAnsible(file), applied);
+      const t = task(play, applied) as unknown as Raw;
+      expect(t["ansible.builtin.import_tasks"]).toBe(accessFile);
+      expect(position(play, created)).toBeLessThan(position(play, applied));
+      for (const start of started)
+        expect(position(play, applied)).toBeLessThan(position(play, start));
+      return t;
+    };
+    order(
+      "playbooks/staging.yml",
+      "Create the staging database and its owner",
+      "Keep the staging login out of the production databases",
+      [
+        "Validate the staging environment as the staging account",
+        "Apply the commit's migrations to the staging database",
+        "Start the staging server on the new release",
+      ],
+    );
+    order(
+      "playbooks/rendezvous.yml",
+      "Provision the separate Hazel replica database and its restricted login",
+      "Let the introduction logins connect, and no login that is not named",
+      [
+        "Apply only the changed paid worker configuration",
+        "Start and verify the configured integrated server workers",
+        "Start local native verification on the second database",
+      ],
+    );
+    order(
+      "playbooks/rendezvous.yml",
+      "Provision booking credentials and role-specific database rights",
+      "Let the introduction logins connect, and no login that is not named",
+      [],
+    );
+    order(
+      "playbooks/hosted-relay.yml",
+      "Give the relay its grant schema and only a boolean seat check",
+      "Let the relay's login connect, and no login that is not named",
+      ["Select and start the supervised owner"],
+    );
+    // Alone, with --tags database_access.
+    const alone = order(
+      "playbooks/install-postgres.yml",
+      "Create database",
+      "Let each database admit only the logins that use it",
+      [],
+    );
+    expect(alone.tags).toEqual(["database_access"]);
+    const section = deployReadme
+      .slice(deployReadme.indexOf("## Database access"))
+      .replace(/\s+/g, " ");
+    expect(section).toContain(
+      "ansible-playbook playbooks/install-postgres.yml --tags database_access",
+    );
+    expect(section).toContain(
+      "**Safe to run while production serves.** The task changes privileges only, in one transaction. PostgreSQL checks CONNECT when a session starts and never again",
+    );
+    expect(section).toContain(
+      "`install-postgres.yml`, `rendezvous.yml`, `hosted-relay.yml` and `staging.yml`",
+    );
+  });
+});

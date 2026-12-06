@@ -236,6 +236,10 @@
               vars:
                 owned_database: "{{ staging.database }}"
                 owned_database_password: "{{ staging_database_password.content | b64decode | trim }}"
+                owned_database_connection_limit: "{{ staging.connection_limit }}"
+
+            - name: Keep the staging login out of the production databases
+              ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/database-access.yml"
 
             - ansible.builtin.set_fact:
                 staging_database_url: >-

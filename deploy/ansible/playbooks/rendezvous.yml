@@ -105,6 +105,8 @@
     - name: Provision the separate Hazel replica database and its restricted login
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/hazel-replica-database.yml"
       when: with_hazel
+    - name: Let the introduction logins connect, and no login that is not named
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/database-access.yml"
     - name: Install only public receiving commitments
       ansible.builtin.copy:
         src: "{{ receiver_file }}"

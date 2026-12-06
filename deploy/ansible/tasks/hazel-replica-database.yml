@@ -16,6 +16,9 @@
   vars:
     owned_database: "{{ replica_database }}"
     owned_database_password: "{{ replica_password.content | b64decode | trim }}"
+    # The replica's pool holds 4 (src/ledger/store.ts), and a checkpoint's
+    # replay on the host (src/ledger/verifyPeer.ts) 4 more.
+    owned_database_connection_limit: 8
 - name: Configure the replica with its own credentials and shared native rules
   ansible.builtin.template:
     src: "{{ playbook_dir }}/../templates/hazel-replica.env.j2"

@@ -64,7 +64,9 @@ database:
   # then distributes only the public CA certificate over authenticated SSH.
   ssl_mode: verify-full
   ssl_root_cert: /etc/p2party/postgres-ca.crt
-  # Server-side ceiling, set by install-postgres.yml.
+  # Server-side ceiling, set by install-postgres.yml. The Hazel replica's and
+  # the staging server's logins may hold at most 8 of them each
+  # (tasks/owned-database.yml).
   max_connections: 100
   # Each signaling worker's request pool. A worker also holds one routing
   # (LISTEN) and one lease connection, and four more with the ledger role:
@@ -113,6 +115,13 @@ staging:
   port: 5960
   user: p2party-staging
   database: p2party_staging
+  # The most connections its database login may hold at once
+  # (tasks/owned-database.yml), so that staging cannot use up the
+  # max_connections production shares: the server's pool of 4
+  # (templates/staging.env.j2) and its door channel, the routing and lease
+  # connections of a commit from before the cutover, and the one the
+  # migration opens while the server still runs.
+  connection_limit: 8
   # Root-owned: the release (binary, Prisma schema and migrations), and the
   # environment with the database password and door secret.
   release_root: /opt/p2party-staging

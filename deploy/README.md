@@ -759,8 +759,10 @@ signaling host, at `https://staging.p2party.com`, for trying a release from a
 phone, on its mobile network, before it ships. It runs beside production and
 apart from it: its own account (`p2party-staging`), unit
 (`p2party-staging.service`), loopback port (5960), database
-(`p2party_staging`, on the database host, owned by a login of its own), door
-secret (made on the host, not in the vault), state directory and Caddy site.
+(`p2party_staging`, on the database host, owned by a login of its own that may
+hold 8 connections and connect to no other database: [Database
+access](#database-access)), door secret (made on the host, not in the vault),
+state directory and Caddy site.
 It shares two things with production. It signs with a copy of the operator's
 one key ([One operator key](#one-operator-key)), so that the invitations the
 staging site makes find their doors at the staging server. And its door
@@ -804,7 +806,8 @@ relay host runs 0.12.2 or later:
    (Ansible's `tempfile`, mode 0700, in this machine's temporary directory,
    never a fixed path another user could make first), builds its Linux binary
    there with the pinned Bun, and on the signaling host creates the account and
-   the database, copies the operator key, installs the release, applies the
+   the database, applies [Database access](#database-access) to every
+   database, copies the operator key, installs the release, applies the
    commit's migrations with the Prisma CLI that `deploy.yml` installed
    (refusing if its release differs from the commit's), starts the unit and
    installs the Caddy site. It then reads `https://staging.p2party.com/health`
@@ -891,6 +894,57 @@ explicit and requires protected operational backups of the CA key.
 The first rollout changes database TLS configuration and may restart PostgreSQL.
 Schedule that rollout accordingly. Local development uses the explicit
 `sslmode=disable` URL in `.env.example`; production must retain verified TLS.
+
+## Database access
+
+Every service logs in to PostgreSQL with a login of its own, and `pg_hba.conf`
+lets any login on the private network try any database. Which database a
+login may open is decided by the CONNECT privilege, which
+`tasks/database-access.yml` sets for the whole cluster:
+
+| Database                              | Logins that may connect                                                                                                                                                                                                                            |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vault_postgres_db_name` (production) | its owner `vault_postgres_user` (the signaling workers, their ledger and the migrations), `p2party_rendezvous` (the introduction workers), `p2party_rendezvous_paid` (the first signaling worker's paid introductions), `p2party_turn` (the relay) |
+| `p2party_hazel_validator2`            | its owner, the Hazel replica                                                                                                                                                                                                                       |
+| `p2party_staging`                     | its owner, the [staging](#staging) server                                                                                                                                                                                                          |
+| `postgres`, `template1`               | superusers only                                                                                                                                                                                                                                    |
+
+PUBLIC holds neither CONNECT nor TEMPORARY on any database, so a login that is
+not listed for a database, such as the staging server's or the replica's for
+the production database, can neither connect to it nor create temporary
+tables or call functions there. No service creates temporary tables, so no
+login is granted TEMPORARY; an owner keeps its own. The replica's and the
+staging server's logins may also hold at most 8 connections each
+(`CONNECTION LIMIT`, set by `tasks/owned-database.yml` when it creates them
+and on every run): a staging build that leaks its pool stops at 8 and cannot
+use up the `max_connections` of 100 that production's signaling and
+introductions share. A new service login must be added to `database_logins`
+in the task, or the task refuses to run (below).
+
+**Which playbook applies it.** Every playbook that creates a login runs the
+task right after it does, before the service that logs in with it starts:
+`install-postgres.yml`, `rendezvous.yml`, `hosted-relay.yml` and `staging.yml`.
+The first `staging.yml` run therefore applies it to production before the
+staging server starts. To apply it to production alone, from `deploy/ansible`
+with the production inventory and vault:
+
+```bash
+ansible-playbook playbooks/install-postgres.yml --tags database_access
+```
+
+That runs this machine's toolchain check and the one task. Every other task of
+the playbook is skipped (its plays still gather facts), and PostgreSQL is not
+restarted.
+
+**Safe to run while production serves.** The task changes privileges only, in
+one transaction. PostgreSQL checks CONNECT when a session starts and never
+again, so every session open at the time keeps working, even one whose login
+loses access, and the listed logins open new ones as before. A connection
+limit refuses new connections above it and closes none. Run again, the task
+changes nothing and reports ok. Before it changes anything, it refuses, naming
+them, when a login that can log in owns no database and is not listed, since
+that login could connect to nothing afterwards: list it in `database_logins`
+if a service uses it, or make it `NOLOGIN`.
 
 ## Frontend response headers
 

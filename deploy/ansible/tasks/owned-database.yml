@@ -1,9 +1,14 @@
 ---
 # On the database host: a database of its own, owned_database, and a login of
 # the same name that owns it and may do nothing else, with the password
-# owned_database_password. Run again, it changes only the password. Used for
-# the Hazel replica (tasks/hazel-replica-database.yml) and the staging server
-# (playbooks/staging.yml).
+# owned_database_password and at most owned_database_connection_limit
+# connections at once (required, a positive integer), so that it cannot use
+# up the max_connections the production services share. Only that login may
+# connect to the database. Run again, it sets the password and the limit and
+# changes nothing else; a lower limit refuses new connections and closes none.
+# Used for the Hazel replica (tasks/hazel-replica-database.yml) and the
+# staging server (playbooks/staging.yml). tasks/database-access.yml keeps the
+# login out of every other database.
 - name: Create a database with a dedicated owner
   ansible.builtin.command:
     argv:
@@ -22,9 +27,12 @@
         postgres,
         -v,
         "owned={{ owned_database }}",
+        -v,
+        "limit={{ owned_database_connection_limit | int }}",
       ]
     stdin: |
-      SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', :'owned')
+      SELECT 1 / (:limit > 0)::int;
+      SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION CONNECTION LIMIT %s', :'owned', :limit)
         WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname=:'owned')
       \gexec
       SELECT 1 / (NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AND rolcanlogin AND NOT EXISTS
@@ -34,6 +42,7 @@
       \gexec
       SELECT 1 / (pg_get_userbyid(datdba)=:'owned')::int FROM pg_database WHERE datname=:'owned';
       REVOKE ALL ON DATABASE :"owned" FROM PUBLIC;
-      ALTER ROLE :"owned" PASSWORD '{{ owned_database_password }}';
+      GRANT CONNECT ON DATABASE :"owned" TO :"owned";
+      ALTER ROLE :"owned" CONNECTION LIMIT :limit PASSWORD '{{ owned_database_password }}';
   delegate_to: "{{ groups['databases_production'][0] }}"
   no_log: true

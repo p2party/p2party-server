@@ -95,6 +95,12 @@
         owner: "{{ vault_postgres_user }}"
         state: present
 
+    # Also alone, while production serves: --tags database_access
+    # (deploy/README.md, "Database access").
+    - name: Let each database admit only the logins that use it
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/database-access.yml"
+      tags: [database_access]
+
     - name: Display completion message
       debug:
         msg: |
