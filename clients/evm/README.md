@@ -6,10 +6,10 @@ This testnet package connects an ethers `BrowserProvider` or a viem `custom` tra
 
 ## Install
 
-Depend on the exact version from npm. npm records the tarball's SHA-512 integrity in your lockfile.
+Depend on the exact version from npm: `--save-exact` keeps npm from writing a range. npm records the tarball's SHA-512 integrity in your lockfile.
 
 ```sh
-npm install @p2party/ledger-client@0.7.2-testnet.2
+npm install @p2party/ledger-client@0.7.2-testnet.2 --save-exact
 ```
 
 Each version is also a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the same tarball as npm and its SHA-512 checksum in the `sha512sum` format. GitHub Actions packs the tarball once from the tag and hands the same bytes to both. To check that npm serves GitHub's tarball, compare npm's integrity with the checksum file. The second command prints the file's SHA-512 in npm's form, and both lines must be equal.

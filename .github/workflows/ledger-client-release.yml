@@ -114,7 +114,7 @@ jobs:
           ' CHANGELOG.md > "$notes"
           grep -q '[^[:space:]]' "$notes"
           {
-            printf '\n## Install\n\n```sh\nnpm install @p2party/ledger-client@%s\n```\n\n' "$VERSION"
+            printf '\n## Install\n\n```sh\nnpm install @p2party/ledger-client@%s --save-exact\n```\n\n' "$VERSION"
             printf 'npm and this release carry the same tarball. SHA-512 of `p2party-ledger-client-%s.tgz`: `%s`\n\n' "$VERSION" "$SHA512"
             printf 'Full notes: [clients/evm/CHANGELOG.md](%s/%s/blob/%s/clients/evm/CHANGELOG.md)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
           } >> "$notes"

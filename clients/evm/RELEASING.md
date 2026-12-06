@@ -4,13 +4,13 @@
 
 ## What a release is
 
-| Part           | Form                                                                                                                                                                                        |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Version        | `version` in `package.json`, for example `0.7.2-testnet.2`. The `-testnet.<n>` suffix counts builds of the same version.                                                                    |
-| Tag            | `ledger-client-v<version>`, annotated, on the commit that sets the version. Only the owner can push it.                                                                                     |
-| npm            | `@p2party/ledger-client@<version>`, public, under the dist-tag `latest`, with provenance from the release workflow.                                                                         |
-| GitHub release | `Ledger client <version>`, never marked latest. Exactly two assets: `p2party-ledger-client-<version>.tgz` and `p2party-ledger-client-<version>.tgz.sha512` (`sha512sum` format).            |
-| Install        | `npm install @p2party/ledger-client@<version>`, or the asset URL `https://github.com/p2party/p2party-server/releases/download/ledger-client-v<version>/p2party-ledger-client-<version>.tgz` |
+| Part           | Form                                                                                                                                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Version        | `version` in `package.json`, for example `0.7.2-testnet.2`. The `-testnet.<n>` suffix counts builds of the same version.                                                                                 |
+| Tag            | `ledger-client-v<version>`, annotated, on the commit that sets the version. Only the owner can push it.                                                                                                  |
+| npm            | `@p2party/ledger-client@<version>`, public, under the dist-tag `latest`, with provenance from the release workflow.                                                                                      |
+| GitHub release | `Ledger client <version>`, never marked latest. Exactly two assets: `p2party-ledger-client-<version>.tgz` and `p2party-ledger-client-<version>.tgz.sha512` (`sha512sum` format).                         |
+| Install        | `npm install @p2party/ledger-client@<version> --save-exact`, or the asset URL `https://github.com/p2party/p2party-server/releases/download/ledger-client-v<version>/p2party-ledger-client-<version>.tgz` |
 
 Raise the build number when the executable code is unchanged and only the packaging or documentation differ. Raise the patch, minor or major version for a code change, following the changelog's notes on breaking changes.
 

@@ -118,6 +118,6 @@ Packed $name $version from commit $commit.
 Release: tag $tag at $commit and push the tag. GitHub Actions packs it
 again, creates the GitHub release and stages the same tarball on npm for
 approval (RELEASING.md). Install:
-  npm install $name@$version
+  npm install $name@$version --save-exact
   $url
 EOF
