@@ -11,6 +11,7 @@ The same code as 0.7.2-testnet.1, and the first version on npm.
 - Install it with `npm install @p2party/ledger-client@0.7.2-testnet.2`. Installing from npm needs no `allow-remote` setting. Packages that use the client depend on its exact npm version.
 - npm and the GitHub release carry the identical tarball: npm's `dist.integrity` is the SHA-512 in the `.sha512` file on GitHub, in base64. The README shows how to compare them.
 - `package.json` no longer marks the package private, which made npm refuse 0.7.2-testnet.1, and publishes it with public access.
+- GitHub Actions packs each version from its tag, creates its GitHub release and stages the same tarball on npm with provenance. The owner approves each version on npm with two-factor authentication.
 - To check a rebuild against a release, the README compares the uncompressed tarballs. The compressed bytes depend on the zlib in the Node build that packs them: the same contents packed with Homebrew's Node 26.14.0, which uses the system zlib, and with an official Node build differ after gzip.
 
 ## [0.7.2-testnet.1] - 2026-12-06

@@ -12,7 +12,7 @@ Depend on the exact version from npm. npm records the tarball's SHA-512 integrit
 npm install @p2party/ledger-client@0.7.2-testnet.2
 ```
 
-Each version is also a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the same tarball as npm and its SHA-512 checksum in the `sha512sum` format. To check that npm serves GitHub's tarball, compare npm's integrity with the checksum file. The second command prints the file's SHA-512 in npm's form, and both lines must be equal.
+Each version is also a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the same tarball as npm and its SHA-512 checksum in the `sha512sum` format. GitHub Actions packs the tarball once from the tag and hands the same bytes to both. To check that npm serves GitHub's tarball, compare npm's integrity with the checksum file. The second command prints the file's SHA-512 in npm's form, and both lines must be equal.
 
 ```sh
 v=0.7.2-testnet.2

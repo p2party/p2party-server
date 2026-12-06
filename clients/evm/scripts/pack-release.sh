@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pack @p2party/ledger-client for its GitHub release.
+# Pack @p2party/ledger-client for npm and its GitHub release. The release
+# workflow, .github/workflows/ledger-client-release.yml, runs it on the tag.
 #
 # Usage: npm run release:pack [-- OUTPUT_DIRECTORY]
 #
@@ -114,7 +115,9 @@ Packed $name $version from commit $commit.
   $out/$file.sha512
   SHA-512 $(cut -d' ' -f1 "$out/$file.sha512")
 
-Release: tag $tag at $commit, then attach both files to the GitHub release
-of that tag. Install URL:
+Release: tag $tag at $commit and push the tag. GitHub Actions packs it
+again, creates the GitHub release and stages the same tarball on npm for
+approval (RELEASING.md). Install:
+  npm install $name@$version
   $url
 EOF

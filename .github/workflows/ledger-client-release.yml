@@ -1,0 +1,261 @@
+name: ledger-client-release
+
+# Releases @p2party/ledger-client from clients/evm when its tag,
+# ledger-client-v<version>, is pushed. A tag ruleset lets only the owner
+# create, move or delete such tags; this workflow never creates one.
+# Steps and repository settings: clients/evm/RELEASING.md.
+#
+# Who can write what:
+# - build (contents: read, no secrets) is the only job that runs the client's
+#   code or its development dependencies. release:pack installs them with
+#   npm ci, then builds, tests, packs and checks the client from the tag. The
+#   step that packs records the tarball's SHA-512; after it only awk and printf
+#   run, to write the release notes. The job hands on only the tarball, its
+#   .sha512 and the notes.
+# - github-release (contents: write) creates the GitHub release with the
+#   tarball and its .sha512.
+# - npm (environment npm, id-token: write) stages the same tarball on npm
+#   through trusted publishing, which npm lets this workflow use for staging
+#   only. The owner approves each staged version on npm with 2FA.
+# The two publishing jobs check out nothing and install no package, so no
+# code from this repository or its dependencies runs where the job token can
+# write or an npm token can be minted. Each checks the tarball against the
+# digest the build recorded, its .sha512 and the tag before using it. npm and
+# the GitHub release therefore carry the identical bytes.
+#
+# Re-running a failed job is safe. Releases are immutable: github-release
+# succeeds without change when the release already holds exactly these two
+# files, and fails when it holds anything else. npm succeeds without staging
+# when npm already has this version with this tarball's integrity, and fails
+# when npm's differs.
+on:
+  push:
+    tags:
+      - "ledger-client-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ledger-client-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "26.14.0"
+  NPM_VERSION: "12.2.3"
+
+jobs:
+  build:
+    name: Build and check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      sha512: ${{ steps.pack.outputs.sha512 }}
+
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - &install-npm
+        name: Install the pinned npm
+        run: |
+          set -euo pipefail
+          npm install --global --ignore-scripts "npm@${NPM_VERSION}"
+          test "$(node --version)" = "v${NODE_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
+
+      - name: Check that the tag names this version
+        id: tag
+        working-directory: clients/evm
+        run: |
+          set -euo pipefail
+          version="$(jq -er .version package.json)"
+          test "$GITHUB_REF_NAME" = "ledger-client-v${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # release:pack runs every check before it packs, and nothing that runs
+      # after it in this job is package code.
+      - name: Pack, test and check the client
+        id: pack
+        working-directory: clients/evm
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm run release:pack -- "$RUNNER_TEMP/release"
+          digest="$(sha512sum "$RUNNER_TEMP/release/p2party-ledger-client-${VERSION}.tgz" | cut -d ' ' -f 1)"
+          echo "sha512=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the release notes from the changelog
+        working-directory: clients/evm
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          SHA512: ${{ steps.pack.outputs.sha512 }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release/release-notes.md"
+          # The version's section, without the blank lines around it.
+          awk -v heading="## [${VERSION}]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^[[:space:]]*$/ { if (started) blank++; next }
+            found { for (; blank > 0; blank--) print ""; started = 1; print }
+          ' CHANGELOG.md > "$notes"
+          grep -q '[^[:space:]]' "$notes"
+          {
+            printf '\n## Install\n\n```sh\nnpm install @p2party/ledger-client@%s\n```\n\n' "$VERSION"
+            printf 'npm and this release carry the same tarball. SHA-512 of `p2party-ledger-client-%s.tgz`: `%s`\n\n' "$VERSION" "$SHA512"
+            printf 'Full notes: [clients/evm/CHANGELOG.md](%s/%s/blob/%s/clients/evm/CHANGELOG.md)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+          } >> "$notes"
+
+      - name: Hand on the tarball, its checksum and the notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ledger-client
+          path: |
+            ${{ runner.temp }}/release/p2party-ledger-client-${{ steps.tag.outputs.version }}.tgz
+            ${{ runner.temp }}/release/p2party-ledger-client-${{ steps.tag.outputs.version }}.tgz.sha512
+            ${{ runner.temp }}/release/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  github-release:
+    name: GitHub release
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env: &handed-on
+      VERSION: ${{ needs.build.outputs.version }}
+      PACKED_SHA512: ${{ needs.build.outputs.sha512 }}
+
+    steps:
+      - &download
+        name: Download the tarball, its checksum and the notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ledger-client
+          path: release
+
+      # The tarball must be the one the build packed: the digest it recorded,
+      # the one its .sha512 gives, and the package and version the tag names.
+      - &check
+        name: Check the tarball, its checksum and the tag
+        working-directory: release
+        run: |
+          set -euo pipefail
+          file="p2party-ledger-client-${VERSION}.tgz"
+          test "$(ls -A | LC_ALL=C sort | tr '\n' ' ')" = "${file} ${file}.sha512 release-notes.md "
+          test -n "$PACKED_SHA512"
+          test "$(sha512sum "$file" | cut -d ' ' -f 1)" = "$PACKED_SHA512"
+          sha512sum --check --strict "${file}.sha512"
+          manifest="$(tar -xzOf "$file" package/package.json)"
+          test "$(jq -er .name <<<"$manifest")" = "@p2party/ledger-client"
+          test "$(jq -er .version <<<"$manifest")" = "$VERSION"
+          test "$GITHUB_REF_NAME" = "ledger-client-v${VERSION}"
+
+      - name: Create the GitHub release, or confirm the one that exists
+        working-directory: release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file="p2party-ledger-client-${VERSION}.tgz"
+          status="$(gh api --include "repos/${GH_REPO}/releases/tags/${GITHUB_REF_NAME}" 2>/dev/null | head -n 1 || true)"
+          case "$status" in
+            *" 404 "*)
+              gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
+                --title "Ledger client ${VERSION}" --notes-file release-notes.md \
+                "$file" "${file}.sha512"
+              ;;
+            *" 200 "*)
+              echo "The GitHub release ${GITHUB_REF_NAME} exists; checking its files."
+              ;;
+            *)
+              echo "::error::Could not read the GitHub release ${GITHUB_REF_NAME}: ${status:-no response}"
+              exit 1
+              ;;
+          esac
+          # A published release cannot gain or swap files, so one holding
+          # anything but these two files is a failure, never a repair.
+          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '[.assets[].name] | sort | join(" ")')"
+          if [[ $assets != "${file} ${file}.sha512" ]]; then
+            echo "::error::The GitHub release ${GITHUB_REF_NAME} holds '${assets}', not ${file} and its .sha512"
+            exit 1
+          fi
+          published="$(mktemp -d)"
+          gh release download "$GITHUB_REF_NAME" --dir "$published"
+          for asset in "$file" "${file}.sha512"; do
+            if ! cmp -s "$asset" "${published}/${asset}"; then
+              echo "::error::The GitHub release's ${asset} differs from the one this build packed"
+              exit 1
+            fi
+          done
+          echo "The GitHub release ${GITHUB_REF_NAME} holds exactly this tarball and its .sha512."
+
+  npm:
+    name: npm (staged for approval)
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env: *handed-on
+
+    steps:
+      - *download
+      - *check
+
+      - name: Set up Node for the npm registry
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - *install-npm
+
+      # Every version of this package is a testnet build, a prerelease that
+      # npm stages only with an explicit dist-tag. A staged version is not
+      # visible to npm view: re-running before the owner approves or rejects
+      # it fails at staging, because the version is taken.
+      - name: Stage the tarball on npm, or confirm the version npm has
+        working-directory: release
+        run: |
+          set -euo pipefail
+          file="p2party-ledger-client-${VERSION}.tgz"
+          spec="@p2party/ledger-client@${VERSION}"
+          integrity="sha512-$(node -p 'Uint8Array.fromHex(process.argv[1]).toBase64()' "$PACKED_SHA512")"
+          if view="$(npm view --json "$spec" dist.integrity 2>/dev/null)"; then
+            published="$(jq -r 'if type == "array" then .[] else . end' <<<"$view")"
+          elif [[ "$(jq -r '.error.code? // empty' <<<"$view" 2>/dev/null)" == E404 ]]; then
+            published=""
+          else
+            printf '%s\n' "$view" >&2
+            echo "::error::Could not read ${spec} from npm"
+            exit 1
+          fi
+          if [[ -z $published ]]; then
+            echo "npm has no ${spec}; staging this tarball, ${integrity}."
+            npm stage publish "./${file}" --tag latest --provenance
+          elif [[ $published == "$integrity" ]]; then
+            echo "npm already has ${spec} with this tarball's integrity, ${integrity}; nothing to stage."
+          else
+            echo "::error::npm has ${spec} with integrity ${published}, but this tarball's is ${integrity}"
+            exit 1
+          fi
