@@ -1,12 +1,39 @@
 # Native ledger client for ethers and viem
 
-Hazel (formerly Testnet 1) supports native transfers in ethers and viem. From height 4, call `signPaymentV2` for an unspent input of any age and either generation of public receive request. The signature proves control of the stored input and authorizes the recipient in one transaction. [Consensus rules and upgrade references](https://p2party.com/protocol/#testnet-1-upgrade-at-height-4)
+The public testnet supports native transfers in ethers and viem. From height 4, call `signPaymentV2` for an unspent input of any age and either generation of public receive request. The signature proves control of the stored input and authorizes the recipient in one transaction. [Consensus rules and upgrade references](https://p2party.com/protocol/#testnet-1-upgrade-at-height-4)
 
 This testnet package connects an ethers `BrowserProvider` or a viem `custom` transport to the validator's HTTPS `/rpc` endpoint. A balance is the integer weight of a whole native unit. The owner supplies a signature suite and a full 64-byte commitment. Each receive commitment can hold one unit once over its lifetime.
 
-## Install and connect
+## Install from a GitHub release
 
-For a funded network that advertises `payoutHeight` and `maxPayoutOutputs`, use `signPayout` with the independently pinned chain ID and genesis hash. Supply an unspent input, one fresh receive commitment and positive integer weight per recipient, the anticipated inclusion height, expiry height, signer and receive nonce. The signed list can include a change output. Submit the result through `demos_sendRawTransfer`. A recipient can use `demos_listUnspent` with their own commitment, or recover their unit ID from the verified receipt and its zero-based index with `payoutOutputId`. Hazel uses `signPaymentV2`. [Wire format, byte sizes and database tests](https://p2party.com/protocol/#paying-a-thousand-recipients)
+Each version of the client is a GitHub release of this repository, tagged `ledger-client-v<version>`. It carries the npm tarball and its SHA-512 checksum. Depend on the exact version's tarball URL. npm records the tarball's SHA-512 integrity in your lockfile.
+
+```sh
+npm install https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.1-testnet.2/p2party-ledger-client-0.7.1-testnet.2.tgz
+```
+
+To check the checksum yourself, download both files, verify the tarball and install the local copy. Without `sha512sum`, use `shasum -a 512 -c` on the same file.
+
+```sh
+base=https://github.com/p2party/p2party-server/releases/download/ledger-client-v0.7.1-testnet.2
+curl -fsSLO "$base/p2party-ledger-client-0.7.1-testnet.2.tgz"
+curl -fsSLO "$base/p2party-ledger-client-0.7.1-testnet.2.tgz.sha512"
+sha512sum --check --strict p2party-ledger-client-0.7.1-testnet.2.tgz.sha512
+npm install ./p2party-ledger-client-0.7.1-testnet.2.tgz
+```
+
+| Import                           | Contents                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------- |
+| `@p2party/ledger-client`         | Transport, wire codecs and signing for ethers and viem, in browsers and Node. |
+| `@p2party/ledger-client/node`    | `nodeSigner` for a Node 26 post-quantum signing key.                          |
+| `@p2party/ledger-client/receipt` | `verifyLogInclusion`, the compiled SHA-512 receipt verifier.                  |
+| `@p2party/ledger-client/crypto`  | The compiled wallet primitives: hashes, keys and signatures.                  |
+
+Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The `/node` signer needs OpenSSL support in Node 26 for the selected post-quantum algorithm. The source of a release is this directory at its tag. Check out the tag and run `npm run release:pack` here with Node 26 and npm 12 to rebuild the tarball and compare its SHA-512. Versions up to 0.7.0-testnet.1 were downloads on p2party.com. [Changes in each version](CHANGELOG.md)
+
+## Connect
+
+For a funded network that advertises `payoutHeight` and `maxPayoutOutputs`, use `signPayout` with the independently pinned chain ID and genesis hash. Supply an unspent input, one fresh receive commitment and positive integer weight per recipient, the anticipated inclusion height, expiry height, signer and receive nonce. The signed list can include a change output. Submit the result through `demos_sendRawTransfer`. A recipient can use `demos_listUnspent` with their own commitment, or recover their unit ID from the verified receipt and its zero-based index with `payoutOutputId`. The public testnet uses `signPaymentV2`. [Wire format, byte sizes and database tests](https://p2party.com/protocol/#paying-a-thousand-recipients)
 
 A new funded genesis may advertise `payoutWireBytes`. Pin the profile with the network's genesis fingerprint and pass it to `payoutCapacity(signer.suite, payoutWireBytes)` and `signPayout`. For a larger list use the async generator `signPayoutSeries`. It checks the recipient commitments, amounts, funding and earliest feasible expiry, then carries the balance between payments. A transaction settles every credit in that envelope together. Earlier envelopes stay settled if a later one expires.
 
@@ -51,16 +78,7 @@ const id = await provider.send("demos_sendRawTransfer", [wire]);
 const aliceUnit = await provider.send("demos_getUnit", [payoutOutputId(id, 0)]);
 ```
 
-Download the [versioned npm tarball](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1.tgz) and [SHA-256 checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1.tgz.sha256) from p2party.com. With both files in your working directory, verify and install the archive.
-
-```sh
-shasum -a 256 -c p2party-ledger-client-0.7.0-testnet.1.tgz.sha256
-npm install ./p2party-ledger-client-0.7.0-testnet.1.tgz
-```
-
-The [source archive](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1-source.tar.gz) and its [checksum](https://p2party.com/downloads/testnet-1/p2party-ledger-client-0.7.0-testnet.1-source.tar.gz.sha256) contain the reviewed wallet source. For a source build, extract the archive and run `npm ci` and `npm pack` from this directory with Node 26. Install the resulting tarball with the same `npm install` command. Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The package's main entry runs in browsers and Node. Its optional `/node` signer uses Node 26 with OpenSSL support for the selected post-quantum algorithm.
-
-Applications with an authenticated log root can import the same compiled SHA-512 inclusion verifier used by the validator wallet tests. Pass the certified log size, the zero-based receipt index, the 64-byte root, the 64-byte native move ID and the ordered sibling hashes. Authenticate the checkpoint under the expected chain and committee first. Check the recipient and amount against the signed payment before crediting it. Public Hazel still serves single-operator transfer history. [Quorum receipt methods and example](https://github.com/p2party/p2party-server/blob/3cb12ba06ba3f57ecccab78a9615ae6e192c99c8/tools/ordering/peer-network.md)
+Applications with an authenticated log root can import the same compiled SHA-512 inclusion verifier used by the validator wallet tests. Pass the certified log size, the zero-based receipt index, the 64-byte root, the 64-byte native move ID and the ordered sibling hashes. Authenticate the checkpoint under the expected chain and committee first. Check the recipient and amount against the signed payment before crediting it. The public testnet still serves single-operator transfer history. [Quorum receipt methods and example](https://github.com/p2party/p2party-server/blob/3cb12ba06ba3f57ecccab78a9615ae6e192c99c8/tools/ordering/peer-network.md)
 
 ```js
 import { verifyLogInclusion } from "@p2party/ledger-client/receipt";
@@ -70,7 +88,7 @@ if (!verifyLogInclusion(logSize, index, certifiedRoot, moveId, siblings)) {
 }
 ```
 
-The public, valueless testnet manifest is [genesis.json](https://p2party.com/downloads/testnet-1/genesis.json) ([SHA-256](https://p2party.com/downloads/testnet-1/genesis.json.sha256)). Its RPC URL is `https://signaling.p2party.com/rpc`, native chain ID is `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760`, and numeric provider ID is `1345474644` (`0x50325054`). Wallets should pin this pair before signing. Request a valueless unit from the public testnet operator using the steps below.
+The public, valueless testnet manifest is [genesis.json](https://p2party.com/downloads/testnet-1/genesis.json) ([SHA-512](https://p2party.com/downloads/testnet-1/genesis.json.sha512)). Its RPC URL is `https://signaling.p2party.com/rpc`, native chain ID is `0x09a0ffa8e6af6aeb11d26671c6c76648965d60509cc3b7a1a4b454b6ec73c760`, and numeric provider ID is `1345474644` (`0x50325054`). Wallets should pin this pair before signing. Request a valueless unit from the public testnet operator using the steps below.
 
 ```ts
 import { JsonRpcProvider } from "ethers";
@@ -161,7 +179,7 @@ import { nodeSigner } from "@p2party/ledger-client/node";
 
 const policy = await ethers.send("demos_getProtocol", []);
 if (!Object.entries(testnet1Upgrade).every(([k, v]) => policy?.[k] === v))
-  throw new Error("Unexpected Hazel upgrade rules");
+  throw new Error("Unexpected testnet upgrade rules");
 const input: Unit | null = await ethers.send("demos_getUnit", [myUnitId]);
 if (!input || input.spentHeight !== null)
   throw new Error("Choose an unspent unit");
@@ -219,7 +237,9 @@ The transport recomputes move and output IDs from the signed bytes. The height c
 
 ## Verify
 
-Run `npm test`. To exercise both real client libraries against the full local validator, install the server's dependencies, generate its Prisma client, set `P2PARTY_TEST_POSTGRES_URL` to the repository's isolated loopback PostgreSQL fixture and set `P2PARTY_TEST_LEDGER_VERIFIER` to the built `demos-ledger-verify` executable. Run `npm run test:validator` with Bun 1.4.5 and Node 26 on `PATH`. The test creates a fresh database and a valueless synthetic genesis, generates ephemeral PQ key pairs, submits both suites over `/rpc`, verifies receipts and balances, and removes the temporary database and public genesis.
+Run `npm test`. Before a release, `npm run release:pack` runs the same tests on a clean copy of the committed client and checks the package it builds. [Releasing the client](RELEASING.md)
+
+To exercise both real client libraries against the full local validator, install the server's dependencies, generate its Prisma client, set `P2PARTY_TEST_POSTGRES_URL` to the repository's isolated loopback PostgreSQL fixture and set `P2PARTY_TEST_LEDGER_VERIFIER` to the built `demos-ledger-verify` executable. Run `npm run test:validator` with Bun 1.4.5 and Node 26 on `PATH`. The test creates a fresh database and a valueless synthetic genesis, generates ephemeral PQ key pairs, submits both suites over `/rpc`, verifies receipts and balances, and removes the temporary database and public genesis.
 
 ## Outcomes and roadmap
 
@@ -233,8 +253,8 @@ The **P2PARTY** ticker denotes whole native units (zero decimal places). The wal
 
 | Suite ID | Signing key        | Legacy / v2 payment size | Network availability             |
 | -------- | ------------------ | -----------------------: | -------------------------------- |
-| 1        | ML-DSA-65          |      5,505 / 5,520 bytes | Public Testnet 1                 |
-| 2        | SLH-DSA-SHA2-192s  |    16,516 / 16,531 bytes | Public Testnet 1                 |
+| 1        | ML-DSA-65          |      5,505 / 5,520 bytes | Public testnet                   |
+| 2        | SLH-DSA-SHA2-192s  |    16,516 / 16,531 bytes | Public testnet                   |
 | 3        | ML-DSA-87          |      7,463 / 7,478 bytes | Explicitly enabled local genesis |
 | 4        | SLH-DSA-SHAKE-256s |    30,100 / 30,115 bytes | Explicitly enabled local genesis |
 

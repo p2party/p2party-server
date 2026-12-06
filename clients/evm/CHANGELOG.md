@@ -4,6 +4,16 @@ All notable changes to `@p2party/ledger-client` are documented here. The format 
 
 The client's source lives in the `p2party-server` repository, and the validators import that source directly. Each version is released on its own, as `p2party-ledger-client-<version>.tgz` and its SHA-512 checksum on the GitHub release tagged `ledger-client-v<version>`. The server's own releases do not carry the client. [How to install it](README.md#install-from-a-github-release)
 
+## [0.7.1-testnet.2] — unreleased
+
+The first release on GitHub. Its executable code is the same as 0.7.1-testnet.1, which was tagged but never offered as a download. Compared with 0.7.0-testnet.1, the last download on p2party.com, it has no runtime npm dependencies (see 0.7.1-testnet.1 below).
+
+- Install the package from its GitHub release URL. The checksum beside it is SHA-512 in the `sha512sum` format. The p2party.com downloads stop at 0.7.0-testnet.1.
+- The package carries this changelog.
+- `native.sha512` pins the SHA-512 of the two compiled WebAssembly files. They are the same bytes as in 0.7.0-testnet.1.
+- `native/build-wallet.sh` checks the OpenSSL source archive by SHA-512.
+- The README calls the network the testnet and links the genesis file's SHA-512 checksum; the SHA-256 link it gave no longer resolves.
+
 ## [0.7.1-testnet.1] — 2026-12-03
 
 The client uses native typed arrays for wire bytes and `TextEncoder` for signing contexts. It has no runtime npm dependencies. Node 26 and current browsers use the built-in hex methods. Older browsers keep strict hex parsing. The ledger wire format and EVM hashes are unchanged.
