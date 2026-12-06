@@ -88,6 +88,7 @@ test("relay advertisements distinguish account authentication from this operator
     RENDEZVOUS_ORIGINS: alpha + "," + beta,
     COTURN_URLS: "turn:alpha.example:53478",
     COTURN_SECRET: "example-secret".repeat(4),
+    P2PARTY_RELAY_ADDRESSES: "192.0.2.10",
   };
   for (const withIntro of [false, true]) {
     const enabled = new Set(withIntro ? ["introduce", "relay"] : ["relay"]);
@@ -353,6 +354,7 @@ test("an operator publishes origin-bound grants for its proxied relay without sh
       SIGNALING_HOST: new URL(gamma).host,
       RENDEZVOUS_ORIGINS: alpha + "," + beta,
       P2PARTY_PROXY_RELAY_URLS: urls,
+      P2PARTY_RELAY_ADDRESSES: "192.0.2.10,2001:DB8:0:0:0:0:0:10",
     };
     const config = directoryConfig(
       env,
@@ -366,6 +368,8 @@ test("an operator publishes origin-bound grants for its proxied relay without sh
       url: origin + "/service/relay-grant",
       urls: urls.split(","),
       grants: origin === alpha ? ["account", "local-seat"] : ["account"],
+      // Written in their canonical forms.
+      addresses: ["192.0.2.10", "2001:db8::10"],
     });
     expect(() =>
       directoryConfig(
@@ -379,4 +383,95 @@ test("an operator publishes origin-bound grants for its proxied relay without sh
   expect(() =>
     turnSettings({ P2PARTY_RELAY_LOCAL_SEAT_ORIGIN: alpha }, new Set()),
   ).toThrow();
+});
+
+test("an advertised relay names its public addresses, each in its one canonical form", () => {
+  const key = generateKeyPairSync("ed25519");
+  const env = {
+    P2PARTY_ORIGIN: alpha,
+    SIGNALING_HOST: new URL(alpha).host,
+    P2PARTY_PROXY_RELAY_URLS: "turn:ice.example:53478?transport=udp",
+  };
+  const roles = new Set(["signal"]);
+  for (const missing of [undefined, "", " , "])
+    expect(() =>
+      directoryConfig(
+        { ...env, P2PARTY_RELAY_ADDRESSES: missing },
+        roles,
+        undefined,
+        undefined,
+      ),
+    ).toThrow("P2PARTY_RELAY_ADDRESSES");
+  for (const invalid of [
+    "relay.example",
+    "192.0.2.10,192.0.2.10",
+    "2001:db8::10,2001:DB8::10",
+    "fe80::1%eth0",
+    "::ffff:192.0.2.10",
+    "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5",
+  ])
+    expect(() =>
+      directoryConfig(
+        { ...env, P2PARTY_RELAY_ADDRESSES: invalid },
+        roles,
+        undefined,
+        undefined,
+      ),
+    ).toThrow("P2PARTY_RELAY_ADDRESSES");
+  const config = directoryConfig(
+    { ...env, P2PARTY_RELAY_ADDRESSES: " 192.0.2.10 , 2001:0DB8:0000::0010 " },
+    roles,
+    undefined,
+    undefined,
+  )!;
+  expect(config.roles.relay?.addresses).toEqual(["192.0.2.10", "2001:db8::10"]);
+  const signed = signingDescriptor(config, key.privateKey, []);
+  expect(verifyDescriptor(signed, alpha)).toBe(true);
+  // A verifier takes the canonical forms only, and one to four of them.
+  const resign = (addresses: unknown) =>
+    signingDescriptor(
+      {
+        ...config,
+        roles: {
+          ...config.roles,
+          relay: { ...config.roles.relay!, addresses: addresses as string[] },
+        },
+      },
+      key.privateKey,
+      [],
+    );
+  for (const addresses of [
+    undefined,
+    [],
+    ["2001:DB8::10"],
+    ["2001:db8:0:0:0:0:0:10"],
+    ["2001:db8::0:10"],
+    ["192.0.2.010"],
+    ["::ffff:c000:20a"],
+    ["192.0.2.10", "192.0.2.10"],
+    ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"],
+    [1],
+  ])
+    expect(verifyDescriptor(resign(addresses), alpha)).toBe(false);
+  for (const addresses of [
+    ["192.0.2.10"],
+    ["2001:db8::10"],
+    ["2001:db8:0:1::10", "198.51.100.7"],
+  ])
+    expect(verifyDescriptor(resign(addresses), alpha)).toBe(true);
+  // Without the field, the relay role is refused.
+  const { addresses: _dropped, ...withoutAddresses } = config.roles.relay!;
+  expect(
+    verifyDescriptor(
+      signingDescriptor(
+        {
+          ...config,
+          roles: { ...config.roles, relay: withoutAddresses as never },
+        },
+        key.privateKey,
+        [],
+      ),
+      alpha,
+    ),
+  ).toBe(false);
 });

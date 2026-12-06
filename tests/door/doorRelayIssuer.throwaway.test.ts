@@ -131,6 +131,7 @@ describeWithThrowawayPostgres(
           P2PARTY_TEST_RELAY_WITHOUT_COTURN: "1",
           COTURN_SECRET: secret,
           COTURN_URLS: "turn:relay.test:58683?transport=udp",
+          P2PARTY_RELAY_ADDRESSES: "127.0.0.1",
           // As on the TURN host: no loopback trust, only the signaling
           // host's address.
           TRUST_LOCAL_PROXY: "false",

@@ -628,6 +628,15 @@ asks the relay host over the same account path and firewall rule as Caddy,
 naming the public origin's host and sending its client's address in
 `X-Real-IP`. A socket's grants are returned the same way when it closes.
 
+Every process that signs the relay into an operator descriptor, the
+signaling host, the introduction workers and the relay host, publishes the
+relay host's public addresses with its TURN URLs (`roles.relay.addresses`,
+`P2PARTY_RELAY_ADDRESSES`). `tasks/relay-addresses.yml` reads them from the
+relay host's facts before each environment is written: the IPv4 address its
+allocations relay from (`hosted_relay_public_ip`, or the default IPv4
+address, as `P2PARTY_TURN_RELAY_IP`), and its global IPv6 address. Set
+`hosted_relay_addresses` to a list to publish others.
+
 The issuer signs v2 work with HMAC-SHA-512 and verifies the SHA-512 of the
 domain, the full challenge digest and an eight-byte big-endian nonce.
 The temporary TURN password uses HMAC-SHA-512 in both Bun and native coturn.

@@ -321,6 +321,10 @@
             src: "{{ repo_path }}/deploy/ansible/builds/identity-relay-{{ issuer_policy.pin }}"
             dest: "{{ role_release }}/identity-verifier"
             mode: "0755"
+    - name: Read the hosted relay's public addresses for the operator descriptor
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/relay-addresses.yml"
+      when: hosted_relay_enabled | default(false) | bool
+
     - name: Configure the dedicated listener and the two same-operator HTTPS issuers
       ansible.builtin.copy:
         dest: "{{ credential_root }}/next.env"
@@ -340,6 +344,7 @@
           COTURN_SECRET={{ turn_secret.content | b64decode | trim }}
           COTURN_REALM={{ domains.turn }}
           COTURN_URLS={{ operator_relay_urls }}
+          P2PARTY_RELAY_ADDRESSES={{ operator_relay_addresses | join(',') }}
           P2PARTY_COTURN_BINARY={{ role_release }}/turnserver
           P2PARTY_TURN_PORT={{ ports.coturn_stun }}
           P2PARTY_TURN_TLS_PORT={{ ports.coturn }}

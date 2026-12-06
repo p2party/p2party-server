@@ -151,6 +151,10 @@
         group: root
         state: directory
         mode: "0700"
+    - name: Read the hosted relay's public addresses for the operator descriptor
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/relay-addresses.yml"
+      when: hosted_relay_enabled | default(false) | bool
+
     - name: Configure free introduction workers without a signaling or ledger login
       ansible.builtin.copy:
         dest: /etc/p2party-rendezvous/introduce.env
@@ -163,6 +167,7 @@
           {% if hosted_relay_enabled | default(false) | bool %}
           P2PARTY_LOOKUP_URLS={{ operator_lookup_urls }}
           P2PARTY_PROXY_RELAY_URLS={{ operator_relay_urls }}
+          P2PARTY_RELAY_ADDRESSES={{ operator_relay_addresses | join(',') }}
           {% endif %}
           SIGNALING_BIND_HOST=127.0.0.1
           RENDEZVOUS_DATABASE_URL=postgresql://p2party_rendezvous:{{ gate_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ database.name }}?sslmode=verify-full&sslrootcert={{ database.ssl_root_cert }}

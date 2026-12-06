@@ -1,6 +1,8 @@
 import {
+  canonicalAddress,
   httpsOrigin,
   iceList,
+  relayAddresses,
   type DirectoryConfig,
   type DirectoryRoles,
 } from "./directory";
@@ -36,6 +38,22 @@ export function serverRoles(env: NodeJS.ProcessEnv) {
       throw Error("Unknown P2PARTY_ROLES entry");
   }
   return roles;
+}
+
+/**
+ * P2PARTY_RELAY_ADDRESSES: the public IP addresses the advertised relay
+ * relays from, IPv4 and IPv6, comma-separated, written in the descriptor in
+ * canonical form (directory.ts, canonicalAddress).
+ */
+function relayAddressesConfig(env: NodeJS.ProcessEnv): string[] {
+  const addresses = (env.P2PARTY_RELAY_ADDRESSES ?? "")
+    .split(",")
+    .map((entry) => canonicalAddress(entry.trim()));
+  if (!relayAddresses(addresses))
+    throw Error(
+      "Set P2PARTY_RELAY_ADDRESSES to the advertised relay's public IP addresses: one to four, distinct",
+    );
+  return addresses;
 }
 
 export function directoryConfig(
@@ -105,6 +123,7 @@ export function directoryConfig(
       grants:
         hosted?.origins[0] === origin ? ["account", "local-seat"] : ["account"],
       urls: relayUrls,
+      addresses: relayAddressesConfig(env),
       bytesPerSecond: RELAY_LIMITS.bytesPerSecond,
       grantSeconds: RELAY_LIMITS.seconds,
     };

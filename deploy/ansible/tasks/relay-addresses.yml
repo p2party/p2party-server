@@ -1,0 +1,36 @@
+---
+# The hosted relay's public addresses, for P2PARTY_RELAY_ADDRESSES: the
+# operator descriptor signs them with the relay's TURN URLs
+# (roles.relay.addresses), so that a client can tell a candidate of this
+# relay that a peer announces as its own. Read from the relay host's facts:
+# its IPv4 address is the one its allocations relay from
+# (P2PARTY_TURN_RELAY_IP in hosted-relay.yml), and its IPv6 address is
+# added when it has a global one. hosted_relay_addresses overrides both.
+- name: Read the relay host's public addresses from its facts
+  ansible.builtin.setup:
+    gather_subset: ["!all", min, network]
+  delegate_to: "{{ groups['turn_production'] | first }}"
+  delegate_facts: true
+  run_once: true
+  when: hosted_relay_addresses is not defined
+
+- name: Keep the relay host's public addresses for the operator descriptor
+  ansible.builtin.set_fact:
+    operator_relay_addresses: >-
+      {{ hosted_relay_addresses
+         | default([relay.hosted_relay_public_ip
+                    | default(relay.ansible_facts.default_ipv4.address)]
+                   + ([relay.ansible_facts.default_ipv6.address]
+                      if relay.ansible_facts.default_ipv6.scope | default('')
+                         == 'global'
+                      else [])) }}
+  vars:
+    relay: "{{ hostvars[groups['turn_production'] | first] }}"
+
+- name: Require one to four relay addresses
+  ansible.builtin.assert:
+    that:
+      - operator_relay_addresses is sequence
+      - operator_relay_addresses is not string
+      - operator_relay_addresses | length >= 1
+      - operator_relay_addresses | length <= 4

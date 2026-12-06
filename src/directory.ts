@@ -9,6 +9,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { SIGNALING_PROTOCOL_VERSION } from "./utils/signalingProtocol";
 import { SERVER_VERSION } from "./version";
@@ -29,6 +30,12 @@ export type DirectoryRoles = {
   relay?: {
     url: string;
     urls: string[];
+    /**
+     * The relay's public IP addresses, in canonical form (relayAddresses):
+     * a client can tell from them a candidate of this relay that a peer
+     * announces as its own.
+     */
+    addresses: string[];
     bytesPerSecond: number;
     grantSeconds: number;
     grants: ("account" | "local-seat")[];
@@ -97,6 +104,39 @@ export function iceList(value: unknown, relay: boolean) {
     );
   });
 }
+/**
+ * The one text of an IP address: IPv4 in dotted decimal; IPv6 in lower case,
+ * without leading zeros, its longest run of two or more zero groups
+ * compressed (RFC 5952 4), as a URL host writes it. Undefined for anything
+ * else, a zone index, and an IPv4-mapped IPv6 address, whose IPv4 form is
+ * the address.
+ */
+export function canonicalAddress(value: string): string | undefined {
+  const family = isIP(value);
+  if (!family || value.includes("%")) return undefined;
+  if (family === 4) return new URL(`http://${value}`).hostname;
+  const address = new URL(`http://[${value}]`).hostname.slice(1, -1);
+  return /^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(address)
+    ? undefined
+    : address;
+}
+/**
+ * One to four distinct IP addresses, each in its canonical form. The SDK
+ * checks descriptors with its own copy of these rules (src/directory.ts
+ * there), until it alone validates them (plan 10, X1).
+ */
+export function relayAddresses(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= 4 &&
+    new Set(value).size === value.length &&
+    value.every(
+      (address) =>
+        typeof address === "string" && canonicalAddress(address) === address,
+    )
+  );
+}
 function positive(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
@@ -125,7 +165,11 @@ function validRoles(roles: unknown, origin: string) {
         return exact(item, "urls") && iceList(item.urls, false);
       case "relay":
         return (
-          exact(item, "bytesPerSecond,grantSeconds,grants,url,urls") &&
+          exact(
+            item,
+            "addresses,bytesPerSecond,grantSeconds,grants,url,urls",
+          ) &&
+          relayAddresses(item.addresses) &&
           item.url === origin + relayGrantPath &&
           Array.isArray(item.grants) &&
           item.grants[0] === "account" &&

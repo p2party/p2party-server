@@ -934,6 +934,41 @@ describe("production deployment contract", () => {
     expect(owner).toContain("P2PARTY_ORIGIN=https://{{ domains.signaling }}");
   });
 
+  test("every process that signs a relay into a descriptor publishes the relay host's addresses, read from its facts", () => {
+    const line =
+      "P2PARTY_RELAY_ADDRESSES={{ operator_relay_addresses | join(',') }}";
+    const include = "/../tasks/relay-addresses.yml";
+    const environment = readAnsible("templates/signaling.env.j2");
+    expect(
+      environment.slice(
+        environment.indexOf("{% if hosted_relay_enabled"),
+        environment.indexOf("{% endif %}"),
+      ),
+    ).toContain(line);
+    // Each env that advertises the relay, after the addresses are read.
+    for (const [playbook, advertised] of [
+      ["playbooks/deploy.yml", "templates/signaling.env.j2"],
+      ["playbooks/initial-setup.yml", "templates/signaling.env.j2"],
+      ["playbooks/rendezvous.yml", "P2PARTY_PROXY_RELAY_URLS="],
+      ["playbooks/hosted-relay.yml", "COTURN_URLS="],
+    ] as const) {
+      const text = readAnsible(playbook);
+      expect(text.indexOf(include)).toBeGreaterThan(0);
+      expect(text.indexOf(include)).toBeLessThan(text.indexOf(advertised));
+      if (!advertised.startsWith("templates/")) expect(text).toContain(line);
+    }
+    const addresses = readAnsible("tasks/relay-addresses.yml");
+    // From the relay host's facts, the relay address its allocations use
+    // first; no secret.
+    const facts = addresses.replace(/\s+/g, " ");
+    expect(facts).toContain(
+      "[relay.hosted_relay_public_ip | default(relay.ansible_facts.default_ipv4.address)]",
+    );
+    expect(facts).toContain("relay.ansible_facts.default_ipv6.address");
+    expect(addresses).toContain("delegate_facts: true");
+    expect(addresses).not.toContain("vault");
+  });
+
   test("coturn keeps no log file of usernames and client addresses", () => {
     expect(turnserverConfig).toMatch(/^log-file=\/dev\/null$/m);
     expect(turnserverConfig).toMatch(/^no-stdout-log$/m);

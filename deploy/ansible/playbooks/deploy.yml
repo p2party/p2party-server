@@ -523,6 +523,10 @@
           include_tasks: "{{ playbook_dir }}/../tasks/prepare-ledger.yml"
           when: ledger_enabled | default(false) | bool
 
+        - name: Read the hosted relay's public addresses for the operator descriptor
+          include_tasks: "{{ playbook_dir }}/../tasks/relay-addresses.yml"
+          when: hosted_relay_enabled | default(false) | bool
+
         - name: Stage the signaling environment file
           template:
             src: "{{ playbook_dir }}/../templates/signaling.env.j2"
