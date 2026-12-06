@@ -63,6 +63,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, to see that the tag's commit is on master.
+          fetch-depth: 0
+
+      # A release is of a commit on master: a tag anywhere else is refused
+      # before anything is installed or built.
+      - name: Check that the tag names a commit on master
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          test "$(git rev-parse HEAD)" = "$commit"
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/master; then
+            echo "::error::${GITHUB_REF_NAME} names ${commit}, which is not on master: a release is of a commit on master."
+            exit 1
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
