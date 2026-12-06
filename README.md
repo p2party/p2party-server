@@ -42,7 +42,7 @@ A room's members keep the room. When the room's words-and-PIN door is on, one me
 
 ## Production and public testnet
 
-The ordering validator indexes the latest execution certificate for wallet receipt requests. With 4,096 synthetic checkpoint records, the warm lookup fell from 14.083 ms to 0.017 ms per call. On November 30, 2026, the public Hazel operator served its ledger with p2party-server 0.7.1. [Ordering benchmark and scope](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
+The ordering validator indexes the latest execution certificate for wallet receipt requests. With 4,096 synthetic checkpoint records, the warm lookup fell from 14.083 ms to 0.017 ms per call. On November 30, 2026, the public testnet's operator served its ledger with p2party-server 0.7.1. [Ordering benchmark and scope](tools/ordering/component-timings.md#looking-up-the-latest-execution-certificate)
 
 You can also run a four-validator P2PARTY network locally from this repository. Submit a signed native payment while the validators are running, follow it through ordering, and verify its receipt using your pinned committee. The local network creates its own genesis and uses disposable units. [Run the validators and verify a payment](tools/ordering/peer-network.md)
 
@@ -58,7 +58,7 @@ A local proof-of-stake experiment now uses signed whole-unit bonds to weight dat
 
 For the trust assumptions, deployment evidence and work needed for independent validators, see the [roadmap](ROADMAP.md). The validator uses the [libdemos transfer codec](https://github.com/p2party/libdemos/tree/fc8db3f038a8f7200dd5b0b188cc5eeee9473459/ledger).
 
-The November 30 release used `@ondemos/core` 0.2.11 for the protocol-5 Ed25519 challenge that proved a peer held its signaling key. Its locked install fetched that binding from GitHub Releases and checked its SHA-512. Its validator accepted direct payments from existing units at Hazel height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
+The November 30 release used `@ondemos/core` 0.2.11 for the protocol-5 Ed25519 challenge that proved a peer held its signaling key. Its locked install fetched that binding from GitHub Releases and checked its SHA-512. Its validator accepted direct payments from existing units at testnet height 4. [Public health](https://signaling.p2party.com/health) · [Network rules and wallet compatibility](src/ledger/v2/TESTNET1.md) · [Binding release](https://github.com/p2party/libdemos-ts/releases/tag/v0.2.11)
 
 ## Requirements
 
