@@ -102,3 +102,23 @@ operator_key_source: /var/lib/p2party-introduce/operator-ed25519.pem
 # P2PARTY_OPERATOR_KEY_FILE, and the service signs with that key again
 # (deploy/README.md, "One operator key").
 signaling_operator_key_file: "{{ app.home }}/server/operator/introduction-operator-ed25519.pem"
+
+# A staging server and site on the signaling host, for trying a release from a
+# phone before it ships (playbooks/staging.yml; deploy/README.md, "Staging").
+# Its own account, unit, port, database and door secret; the operator's one
+# key; door relay grants from the production relay host's issuer. Nothing in
+# production reads these.
+staging:
+  domain: staging.p2party.com
+  port: 5960
+  user: p2party-staging
+  database: p2party_staging
+  # Root-owned: the release (binary, Prisma schema and migrations), and the
+  # environment with the database password and door secret.
+  release_root: /opt/p2party-staging
+  config_dir: /etc/p2party-staging
+  # The account's own: the copy of the operator key (the unit's
+  # StateDirectory).
+  state_dir: /var/lib/p2party-staging
+  # The website build Caddy serves, root-owned.
+  site_root: /srv/p2party-staging

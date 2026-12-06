@@ -1,0 +1,584 @@
+# ============================================================================
+# Staging: a second p2party server and the website, on the signaling host
+# ============================================================================
+# For trying a release from a phone before it ships, beside production and
+# apart from it: its own account, unit, port, database, door secret and Caddy
+# site, and a copy of the operator's one key, so that the invitations the
+# staging site makes find their doors there. Door relay grants come from the
+# production relay host's issuer and count against the same per-address
+# budgets as production's. The variables are `staging` in
+# group_vars/production/vars.yml; the steps are deploy/README.md, "Staging".
+#
+#   ansible-playbook playbooks/staging.yml -e staging_ref=<commit> \
+#     [-e staging_site_build=<the website's dist directory>]
+#   ansible-playbook playbooks/staging.yml -e staging_state=absent
+#
+# The website is optional: the site build names the staging server's signed
+# descriptor, so the first run serves the server alone, and a second one adds
+# the website. A run that adds or removes the staging Caddy site reloads
+# Caddy, and a reload closes the WebSockets Caddy proxies, production's
+# included, ten minutes later (stream_close_delay, deploy/README.md, "Caddy
+# reloads and open WebSockets"): run those at a quiet time. A run that
+# changes only the server or the website does not reload Caddy.
+# ============================================================================
+---
+- name: Check this machine's toolchain before any host is contacted
+  import_playbook: local-preflight.yml
+
+- name: Serve the staging server and website on the signaling host
+  hosts: signaling_production
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all/vars.yml"
+    - "{{ playbook_dir }}/../group_vars/production/vars.yml"
+    - "{{ playbook_dir }}/../group_vars/all/vault.yml"
+  vars:
+    staging_present: "{{ (staging_state | default('present')) == 'present' }}"
+    staging_site_file: /etc/caddy/p2party-sites/staging.caddy
+    with_site_build: "{{ staging_site_build | default('') | length > 0 }}"
+    # Every port production listens on here: the signaling workers, the
+    # introduction gateways, the private stores and the Hazel replica
+    # (rendezvous.yml).
+    production_ports: >-
+      {{ [5911, 5912, 5920, 5933] + rendezvous_gateway_ports
+         + (signaling_ports | product(range((signaling_workers | default(1) | int)
+              if (signaling_port_per_worker | default(false) | bool) else 1))
+            | map('sum') | list) }}
+  tasks:
+    - name: Require a known state, and for a staging server a commit
+      ansible.builtin.assert:
+        that:
+          - (staging_state | default('present')) in ['present', 'absent']
+          - not staging_present or (staging_ref | default('') | length > 0)
+          - not with_site_build or staging_site_build is match('^/')
+          - inventory_hostname in groups['applications']
+          - groups['databases_production'] | length == 1
+          - staging.port | int not in production_ports | map('int') | list
+        fail_msg: >-
+          Run with -e staging_state=present (the default) or absent. A staging
+          server needs -e staging_ref=<the commit to build>, and
+          staging_site_build, when given, is the absolute path of the
+          website's dist directory (deploy/README.md, "Staging").
+
+    # ------------------------------------------------------------------------
+    # present
+    # ------------------------------------------------------------------------
+    - name: Build, install and publish the staging server and website
+      when: staging_present
+      block:
+        # A new directory, mode 0700, that no other user can have made or
+        # swapped: never a fixed path in a shared temporary directory.
+        - name: Create a private build directory on this machine
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: p2party-staging.
+          register: staging_build
+          run_once: true
+          delegate_to: localhost
+          become: false
+          vars:
+            ansible_become: false
+
+        - name: Build the staging server from a commit, on this machine
+          run_once: true
+          delegate_to: localhost
+          become: false
+          vars:
+            ansible_become: false
+          block:
+            - name: Name the commit to build
+              ansible.builtin.command:
+                argv:
+                  [
+                    git,
+                    -C,
+                    "{{ repo_path }}",
+                    rev-parse,
+                    --verify,
+                    "{{ staging_ref }}^{commit}",
+                  ]
+              register: staging_commit
+              changed_when: false
+
+            - name: Extract that commit into the build directory
+              ansible.builtin.shell: |
+                set -euo pipefail
+                git -C "$REPO" archive "$COMMIT" | tar -x -C "$BUILD"
+              args:
+                executable: /bin/bash
+              environment:
+                BUILD: "{{ staging_build.path }}"
+                REPO: "{{ repo_path }}"
+                COMMIT: "{{ staging_commit.stdout }}"
+
+            - name: Build the Linux binary of that commit
+              ansible.builtin.shell: cd "{{ staging_build.path }}" && {{ build_command }}
+
+            - name: Read the built binary and the website's index
+              ansible.builtin.stat:
+                path: "{{ item }}"
+              loop: >-
+                {{ [staging_build.path ~ '/' ~ binary_name]
+                   + ([staging_site_build ~ '/index.html'] if with_site_build else []) }}
+              register: staging_local
+
+            - name: Require the binary, and the website's index when a website is given
+              ansible.builtin.assert:
+                that:
+                  - staging_local.results | map(attribute='stat.isreg', default=false) | select | list | length == staging_local.results | length
+                fail_msg: >-
+                  The build produced no {{ binary_name }}, or the website build has
+                  no index.html. This run has changed nothing on any host.
+
+            - name: Pack the website build
+              ansible.builtin.command:
+                argv:
+                  [
+                    tar,
+                    -C,
+                    "{{ staging_site_build }}",
+                    -czf,
+                    "{{ staging_build.path }}/site.tgz",
+                    .,
+                  ]
+              when: with_site_build
+
+        - name: Prepare the staging server
+          block:
+            - name: Require the pinned Bun, which runs the migration tooling
+              ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-bun.yml"
+
+            - name: Read the Prisma release the host's migration tooling runs
+              ansible.builtin.slurp:
+                src: "{{ migration_tooling }}/node_modules/prisma/package.json"
+              register: host_prisma
+
+            - name: Require the staging commit's Prisma release
+              ansible.builtin.assert:
+                that:
+                  - (host_prisma.content | b64decode | from_json).version == commit_prisma
+                fail_msg: >-
+                  The staging commit pins Prisma {{ commit_prisma }}, and the
+                  migration tooling that deploy.yml installed runs
+                  {{ (host_prisma.content | b64decode | from_json).version }}.
+                  This run has changed nothing.
+              vars:
+                commit_prisma: >-
+                  {{ (lookup('ansible.builtin.file', staging_build.path ~ '/package.json')
+                      | from_json).devDependencies.prisma }}
+
+            - name: Create the staging account
+              ansible.builtin.group:
+                name: "{{ staging.user }}"
+                system: true
+
+            # Its home is its state directory, where Prisma's CLI may keep a cache.
+            - ansible.builtin.user:
+                name: "{{ staging.user }}"
+                group: "{{ staging.user }}"
+                system: true
+                home: "{{ staging.state_dir }}"
+                create_home: false
+                shell: /usr/sbin/nologin
+
+            - name: Create the staging directories
+              ansible.builtin.file:
+                path: "{{ item.path }}"
+                state: directory
+                owner: "{{ item.owner }}"
+                group: "{{ item.owner }}"
+                mode: "{{ item.mode }}"
+              loop:
+                - {
+                    path: "{{ staging.release_root }}",
+                    owner: root,
+                    mode: "0755",
+                  }
+                - {
+                    path: "{{ staging.config_dir }}",
+                    owner: root,
+                    mode: "0700",
+                  }
+                - {
+                    path: "{{ staging.state_dir }}",
+                    owner: "{{ staging.user }}",
+                    mode: "0700",
+                  }
+
+            # Generated here once and kept on the host, never in the vault: the
+            # database password, and the door secret, which staging shares with
+            # no production worker.
+            - name: Create the staging database password and door secret once
+              ansible.builtin.shell: |
+                set -eu
+                umask 077
+                secret=$(mktemp {{ staging.config_dir | quote }}/.secret.XXXXXXXX)
+                trap 'rm -f -- "$secret"' EXIT
+                openssl rand -hex 48 > "$secret"
+                ln "$secret" {{ staging.config_dir | quote }}/{{ item }}
+              loop: [database-password, door-tag-secret]
+              args: { creates: "{{ staging.config_dir }}/{{ item }}" }
+              no_log: true
+
+            - ansible.builtin.slurp:
+                { src: "{{ staging.config_dir }}/database-password" }
+              register: staging_database_password
+              no_log: true
+
+            - ansible.builtin.slurp:
+                { src: "{{ staging.config_dir }}/door-tag-secret" }
+              register: staging_door_secret
+              no_log: true
+
+            - name: Create the staging database and its owner
+              ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/owned-database.yml"
+              vars:
+                owned_database: "{{ staging.database }}"
+                owned_database_password: "{{ staging_database_password.content | b64decode | trim }}"
+
+            - ansible.builtin.set_fact:
+                staging_database_url: >-
+                  postgresql://{{ staging.database }}:{{ staging_database_password.content | b64decode | trim }}@{{ database.host }}:{{ database.port }}/{{ staging.database }}?schema=public&sslmode={{ database.ssl_mode }}&sslrootcert={{ database.ssl_root_cert | urlencode }}
+                staging_door_tag_secret: "{{ staging_door_secret.content | b64decode | trim }}"
+              no_log: true
+
+            - name: Give the staging server a copy of the operator's one key
+              ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/operator-key.yml"
+              vars:
+                operator_key_file: "{{ staging.state_dir }}/operator-ed25519.pem"
+                operator_key_owner: "{{ staging.user }}"
+                operator_key_group: "{{ staging.user }}"
+
+            - name: Install the binary
+              ansible.builtin.copy:
+                src: "{{ staging_build.path }}/{{ binary_name }}"
+                dest: "{{ staging.release_root }}/p2party-server"
+                owner: root
+                group: root
+                mode: "0755"
+
+            - name: Remove the previous commit's migrations
+              ansible.builtin.file:
+                path: "{{ staging.release_root }}/prisma"
+                state: absent
+
+            - name: Install the commit's Prisma schema, migrations and config
+              ansible.builtin.copy:
+                src: "{{ staging_build.path }}/{{ item }}"
+                dest: "{{ staging.release_root }}/{{ item }}"
+                owner: root
+                group: root
+                mode: "0644"
+                directory_mode: "0755"
+              loop: [prisma/, prisma.config.ts]
+
+            - name: Write the staging environment
+              ansible.builtin.template:
+                src: "{{ playbook_dir }}/../templates/staging.env.j2"
+                dest: "{{ staging.config_dir }}/staging.env"
+                owner: root
+                group: root
+                mode: "0600"
+              diff: false
+              no_log: true
+
+            - name: Write the staging migration environment
+              ansible.builtin.template:
+                src: "{{ playbook_dir }}/../templates/migration.env.j2"
+                dest: "{{ staging.config_dir }}/migration.env"
+                owner: root
+                group: root
+                mode: "0600"
+              vars:
+                postgres_connection_url: "{{ staging_database_url }}"
+              diff: false
+              no_log: true
+
+            - name: Validate the staging environment as the staging account
+              ansible.builtin.command:
+                argv:
+                  - /usr/bin/systemd-run
+                  - --quiet
+                  - --wait
+                  - --pipe
+                  - --collect
+                  - "--uid={{ staging.user }}"
+                  - "--gid={{ staging.user }}"
+                  - "--property=EnvironmentFile={{ staging.config_dir }}/staging.env"
+                  - --property=PrivateNetwork=yes
+                  - --property=RuntimeMaxSec=20s
+                  - --property=TimeoutStopSec=2s
+                  - "--setenv=PORT={{ staging.port }}"
+                  - --
+                  - "{{ staging.release_root }}/p2party-server"
+                  - --check-config
+              changed_when: false
+
+            - name: Apply the commit's migrations to the staging database
+              ansible.builtin.command:
+                argv:
+                  - /usr/bin/systemd-run
+                  - --quiet
+                  - --wait
+                  - --pipe
+                  - --collect
+                  - "--uid={{ staging.user }}"
+                  - "--gid={{ staging.user }}"
+                  - "--property=EnvironmentFile={{ staging.config_dir }}/migration.env"
+                  - "--property=WorkingDirectory={{ staging.release_root }}"
+                  - --property=RuntimeMaxSec=300s
+                  - --property=TimeoutStopSec=10s
+                  - --property=KillMode=control-group
+                  - "--setenv=PATH={{ bun.install_dir }}/bin:/usr/local/bin:/usr/bin:/bin"
+                  - --
+                  - "{{ bun.install_dir }}/bin/bun"
+                  - --no-env-file
+                  - "{{ migration_tooling }}/node_modules/prisma/build/index.js"
+                  - migrate
+                  - deploy
+              no_log: true
+
+            - name: Install the staging unit
+              ansible.builtin.template:
+                src: "{{ playbook_dir }}/../templates/p2party-staging.service.j2"
+                dest: /etc/systemd/system/p2party-staging.service
+                owner: root
+                group: root
+                mode: "0644"
+
+            - name: Start the staging server on the new release
+              ansible.builtin.systemd_service:
+                name: p2party-staging
+                state: restarted
+                enabled: true
+                daemon_reload: true
+
+            - name: Wait for the staging server to speak protocol 8
+              ansible.builtin.uri:
+                url: "http://127.0.0.1:{{ staging.port }}/health"
+                return_content: true
+              register: staging_health
+              until: staging_health.status == 200 and staging_health.json.protocolVersion == 8
+              retries: 15
+              delay: 2
+
+            - name: Read the staging server's and the introduction workers' operator descriptors
+              ansible.builtin.uri:
+                url: "http://127.0.0.1:{{ item }}/.well-known/p2party-server.json"
+                return_content: true
+              loop:
+                - "{{ staging.port }}"
+                - "{{ rendezvous_gateway_ports | first }}"
+              register: local_descriptors
+
+            - name: Require one operator key for both
+              ansible.builtin.assert:
+                that:
+                  - local_descriptors.results[0].json.operator.key == local_descriptors.results[1].json.operator.key
+                fail_msg: The staging server does not sign with the introduction workers' key.
+
+        - name: Publish the staging website and Caddy site
+          block:
+            - name: Remove the previous website build
+              ansible.builtin.file:
+                path: "{{ staging.site_root }}"
+                state: absent
+              when: with_site_build
+
+            - name: Create the website directory
+              ansible.builtin.file:
+                path: "{{ staging.site_root }}"
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
+
+            - name: Install the website build
+              ansible.builtin.unarchive:
+                src: "{{ staging_build.path }}/site.tgz"
+                dest: "{{ staging.site_root }}"
+                owner: root
+                group: root
+                mode: "u=rwX,go=rX"
+              when: with_site_build
+
+            - name: Require the pinned Caddy before its configuration
+              ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-caddy.yml"
+
+            - name: Require the shared TLS policy before a site imports it
+              ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-caddy-tls-policy.yml"
+
+            - name: Require the installed Caddyfile to import the site files
+              ansible.builtin.command:
+                argv:
+                  [
+                    grep,
+                    -Fxq,
+                    "import /etc/caddy/p2party-sites/*.caddy",
+                    /etc/caddy/Caddyfile,
+                  ]
+              changed_when: false
+
+            - name: Install the staging site
+              ansible.builtin.template:
+                src: "{{ playbook_dir }}/../templates/staging.caddy.j2"
+                dest: "{{ staging_site_file }}"
+                owner: root
+                group: root
+                mode: "0644"
+              register: staging_site
+
+            - name: Validate the complete Caddy configuration with the staging site
+              block:
+                - ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+                  changed_when: false
+              rescue:
+                # A site file that fails validation would stop Caddy at its next
+                # start or reload.
+                - name: Remove the staging site that failed validation
+                  ansible.builtin.file:
+                    path: "{{ staging_site_file }}"
+                    state: absent
+                - ansible.builtin.fail:
+                    msg: The staging site failed caddy validate and was removed; Caddy was not reloaded.
+
+            # A reload closes the WebSockets Caddy proxies, production's
+            # included, ten minutes later (deploy/README.md, "Staging"). Only
+            # a changed site file reloads.
+            - name: Reload Caddy onto the staging site
+              ansible.builtin.systemd_service:
+                name: caddy
+                state: reloaded
+              when: staging_site.changed
+
+            - name: Read the staging server's health and descriptor through Caddy
+              ansible.builtin.command:
+                argv: "{{ read_json.argv + ['https://' ~ staging.domain ~ item] }}"
+                stdin: "{{ read_json.stdin }}"
+              environment: "{{ read_json.environment }}"
+              become_user: "{{ app.user }}"
+              loop: [/health, /.well-known/p2party-server.json]
+              register: public_staging
+              changed_when: false
+              failed_when: false
+              # Caddy asks Let's Encrypt for the name's certificate at the first
+              # reload; that needs the DNS record and takes a minute or so.
+              retries: 12
+              delay: 10
+              until: public_staging.rc == 0
+
+            - name: Require the staging site to serve the staging server
+              ansible.builtin.assert:
+                that:
+                  - public_staging.results | map(attribute='rc') | list == [0, 0]
+                  - (public_staging.results[0].stdout | from_json).protocolVersion == 8
+                  - (public_staging.results[1].stdout | from_json).operator.key == local_descriptors.results[1].json.operator.key
+                fail_msg: >-
+                  https://{{ staging.domain }} does not serve the staging server yet:
+                  {{ public_staging.results | map(attribute='stderr') | join(' ') }}.
+                  Check that {{ staging.domain }} is a DNS-only (unproxied) CNAME to
+                  {{ domains.signaling }} and that Caddy obtained its certificate
+                  (journalctl -u caddy), then run this again (deploy/README.md,
+                  "Staging").
+
+      always:
+        - name: Remove the private build directory
+          ansible.builtin.file:
+            path: "{{ staging_build.path }}"
+            state: absent
+          when: staging_build.path is defined
+          run_once: true
+          delegate_to: localhost
+          become: false
+          vars:
+            ansible_become: false
+
+    # ------------------------------------------------------------------------
+    # absent
+    # ------------------------------------------------------------------------
+    - name: Remove the staging server and website
+      when: not staging_present
+      block:
+        - name: Remove the staging site
+          ansible.builtin.file:
+            path: "{{ staging_site_file }}"
+            state: absent
+          register: staging_site_removed
+
+        - name: Validate the Caddy configuration without the staging site
+          ansible.builtin.command: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          changed_when: false
+          when: staging_site_removed.changed
+
+        # A reload closes the WebSockets Caddy proxies, production's included,
+        # ten minutes later.
+        - name: Reload Caddy without the staging site
+          ansible.builtin.systemd_service:
+            name: caddy
+            state: reloaded
+          when: staging_site_removed.changed
+
+        - ansible.builtin.service_facts:
+
+        - name: Stop and disable the staging server
+          ansible.builtin.systemd_service:
+            name: p2party-staging
+            state: stopped
+            enabled: false
+          when: "'p2party-staging.service' in ansible_facts.services"
+
+        - name: Remove the staging unit
+          ansible.builtin.file:
+            path: /etc/systemd/system/p2party-staging.service
+            state: absent
+          register: staging_unit_removed
+
+        - ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: staging_unit_removed.changed
+
+        - name: Drop the staging database and its owner
+          ansible.builtin.command:
+            argv:
+              [
+                runuser,
+                -u,
+                postgres,
+                --,
+                psql,
+                -X,
+                -v,
+                ON_ERROR_STOP=1,
+                -p,
+                "{{ ports.postgres }}",
+                -d,
+                postgres,
+                -v,
+                "owned={{ staging.database }}",
+              ]
+            stdin: |
+              SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'owned')
+              \gexec
+              SELECT format('DROP ROLE IF EXISTS %I', :'owned')
+              \gexec
+          delegate_to: "{{ groups['databases_production'][0] }}"
+
+        - name: Remove the staging release, environment, key, state and website
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ staging.release_root }}"
+            - "{{ staging.config_dir }}"
+            - "{{ staging.state_dir }}"
+            - "{{ staging.site_root }}"
+
+        - name: Remove the staging account
+          ansible.builtin.user:
+            name: "{{ staging.user }}"
+            state: absent
+
+        - ansible.builtin.group:
+            name: "{{ staging.user }}"
+            state: absent

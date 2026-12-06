@@ -229,6 +229,10 @@ else
   [ "$mode" != clean ] && [ "$mode" != clean-all ] || refuse "$WORK does not exist; there is nothing to clean"
   mkdir -p "$WORK"
 fi
+# This user's alone: without TMPDIR the default is a fixed path in the shared
+# /tmp, which another local user could create first, empty. chmod fails on a
+# directory this user does not own.
+chmod 0700 "$WORK" 2>/dev/null || refuse "$WORK belongs to another user"
 WORK="$(builtin cd -- "$WORK" && pwd -P)"
 [ -f "$WORK/$WORK_MARKER" ] || printf 'made by deploy/rehearsal/run.sh %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$WORK/$WORK_MARKER"
 

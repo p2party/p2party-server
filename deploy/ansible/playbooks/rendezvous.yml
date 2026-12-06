@@ -50,23 +50,8 @@
     - name: Require the pinned Caddy before its configuration
       ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-pinned-caddy.yml"
       tags: [caddy_config]
-    - name: Count the shared TLS policy in the installed Caddyfile
-      ansible.builtin.command:
-        argv: [grep, -Fxc, "(p2party_tls) {", /etc/caddy/Caddyfile]
-      register: installed_tls_policy
-      changed_when: false
-      failed_when: false
-      tags: [caddy_config]
     - name: Require the shared TLS policy before a site imports it
-      ansible.builtin.assert:
-        that:
-          - installed_tls_policy.stdout | trim == '1'
-        fail_msg: >-
-          /etc/caddy/Caddyfile does not define the (p2party_tls) policy that the
-          introduction sites import. This run has changed nothing. Install the
-          current Caddyfile first, with deploy/deploy.sh or with
-          playbooks/initial-setup.yml --tags caddy_config, then run this again
-          (deploy/README.md, "Public TLS").
+      ansible.builtin.import_tasks: "{{ playbook_dir }}/../tasks/require-caddy-tls-policy.yml"
       tags: [caddy_config]
     - name: Require the public inventory to contain only Hazel payment requests
       ansible.builtin.assert:

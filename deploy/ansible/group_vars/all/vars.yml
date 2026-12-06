@@ -85,6 +85,24 @@ repo_path: "{{ playbook_dir }}/../../.."
 build_command: "bun install --frozen-lockfile && bun run build:linux"
 signaling_restart_seconds: 5
 binary_name: deploy/ansible/builds/p2party_linux_x64
+# Prisma's CLI on the signaling host, isolated from the compiled service and
+# installed by deploy.yml from the manifest and lockfile that passed the
+# release audit. The staging server's migrations run it too
+# (playbooks/staging.yml).
+migration_tooling: "/var/lib/p2party-migration-tooling"
+
+# The public sites accept TLS 1.3 with the post-quantum hybrid key exchange
+# only, which the hosts' Python (OpenSSL 3.0), and so the `uri` module, cannot
+# offer. The pinned Bun can: files/read-json.mjs prints the JSON body of a 200
+# answer and fails on anything else. The program is sent on standard input, so
+# the service account runs it without a file on the host. It trusts the host's
+# certificate store besides Bun's own and uses no proxy.
+read_json:
+  argv: ["{{ bun.install_dir }}/bin/bun", --no-env-file, run, "-"]
+  stdin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../files/read-json.mjs') }}"
+  environment:
+    NODE_EXTRA_CA_CERTS: /etc/ssl/certs/ca-certificates.crt
+    NO_PROXY: "*"
 
 # The ansible-core these playbooks were tested with. playbooks/local-preflight.yml,
 # the first play of every playbook, accepts this patch release or a later one of

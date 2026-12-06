@@ -1,0 +1,37 @@
+# ============================================================================
+# p2party staging server (playbooks/staging.yml)
+# ============================================================================
+# Managed by Ansible - do not edit manually
+# ============================================================================
+
+[Unit]
+Description=p2party staging server on port {{ staging.port }}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ staging.user }}
+Group={{ staging.user }}
+WorkingDirectory={{ staging.state_dir }}
+EnvironmentFile={{ staging.config_dir }}/staging.env
+Environment=PORT={{ staging.port }}
+ExecStart={{ staging.release_root }}/p2party-server
+Restart=on-failure
+RestartSec=2
+StateDirectory={{ staging.state_dir | basename }}
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CPUWeight=50
+MemoryMax=1G
+TasksMax=96
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=p2party-staging
+
+[Install]
+WantedBy=multi-user.target

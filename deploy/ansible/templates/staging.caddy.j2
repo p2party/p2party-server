@@ -1,0 +1,37 @@
+# The staging site (playbooks/staging.yml): the staging server and, beside it,
+# the website build it was made for. Removed with staging_state=absent.
+{{ staging.domain }} {
+    import p2party_tls
+
+    # The server: its WebSocket, its health and its operator descriptor.
+    @server path /ws /health /.well-known/p2party-server.json
+    handle @server {
+        reverse_proxy 127.0.0.1:{{ staging.port }} {
+            header_up X-Forwarded-For {client_ip}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {client_ip}
+            flush_interval -1
+            # As production's (templates/Caddyfile.j2): a reload closes its
+            # WebSockets ten minutes later instead of at once.
+            stream_close_delay 10m
+        }
+    }
+
+    # The website: a file, a page's directory, or the app's index, with the
+    # response headers the production edge sets
+    # (deploy/terraform/p2party_frontend_headers.tf).
+    handle {
+        root * {{ staging.site_root }}
+        try_files {path} {path}/ /index.html
+        file_server
+        header {
+            Content-Security-Policy "default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' https: wss:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'"
+            Permissions-Policy "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)"
+            Referrer-Policy "no-referrer"
+            Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+            X-Content-Type-Options "nosniff"
+        }
+    }
+
+    header -Server
+}

@@ -655,8 +655,12 @@ describe("production deployment contract", () => {
       "- public_health.serverId in signaling_server_ids",
     );
     // The reader verifies the certificate against the host's store and Bun's
-    // own, and goes to the public name directly.
-    expect((play.vars as Raw | undefined)?.read_json).toEqual({
+    // own, and goes to the public name directly. One definition, shared with
+    // staging (group_vars/all/vars.yml).
+    expect((play.vars as Raw | undefined)?.read_json).toBeUndefined();
+    expect(
+      (Bun.YAML.parse(readAnsible("group_vars/all/vars.yml")) as Raw).read_json,
+    ).toEqual({
       argv: ["{{ bun.install_dir }}/bin/bun", "--no-env-file", "run", "-"],
       stdin:
         "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../files/read-json.mjs') }}",
@@ -1561,8 +1565,11 @@ const rootExecutions = (files: { file: string; plays: Raw[] }[]): string[] => {
           if (
             argv[0] === "/usr/bin/systemd-run" &&
             delimiter > 1 &&
-            options.includes("--uid={{ app.user }}") &&
-            options.includes("--gid={{ app.group }}") &&
+            // The service account, or the staging server's (staging.yml).
+            ((options.includes("--uid={{ app.user }}") &&
+              options.includes("--gid={{ app.group }}")) ||
+              (options.includes("--uid={{ staging.user }}") &&
+                options.includes("--gid={{ staging.user }}"))) &&
             options.every(
               (option) =>
                 [
@@ -1575,6 +1582,12 @@ const rootExecutions = (files: { file: string; plays: Raw[] }[]): string[] => {
                   "--property=EnvironmentFile={{ release_staging }}/.env",
                   "--property=EnvironmentFile={{ release_staging }}/migration.env",
                   "--property=WorkingDirectory={{ app.home }}/server",
+                  "--uid={{ staging.user }}",
+                  "--gid={{ staging.user }}",
+                  "--property=EnvironmentFile={{ staging.config_dir }}/staging.env",
+                  "--property=EnvironmentFile={{ staging.config_dir }}/migration.env",
+                  "--property=WorkingDirectory={{ staging.release_root }}",
+                  "--setenv=PORT={{ staging.port }}",
                   "--property=PrivateNetwork=yes",
                   "--property=NoNewPrivileges=yes",
                   "--property=ProtectSystem=strict",
@@ -1724,7 +1737,7 @@ describe("toolchain pins", () => {
       deploy.indexOf("Install exactly the audited migration dependencies"),
     );
     expect(deploy).toContain("become_user: p2party-pkg");
-    expect(deploy).toContain(
+    expect(readAnsible("group_vars/all/vars.yml")).toContain(
       'migration_tooling: "/var/lib/p2party-migration-tooling"',
     );
   });
@@ -1970,6 +1983,7 @@ describe("toolchain pins", () => {
       "playbooks/setup-coturn.yml",
       "playbooks/setup-wireguard.yml",
       "playbooks/site.yml",
+      "playbooks/staging.yml",
       "playbooks/upgrade-coturn.yml",
       "playbooks/upgrade-postgres.yml",
     ]);
@@ -2111,12 +2125,22 @@ describe("public TLS", () => {
     const signaling = proxyBlocks(caddyfile);
     expect(signaling.length).toBe(3);
     for (const block of signaling) expect(block).toMatch(delay);
+    // So does the staging site, whose server has the signal role.
+    const staging = proxyBlocks(readAnsible("templates/staging.caddy.j2"));
+    expect(staging.length).toBe(1);
+    expect(staging[0]).toMatch(delay);
+    expect(readAnsible("templates/staging.env.j2")).toContain(
+      "\nP2PARTY_ROLES=signal\n",
+    );
     // The other sites proxy processes without the signal role, which serve
     // no WebSocket: the introduction workers, the relay host's grant issuer,
     // and the ledger's two RPC paths on a signaling worker, which upgrades
     // /ws alone.
     const others = caddyTemplates().filter(
-      ({ file }) => file !== "templates/Caddyfile.j2",
+      ({ file }) =>
+        !["templates/Caddyfile.j2", "templates/staging.caddy.j2"].includes(
+          file,
+        ),
     );
     expect(others.map(({ file }) => file).sort()).toEqual([
       "templates/proxied-relay.caddy.j2",
@@ -2156,6 +2180,7 @@ describe("public TLS", () => {
       "templates/Caddyfile.j2",
       "templates/proxied-relay.caddy.j2",
       "templates/rendezvous.caddy.j2",
+      "templates/staging.caddy.j2",
     ]);
     for (const { file, text } of templates) {
       const owner = file === "templates/Caddyfile.j2";
@@ -2175,6 +2200,11 @@ describe("public TLS", () => {
     ]);
     expect(sites).toContain(
       "{{ origin | regex_replace('^https://', '') }} {\n    import p2party_tls\n",
+    );
+    const staging = readAnsible("templates/staging.caddy.j2");
+    expect(siteAddresses(staging)).toEqual(["{{ staging.domain }} {"]);
+    expect(staging).toContain(
+      "{{ staging.domain }} {\n    import p2party_tls\n",
     );
     // The site file is imported after the policy is defined.
     expect(
@@ -2261,6 +2291,29 @@ describe("public TLS", () => {
     expect(position(front, policyFirst)).toBeLessThan(
       position(front, "Install the two Caddy virtual hosts"),
     );
+    // Staging checks the same things, from the same task files, before its
+    // site file.
+    const staging = playWithTask(
+      readAnsible("playbooks/staging.yml"),
+      "Install the staging site",
+    );
+    for (const play of [front, staging]) {
+      expect(imported(task(play, required))).toBe(
+        "{{ playbook_dir }}/../tasks/require-pinned-caddy.yml",
+      );
+      expect(imported(task(play, policyFirst))).toBe(
+        "{{ playbook_dir }}/../tasks/require-caddy-tls-policy.yml",
+      );
+    }
+    expect(position(staging, required)).toBeLessThan(
+      position(staging, policyFirst),
+    );
+    expect(position(staging, policyFirst)).toBeLessThan(
+      position(staging, "Install the staging site"),
+    );
+    expect(readAnsible("tasks/require-caddy-tls-policy.yml")).toContain(
+      'argv: [grep, -Fxc, "(p2party_tls) {", /etc/caddy/Caddyfile]',
+    );
     const section = deployReadme.slice(deployReadme.indexOf("## Public TLS"));
     expect(section).toContain(`Caddy ${allVars.caddy_version}`);
   });
@@ -2283,7 +2336,6 @@ describe("public TLS", () => {
     ]);
     expect(tagged("playbooks/rendezvous.yml", "caddy_config")).toEqual([
       "Require the pinned Caddy before its configuration",
-      "Count the shared TLS policy in the installed Caddyfile",
       "Require the shared TLS policy before a site imports it",
       "Install the two Caddy virtual hosts",
       "Import the managed services on the running host",
@@ -2348,5 +2400,329 @@ describe("public TLS", () => {
     );
     expect(edge).toMatch(/^\s*min_tls_version\s+=\s+"1\.3"$/m);
     expect(edge).not.toMatch(/min_tls_version\s+=\s+"1\.[0-2]"/);
+  });
+});
+
+describe("staging", () => {
+  const playbook = () => readAnsible("playbooks/staging.yml");
+  const play = () =>
+    playWithTask(playbook(), "Install the staging site") as Play & {
+      vars: Record<string, string>;
+    };
+  const vars = () =>
+    (
+      Bun.YAML.parse(productionVars) as {
+        staging: Record<string, string | number>;
+      }
+    ).staging;
+  const named = (name: string) => task(play(), name) as unknown as Raw;
+  /** The tasks of the block run when staging_present is `when`. */
+  const branch = (when: string) =>
+    flatten(
+      play().tasks.filter((t) => t.when === when && t.block) as PlaybookTask[],
+    );
+
+  test("one playbook with a present and an absent state, and production reads none of its variables", () => {
+    expect(play().vars.staging_present).toBe(
+      "{{ (staging_state | default('present')) == 'present' }}",
+    );
+    const present = branch("staging_present");
+    const absent = branch("not staging_present");
+    expect(present.length).toBeGreaterThan(20);
+    expect(absent.length).toBeGreaterThan(8);
+    // Every task is in one of the two branches, after the one check.
+    expect(play().tasks.map((t) => t.when ?? "always")).toEqual([
+      "always",
+      "staging_present",
+      "not staging_present",
+    ]);
+    // Only the staging files name the staging variables.
+    const users = trackedAnsible("", [".yml", ".yaml", ".j2"]).filter((file) =>
+      /\{\{[^}]*\bstaging\.\w/.test(readAnsible(file)),
+    );
+    expect(users.sort()).toEqual([
+      "playbooks/staging.yml",
+      "templates/p2party-staging.service.j2",
+      "templates/staging.caddy.j2",
+      "templates/staging.env.j2",
+    ]);
+  });
+
+  test("the controller builds in a new private directory, removed at the end, and no controller step names a fixed path in a shared temporary directory", () => {
+    const present = play().tasks.find((t) => t.when === "staging_present")!;
+    const create = present.block![0] as unknown as Raw;
+    expect(create.name).toBe(
+      "Create a private build directory on this machine",
+    );
+    // mkdtemp: a new directory, mode 0700, that no other user made first.
+    expect(create["ansible.builtin.tempfile"]).toEqual({
+      state: "directory",
+      prefix: "p2party-staging.",
+    });
+    expect(create.register).toBe("staging_build");
+    expect(create.delegate_to).toBe("localhost");
+    expect(create.run_once).toBe(true);
+    // Every build path is that directory's.
+    expect(playbook()).not.toContain("build_dir");
+    expect(vars()).not.toHaveProperty("build_dir");
+    for (const name of [
+      "Extract that commit into the build directory",
+      "Build the Linux binary of that commit",
+      "Install the binary",
+      "Install the commit's Prisma schema, migrations and config",
+      "Install the website build",
+    ])
+      expect(JSON.stringify(named(name))).toContain("{{ staging_build.path }}");
+    // Removed whether the run succeeds or fails.
+    const removal = present.always![0] as unknown as Raw;
+    expect(removal.name).toBe("Remove the private build directory");
+    expect(removal["ansible.builtin.file"]).toEqual({
+      path: "{{ staging_build.path }}",
+      state: "absent",
+    });
+    expect(removal.delegate_to).toBe("localhost");
+    expect(removal.when).toBe("staging_build.path is defined");
+    // Nothing tracked under deploy/ansible, the example controller
+    // configuration included, names a fixed path under /tmp or /var/tmp.
+    const shared = /(?:^|[^\w$}.~-])\/(?:private\/)?(?:var\/)?tmp(?:\/|\b)/m;
+    const files = trackedAnsible("", [
+      ".yml",
+      ".yaml",
+      ".j2",
+      ".example",
+      ".sh",
+      ".mjs",
+      ".py",
+      ".json",
+    ]);
+    expect(files).toContain("ansible.cfg.example");
+    expect(files.filter((file) => shared.test(readAnsible(file)))).toEqual([]);
+    expect(shared.test("dest: /tmp/x")).toBe(true);
+    expect(shared.test('dir="/var/tmp/x"')).toBe(true);
+    expect(shared.test('"$WORK/tmp"')).toBe(false);
+    // The rehearsal's work directory falls back to one without TMPDIR, and is
+    // refused unless this user owns it.
+    const rehearsal = readFileSync(
+      join(repoRoot, "deploy/rehearsal/run.sh"),
+      "utf8",
+    );
+    expect(rehearsal).toContain('  mkdir -p "$WORK"\nfi\n');
+    expect(
+      rehearsal.indexOf('chmod 0700 "$WORK" 2>/dev/null || refuse'),
+    ).toBeGreaterThan(rehearsal.indexOf('  mkdir -p "$WORK"\nfi\n'));
+  });
+
+  test("the staging server has its own port, account, database, state and door secret, and the operator's one key", () => {
+    const staging = vars();
+    const production = Bun.YAML.parse(productionVars) as {
+      signaling_ports: number[];
+      signaling_workers: number;
+      rendezvous_gateway_ports: number[];
+    };
+    const workers = production.signaling_ports.flatMap((port) =>
+      Array.from({ length: production.signaling_workers }, (_, i) => port + i),
+    );
+    expect(staging.port).toBe(5960);
+    expect([
+      ...workers,
+      ...production.rendezvous_gateway_ports,
+      5911,
+      5912,
+      5920,
+      5933,
+    ]).not.toContain(staging.port);
+    expect(playbook()).toContain(
+      "staging.port | int not in production_ports | map('int') | list",
+    );
+    expect(staging.user).toBe("p2party-staging");
+    expect(staging.database).toBe("p2party_staging");
+    // The unit's StateDirectory is the state directory.
+    const unit = readAnsible("templates/p2party-staging.service.j2");
+    expect(staging.state_dir).toBe("/var/lib/p2party-staging");
+    expect(unit).toContain(
+      "StateDirectory={{ staging.state_dir | basename }}\n",
+    );
+    expect(unit).toContain("User={{ staging.user }}\n");
+    expect(unit).toContain("ProtectHome=yes\n");
+    const environment = readAnsible("templates/staging.env.j2");
+    const lines = environment
+      .split("\n")
+      .filter((line) => line && !line.startsWith("#"));
+    expect(lines).toEqual([
+      "SIGNALING_HOST={{ staging.domain }}",
+      "P2PARTY_ORIGIN=https://{{ staging.domain }}",
+      "P2PARTY_ROLES=signal",
+      "P2PARTY_OPERATOR_KEY_FILE={{ staging.state_dir }}/operator-ed25519.pem",
+      "P2PARTY_RELAY_ISSUER=http://{{ network.coturn }}:{{ operator_relay_http_port }}",
+      "P2PARTY_RELAY_ISSUER_ORIGIN=https://{{ domains.signaling }}",
+      "DATABASE_URL={{ staging_database_url }}&connection_limit=4",
+      "DOOR_TAG_SECRET={{ staging_door_tag_secret }}",
+      "TRUST_LOCAL_PROXY=true",
+      "SIGNALING_WORKERS=1",
+      "MAX_CONNECTIONS=500",
+      "SIGNALING_BIND_HOST=127.0.0.1",
+    ]);
+    // The issuer the signaling workers use, and no vault secret.
+    expect(readAnsible("templates/signaling.env.j2")).toContain(lines[4]!);
+    expect(environment).not.toContain("vault_");
+    // The door secret and the password are made on the host.
+    const secrets = named(
+      "Create the staging database password and door secret once",
+    );
+    expect(secrets.loop).toEqual(["database-password", "door-tag-secret"]);
+    expect(String(secrets["ansible.builtin.shell"])).toContain(
+      "openssl rand -hex 48",
+    );
+    // The operator's one key, by the signaling service's task.
+    const key = named(
+      "Give the staging server a copy of the operator's one key",
+    );
+    expect(key["ansible.builtin.include_tasks"]).toBe(
+      "{{ playbook_dir }}/../tasks/operator-key.yml",
+    );
+    expect(key.vars).toEqual({
+      operator_key_file: "{{ staging.state_dir }}/operator-ed25519.pem",
+      operator_key_owner: "{{ staging.user }}",
+      operator_key_group: "{{ staging.user }}",
+    });
+    // Before it serves, it proves it signs with the introduction workers' key.
+    expect(
+      position(play(), "Require one operator key for both"),
+    ).toBeGreaterThan(
+      position(play(), "Start the staging server on the new release"),
+    );
+  });
+
+  test("its database comes from the one dedicated-owner task, and absent drops it", () => {
+    const create = named("Create the staging database and its owner");
+    expect(create["ansible.builtin.import_tasks"]).toBe(
+      "{{ playbook_dir }}/../tasks/owned-database.yml",
+    );
+    expect((create.vars as Raw).owned_database).toBe("{{ staging.database }}");
+    const replica = Bun.YAML.parse(
+      readAnsible("tasks/hazel-replica-database.yml"),
+    ) as Raw[];
+    expect(
+      replica.find(
+        (t) =>
+          t.name === "Create the second ledger database with a dedicated owner",
+      )?.["ansible.builtin.import_tasks"],
+    ).toBe("{{ playbook_dir }}/../tasks/owned-database.yml");
+    const owned = readAnsible("tasks/owned-database.yml");
+    expect(owned).toContain("CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB");
+    expect(owned).toContain('REVOKE ALL ON DATABASE :"owned" FROM PUBLIC;');
+    const drop = named("Drop the staging database and its owner");
+    expect(drop.delegate_to).toBe("{{ groups['databases_production'][0] }}");
+    const sql = String(
+      (drop["ansible.builtin.command"] as { stdin: string }).stdin,
+    );
+    expect(sql).toContain("DROP DATABASE IF EXISTS %I WITH (FORCE)");
+    expect(sql).toContain("DROP ROLE IF EXISTS %I");
+    // The migrations run as the staging account, with the tooling deploy.yml
+    // installed, once its Prisma release is the commit's.
+    const migrate = named(
+      "Apply the commit's migrations to the staging database",
+    );
+    const argv = (migrate["ansible.builtin.command"] as { argv: string[] })
+      .argv;
+    expect(argv).toContain("--uid={{ staging.user }}");
+    expect(argv.slice(-2)).toEqual(["migrate", "deploy"]);
+    expect(
+      position(play(), "Require the staging commit's Prisma release"),
+    ).toBeLessThan(
+      position(play(), "Apply the commit's migrations to the staging database"),
+    );
+  });
+
+  test("the site sends the server's three paths to its port, serves the website with the edge's headers, and reloads Caddy only for a changed site file", () => {
+    const site = readAnsible("templates/staging.caddy.j2");
+    expect(site).toContain(
+      "@server path /ws /health /.well-known/p2party-server.json\n",
+    );
+    expect(site).toContain("reverse_proxy 127.0.0.1:{{ staging.port }} {");
+    expect(site).toContain("header_up X-Real-IP {client_ip}");
+    expect(site).toContain("root * {{ staging.site_root }}");
+    // The five headers, exactly as Terraform sets them on p2party.com.
+    const edge = readFileSync(
+      join(repoRoot, "deploy/terraform/p2party_frontend_headers.tf"),
+      "utf8",
+    );
+    const block = edge.slice(
+      edge.indexOf("frontend_response_headers = {"),
+      edge.indexOf("\n  }\n", edge.indexOf("frontend_response_headers = {")),
+    );
+    const terraform: Record<string, string> = {};
+    const csp = /"Content-Security-Policy" = join\("; ", \[([\s\S]*?)\]\)/.exec(
+      block,
+    )!;
+    terraform["Content-Security-Policy"] = [...csp[1]!.matchAll(/"([^"]+)"/g)]
+      .map((m) => m[1])
+      .join("; ");
+    for (const [, name, value] of block.matchAll(
+      /^\s*"([A-Za-z-]+)"\s*=\s*"([^"]*)"/gm,
+    ))
+      terraform[name!] = value!;
+    const caddy: Record<string, string> = {};
+    const headers = site.slice(site.indexOf("header {"));
+    for (const [, name, value] of headers
+      .slice(0, headers.indexOf("}"))
+      .matchAll(/^\s+([A-Za-z-]+) "(.*)"$/gm))
+      caddy[name!] = value!;
+    expect(Object.keys(terraform).length).toBe(5);
+    expect(caddy).toEqual(terraform);
+    // Only a changed or removed site file reloads Caddy, which closes the
+    // WebSockets it proxies, production's included, ten minutes later.
+    expect(named("Reload Caddy onto the staging site").when).toBe(
+      "staging_site.changed",
+    );
+    expect(named("Reload Caddy without the staging site").when).toBe(
+      "staging_site_removed.changed",
+    );
+    const validate = task(
+      play(),
+      "Validate the complete Caddy configuration with the staging site",
+    );
+    expect(validate.rescue?.[0]?.name).toBe(
+      "Remove the staging site that failed validation",
+    );
+    expect(
+      position(
+        play(),
+        "Validate the complete Caddy configuration with the staging site",
+      ),
+    ).toBeLessThan(position(play(), "Reload Caddy onto the staging site"));
+    const section = deployReadme
+      .slice(deployReadme.indexOf("## Staging"))
+      .replace(/\s+/g, " ");
+    expect(section).toContain(
+      "The run that installs the staging site and the run that removes it each reload Caddy, and a reload closes the signaling WebSockets open at that moment ten minutes later, production's included",
+    );
+    expect(section).toContain("Choose a quiet time for those two runs.");
+  });
+
+  test("absent removes everything present creates", () => {
+    const removed = named(
+      "Remove the staging release, environment, key, state and website",
+    );
+    expect(removed.loop).toEqual([
+      "{{ staging.release_root }}",
+      "{{ staging.config_dir }}",
+      "{{ staging.state_dir }}",
+      "{{ staging.site_root }}",
+    ]);
+    const created = named("Create the staging directories").loop as {
+      path: string;
+    }[];
+    for (const { path } of created) expect(removed.loop).toContain(path);
+    expect(
+      (named("Remove the staging unit")["ansible.builtin.file"] as Raw).path,
+    ).toBe("/etc/systemd/system/p2party-staging.service");
+    expect(
+      (named("Remove the staging site")["ansible.builtin.file"] as Raw).path,
+    ).toBe("{{ staging_site_file }}");
+    expect(
+      (named("Remove the staging account")["ansible.builtin.user"] as Raw)
+        .state,
+    ).toBe("absent");
   });
 });

@@ -1,0 +1,23 @@
+---
+# Every site file in /etc/caddy/p2party-sites imports the TLS policy that
+# templates/Caddyfile.j2 defines, (p2party_tls). A site file that imports a
+# missing policy would stop Caddy at its next start, so the installed
+# Caddyfile must already be the current one. Checked before a run changes
+# anything (rendezvous.yml, staging.yml).
+- name: Count the shared TLS policy in the installed Caddyfile
+  ansible.builtin.command:
+    argv: [grep, -Fxc, "(p2party_tls) {", /etc/caddy/Caddyfile]
+  register: installed_tls_policy
+  changed_when: false
+  failed_when: false
+
+- name: Require the shared TLS policy in the installed Caddyfile
+  ansible.builtin.assert:
+    that:
+      - installed_tls_policy.stdout | trim == '1'
+    fail_msg: >-
+      /etc/caddy/Caddyfile does not define the (p2party_tls) policy that the
+      site files import. This run has changed nothing. Install the current
+      Caddyfile first, with deploy/deploy.sh or with
+      playbooks/initial-setup.yml --tags caddy_config, then run this again
+      (deploy/README.md, "Public TLS").

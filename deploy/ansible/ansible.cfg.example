@@ -15,8 +15,9 @@ retry_files_enabled = False
 timeout = 30
 forks = 10
 
-# Logging
-log_path = /tmp/p2party-ansible.log
+# Logging, in this user's own directory: a fixed path in a shared temporary
+# directory is one another local user could create first.
+log_path = ~/.ansible/p2party-ansible.log
 
 # Callback plugins
 stdout_callback = ansible.builtin.default
@@ -32,7 +33,9 @@ become_user = root
 [ssh_connection]
 pipelining = True
 ssh_args = -o ControlMaster=auto -o ControlPersist=60s -o ForwardAgent=no
-control_path = /tmp/ansible-ssh-%%h-%%p-%%r
+# The SSH control sockets, in a directory Ansible makes for this user alone
+# (mode 0700), for the same reason.
+control_path_dir = ~/.ansible/cp
 retries = 3
 timeout = 30
 

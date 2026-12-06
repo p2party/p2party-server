@@ -690,7 +690,8 @@ In this order, from `deploy/ansible` with the production inventory and vault:
    changelog entry gives, so that the signaling workers' door grants are
    counted per client address.
 2. `vault_door_tag_secret` is in the vault ([Before deploying 0.13.0](#before-deploying-0130)).
-3. Before the deploy, read both operator keys (with Bun, whose TLS offers
+3. The release has been tried from the phone on [staging](#staging).
+4. Before the deploy, read both operator keys (with Bun, whose TLS offers
    the hybrid the sites require):
 
    ```bash
@@ -702,12 +703,12 @@ In this order, from `deploy/ansible` with the production inventory and vault:
    They differ until this release: validator-1 signs with the introduction
    workers' key, the signaling service with its own.
 
-4. The release built from the CUTOVER commit, together with the site that
+5. The release built from the CUTOVER commit, together with the site that
    ships the protocol-8 SDK: `../deploy.sh`. It also points the signaling
    service at the introduction workers' key ([One operator key](#one-operator-key)).
    Then the same two reads print one key, and `/health` says
    `protocolVersion: 8`.
-5. The site's bundled directory, which names the signaling instance by its
+6. The site's bundled directory, which names the signaling instance by its
    key: in the site repository, `node scripts/serverDirectory.mjs --write`,
    then build and upload the site.
 
@@ -750,6 +751,130 @@ and staging. `operator_key_source` then names the vault, not a file on the
 host. It takes the owner copying the key from the host into the vault once.
 Until then, back up `/var/lib/p2party-introduce/operator-ed25519.pem` with
 the host.
+
+## Staging
+
+`playbooks/staging.yml` runs a second p2party server and the website on the
+signaling host, at `https://staging.p2party.com`, for trying a release from a
+phone, on its mobile network, before it ships. It runs beside production and
+apart from it: its own account (`p2party-staging`), unit
+(`p2party-staging.service`), loopback port (5960), database
+(`p2party_staging`, on the database host, owned by a login of its own), door
+secret (made on the host, not in the vault), state directory and Caddy site.
+It shares two things with production. It signs with a copy of the operator's
+one key ([One operator key](#one-operator-key)), so that the invitations the
+staging site makes find their doors at the staging server. And its door
+relay grants come from the production relay host's issuer
+(`P2PARTY_RELAY_ISSUER_ORIGIN=https://signaling.p2party.com`), so they count
+against the same per-address budgets as production's, and the relay host must
+run 0.12.2 or later. The settings are `staging` in
+`group_vars/production/vars.yml`. Terraform takes no part: its local inputs
+do not match production, so never run `terraform apply` for staging.
+
+**Caddy reloads close production's WebSockets, ten minutes later.** The run
+that installs the staging site and the run that removes it each reload Caddy,
+and a reload closes the signaling WebSockets open at that moment ten minutes
+later, production's included, because every proxy sets `stream_close_delay
+10m` ([Caddy reloads and open
+WebSockets](#caddy-reloads-and-open-websockets)); their clients reconnect
+then. Before 0.12.2's Caddyfile is installed, the same reload closes them at
+once. Choose a quiet time for those two runs. The playbook reloads Caddy only
+when the site file changed, so a run that updates the server or the website
+closes nothing in production.
+
+### Steps
+
+From `deploy/ansible` with the production inventory and vault, after the
+relay host runs 0.12.2 or later:
+
+1. **DNS, by hand.** In Cloudflare's `p2party.com` zone, add a CNAME record
+   `staging` with target `signaling.p2party.com` and proxy status **DNS
+   only** (grey cloud), as `validator-1` and `validator-2` are. Caddy obtains
+   the name's certificate from Let's Encrypt at its first reload, and the
+   certificate's key is the P-384 key every site here uses. Check with
+   `dig +short staging.p2party.com`, which prints `signaling.p2party.com.`
+   and its address.
+2. **The server.** At a quiet time (this run installs the Caddy site):
+
+   ```bash
+   ansible-playbook playbooks/staging.yml -e staging_ref=fix/door-review-server
+   ```
+
+   It extracts that commit with `git archive` into a new private directory
+   (Ansible's `tempfile`, mode 0700, in this machine's temporary directory,
+   never a fixed path another user could make first), builds its Linux binary
+   there with the pinned Bun, and on the signaling host creates the account and
+   the database, copies the operator key, installs the release, applies the
+   commit's migrations with the Prisma CLI that `deploy.yml` installed
+   (refusing if its release differs from the commit's), starts the unit and
+   installs the Caddy site. It then reads `https://staging.p2party.com/health`
+   (protocol 8) and the descriptor, whose key must be the introduction
+   workers', and removes the build directory, whether or not the run succeeded.
+
+3. **The website**, in the site repository on `feat/one-room` with Node 26
+   (`PATH="/opt/homebrew/bin:$PATH"`). The site bundles the directory a
+   room's doors use (`src/content/server-directory.json`, read by
+   `src/lib/siteServers.ts`), and `VITE_SERVER_DIRECTORY` replaces it at
+   build time. The staging directory lists the staging server, from its
+   signed descriptor, and validator-1, whose entry names the introduction
+   stores' key:
+
+   ```bash
+   git show HEAD:src/content/server-directory.json > /tmp/p2party-bundled-directory.json
+   node scripts/serverDirectory.mjs --write https://staging.p2party.com
+   node -e '
+   const fs = require("fs");
+   const staging = JSON.parse(fs.readFileSync("src/content/server-directory.json", "utf8"));
+   const bundled = JSON.parse(fs.readFileSync("/tmp/p2party-bundled-directory.json", "utf8"));
+   const stores = bundled.instances.filter((i) => i.origin === "https://validator-1.p2party.com");
+   const directory = { ...staging, instances: [...staging.instances, ...stores] };
+   const keys = new Set(directory.instances.map((i) => i.operator.key));
+   if (keys.size !== 1) throw new Error("staging and validator-1 sign with different keys");
+   fs.writeFileSync("/tmp/p2party-staging-directory.json", JSON.stringify(directory));
+   '
+   git restore src/content/server-directory.json
+   VITE_INVITE_ORIGIN=https://staging.p2party.com \
+   VITE_SERVER_DIRECTORY="$(cat /tmp/p2party-staging-directory.json)" \
+     npm run build
+   ```
+
+   No key leaves the host. The staging server signs its descriptor there
+   with its copy of the operator key; `serverDirectory.mjs` fetches it and
+   verifies the signature with the SDK's `loadDirectory` before it writes
+   the entry; the entry, and so the bundle, holds only the public key and
+   the server's URLs. The validator-1 entry is the one the branch already
+   bundles: validator-1 speaks protocol 7 until the cutover, and the SDK's
+   `loadDirectory` refuses its descriptor until then. `VITE_INVITE_ORIGIN`
+   makes every invitation link name the staging site;
+   `VITE_INTRODUCTION_STORES` stays unset, so links use the production
+   introduction stores.
+
+4. **The website on the host.** From `deploy/ansible` again, with the
+   absolute path of the build:
+
+   ```bash
+   ansible-playbook playbooks/staging.yml -e staging_ref=fix/door-review-server \
+     -e staging_site_build=/path/to/p2party.com/dist
+   ```
+
+   The Caddy site is unchanged, so Caddy is not reloaded.
+
+5. **Check.** Open `https://staging.p2party.com` on the phone over its
+   mobile network, create a room, and open its invitation on a second
+   device. On the host: `journalctl -u p2party-staging -f` and
+   `systemctl status p2party-staging`.
+
+**Removal**, at a quiet time (this run reloads Caddy):
+
+```bash
+ansible-playbook playbooks/staging.yml -e staging_state=absent
+```
+
+It removes the Caddy site and reloads Caddy, stops and removes the unit,
+drops the database and its login, deletes the release, environment, key
+copy, state and website, and removes the account. Then delete the
+`staging` DNS record by hand. The certificate stays in Caddy's storage until
+it expires; it names only `staging.p2party.com`.
 
 ## Database trust
 
