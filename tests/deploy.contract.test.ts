@@ -969,6 +969,81 @@ describe("production deployment contract", () => {
     expect(addresses).not.toContain("vault");
   });
 
+  test("the signaling service signs with the introduction workers' operator key, copied beside its own", () => {
+    const vars = Bun.YAML.parse(productionVars) as Record<string, string>;
+    // The introduction workers' key: their state directory's.
+    expect(vars.operator_key_source).toBe(
+      "/var/lib/p2party-introduce/operator-ed25519.pem",
+    );
+    expect(readAnsible("templates/p2party-server@.service.j2")).toContain(
+      "StateDirectory=p2party-introduce\n",
+    );
+    const front = readAnsible("playbooks/rendezvous.yml");
+    expect(front).toContain("store_state_root: /var/lib/p2party-introduce\n");
+    expect(front).toContain("P2PARTY_STATE_DIR={{ store_state_root }}");
+    // The copy sits beside the service's own key and never replaces it.
+    const copy = vars.signaling_operator_key_file!;
+    expect(copy.startsWith("{{ app.home }}/server/operator/")).toBe(true);
+    expect(copy.endsWith("/operator-ed25519.pem")).toBe(false);
+    const environment = readAnsible("templates/signaling.env.j2");
+    const relayBlock = environment.slice(
+      environment.indexOf("{% if hosted_relay_enabled"),
+      environment.indexOf("{% endif %}"),
+    );
+    expect(relayBlock).toContain(
+      "P2PARTY_OPERATOR_KEY_FILE={{ signaling_operator_key_file | default('') }}\n",
+    );
+    expect(relayBlock).toContain(
+      "P2PARTY_STATE_DIR={{ app.home }}/server/operator\n",
+    );
+    // One task copies it: required to exist, never created, private.
+    const tasks = Bun.YAML.parse(
+      readAnsible("tasks/operator-key.yml"),
+    ) as PlaybookTask[];
+    const names = tasks.map((t) => t.name);
+    const required = names.indexOf(
+      "Require the operator key before a service is pointed at it",
+    );
+    const copied = tasks.find(
+      (t) => t.name === "Give the service its own copy of the operator key",
+    )!;
+    expect(required).toBeGreaterThanOrEqual(0);
+    expect(required).toBeLessThan(tasks.indexOf(copied));
+    expect((copied as unknown as Raw)["ansible.builtin.copy"]).toEqual({
+      src: "{{ operator_key_source }}",
+      dest: "{{ operator_key_file }}",
+      remote_src: true,
+      owner: "{{ operator_key_owner }}",
+      group: "{{ operator_key_group }}",
+      mode: "0600",
+    });
+    expect([copied.diff, copied.no_log]).toEqual([false, true]);
+    expect(readAnsible("tasks/operator-key.yml")).not.toMatch(
+      /genpkey|generate|openssl/,
+    );
+    // Both playbooks that write the environment copy the key first.
+    for (const [playbook, written] of [
+      [deploy, "Stage the signaling environment file"],
+      [initialSetup, "Deploy .env file"],
+    ] as const) {
+      const name =
+        "Give the signaling service a copy of the operator's one key";
+      const play = playWithTask(playbook, name);
+      const include = task(play, name) as PlaybookTask & {
+        include_tasks?: string;
+      };
+      expect(include.include_tasks).toBe(
+        "{{ playbook_dir }}/../tasks/operator-key.yml",
+      );
+      expect(include.vars).toEqual({
+        operator_key_file: "{{ signaling_operator_key_file }}",
+        operator_key_owner: "{{ app.user }}",
+        operator_key_group: "{{ app.group }}",
+      });
+      expect(position(play, name)).toBeLessThan(position(play, written));
+    }
+  });
+
   test("coturn keeps no log file of usernames and client addresses", () => {
     expect(turnserverConfig).toMatch(/^log-file=\/dev\/null$/m);
     expect(turnserverConfig).toMatch(/^no-stdout-log$/m);

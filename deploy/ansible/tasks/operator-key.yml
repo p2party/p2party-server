@@ -1,0 +1,41 @@
+---
+# A service's copy of the operator key (operator_key_source, group_vars/
+# production/vars.yml): operator_key_file, readable by operator_key_owner
+# alone. The source must already exist. A missing key is never replaced by a
+# new one, which would change the identity every descriptor and invitation
+# names (deploy/README.md, "One operator key").
+- name: Find the operator key the introduction workers sign with
+  ansible.builtin.stat:
+    path: "{{ operator_key_source }}"
+  register: operator_key_found
+
+- name: Require the operator key before a service is pointed at it
+  ansible.builtin.assert:
+    that:
+      - operator_key_found.stat.isreg | default(false)
+    fail_msg: >-
+      {{ operator_key_source }} does not exist. It is created when the
+      introduction workers first start (playbooks/rendezvous.yml), and this
+      run must not create another operator key. On a new host, run this
+      playbook once with -e hosted_relay_enabled=false, then
+      playbooks/rendezvous.yml, then this playbook again (deploy/README.md,
+      "One operator key").
+
+- name: Keep the service's key directory private to its account
+  ansible.builtin.file:
+    path: "{{ operator_key_file | dirname }}"
+    state: directory
+    owner: "{{ operator_key_owner }}"
+    group: "{{ operator_key_group }}"
+    mode: "0700"
+
+- name: Give the service its own copy of the operator key
+  ansible.builtin.copy:
+    src: "{{ operator_key_source }}"
+    dest: "{{ operator_key_file }}"
+    remote_src: true
+    owner: "{{ operator_key_owner }}"
+    group: "{{ operator_key_group }}"
+    mode: "0600"
+  diff: false
+  no_log: true

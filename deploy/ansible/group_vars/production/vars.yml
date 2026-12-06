@@ -87,3 +87,18 @@ operator_lookup_urls: "{{ hosted_lookup_urls | default('stun:' ~ domains.stun ~ 
 operator_relay_udp_min: "{{ hosted_relay_udp_min | default(49152) }}"
 operator_relay_udp_max: "{{ hosted_relay_udp_max | default(49663) }}"
 operator_relay_urls: "{{ hosted_relay_urls | default('turn:' ~ domains.turn ~ ':' ~ ports.coturn_stun ~ '?transport=udp,turns:' ~ domains.turn ~ ':' ~ ports.coturn ~ '?transport=tcp') }}"
+
+# One operator key signs every descriptor the signaling host publishes: the
+# introduction workers' key, which signs validator-1's descriptor and which
+# invitations, group consents and lookup hints already name. The SDK holds an
+# invitation's door at the signal instances under the key of the link's
+# introduction stores, so the signaling service signs with it too.
+# tasks/operator-key.yml copies it for each service that needs it; a missing
+# key is never replaced by a new one. The introduction workers keep it in
+# their StateDirectory (templates/p2party-server@.service.j2).
+operator_key_source: /var/lib/p2party-introduce/operator-ed25519.pem
+# The signaling service's copy, beside its former key (operator-ed25519.pem
+# in the same directory), which stays untouched: an empty value renders no
+# P2PARTY_OPERATOR_KEY_FILE, and the service signs with that key again
+# (deploy/README.md, "One operator key").
+signaling_operator_key_file: "{{ app.home }}/server/operator/introduction-operator-ed25519.pem"

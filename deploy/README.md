@@ -682,6 +682,75 @@ No door table names a locator. A door is keyed by an HMAC-SHA-512 of its locator
 
 Set `vault_door_tag_secret` (at least 32 bytes, `openssl rand -base64 48`) in the vault. `signaling.env.j2` renders it as `DOOR_TAG_SECRET`. Every worker and every host sharing the database must hold the same value, or a knock on one will not find a door registered on another. It is required: a signaling service without it, or with a shorter one, refuses to start, and `--check-config` fails. The migrations `20261206000000_door_tables` and `20261206000100_door_lineage` create the three tables and let a door's instance own its next day's row. Like every migration, they run with every worker stopped.
 
+## Cutover to protocol 8 (0.13.0)
+
+In this order, from `deploy/ansible` with the production inventory and vault:
+
+1. The relay host runs 0.12.2 or later, rolled out in the order its
+   changelog entry gives, so that the signaling workers' door grants are
+   counted per client address.
+2. `vault_door_tag_secret` is in the vault ([Before deploying 0.13.0](#before-deploying-0130)).
+3. Before the deploy, read both operator keys (with Bun, whose TLS offers
+   the hybrid the sites require):
+
+   ```bash
+   for site in validator-1 signaling; do
+     bun -e "console.log((await (await fetch('https://$site.p2party.com/.well-known/p2party-server.json')).json()).operator.key)"
+   done
+   ```
+
+   They differ until this release: validator-1 signs with the introduction
+   workers' key, the signaling service with its own.
+
+4. The release built from the CUTOVER commit, together with the site that
+   ships the protocol-8 SDK: `../deploy.sh`. It also points the signaling
+   service at the introduction workers' key ([One operator key](#one-operator-key)).
+   Then the same two reads print one key, and `/health` says
+   `protocolVersion: 8`.
+5. The site's bundled directory, which names the signaling instance by its
+   key: in the site repository, `node scripts/serverDirectory.mjs --write`,
+   then build and upload the site.
+
+### One operator key
+
+An invitation link's door is held at the signal instances whose operator key
+is the key of the link's introduction stores. On the hosted operator the
+stores, validator-1 and validator-2, sign with the introduction workers' key,
+and until 0.13.0 the signaling service signed with a key of its own, so a
+link had no door. Now one key signs both: the introduction workers' key,
+which invitations, group consents and lookup hints already name.
+
+`tasks/operator-key.yml` copies `operator_key_source`
+(`/var/lib/p2party-introduce/operator-ed25519.pem`) to
+`signaling_operator_key_file`
+(`{{ app.home }}/server/operator/introduction-operator-ed25519.pem`), mode 0600,
+owned by the signaling account, and `signaling.env.j2` names the copy in
+`P2PARTY_OPERATOR_KEY_FILE`. `deploy.yml` and `initial-setup.yml` copy it
+before they write the environment. The task refuses to run when the source
+key does not exist: no run creates an operator key. On a new host the
+introduction workers create theirs at their first start, so run
+`initial-setup.yml` and `deploy.yml` once with `-e hosted_relay_enabled=false`,
+then `rendezvous.yml`, then both again.
+
+The signaling service's former key stays where it was,
+`{{ app.home }}/server/operator/operator-ed25519.pem`, untouched. To roll
+back, set `signaling_operator_key_file: ""` in `group_vars/production/vars.yml`
+and deploy: the environment then names no key file, and the service signs
+with its former key again. Links then have no door again.
+
+The relay host keeps a third key, in `/var/lib/p2party-relay`. Nothing
+fetches its descriptor, so it does not matter for doors.
+
+**Later: the key in the vault.** The key exists only on the signaling host.
+A rebuilt host would create a new one, and every invitation that names the
+old key would lose its door. The next step is a vault variable,
+`vault_operator_key` (the PKCS#8 PEM), written by one task to every service
+that signs: the introduction workers, the signaling service, the relay host
+and staging. `operator_key_source` then names the vault, not a file on the
+host. It takes the owner copying the key from the host into the vault once.
+Until then, back up `/var/lib/p2party-introduce/operator-ed25519.pem` with
+the host.
+
 ## Database trust
 
 For a release on an already provisioned database, run `./deploy/deploy.sh --application-only` from the repository root. The signaling service authenticates the private database IP against its installed, root-owned CA and requires at least 30 days of validity on the CA and leaf. It checks the release's Prisma migration status with the service credentials before stopping any worker. Pending or failed Prisma migrations require the full deployment. The ledger still applies its own transactional, genesis-pinned schema at startup. Database host administration and certificate renewal use the full deployment or the provisioning playbook.

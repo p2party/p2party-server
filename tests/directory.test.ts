@@ -3,7 +3,7 @@ import { hostedGatewayConfig } from "../src/rendezvous/gateway";
 import { turnSettings } from "../src/relay/role";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -122,6 +122,43 @@ test("the independent operator key persists across concurrent starts", async () 
     expect((await stat(join(state, "operator-ed25519.pem"))).mode & 0o777).toBe(
       0o600,
     );
+  } finally {
+    await rm(state, { recursive: true, force: true });
+  }
+});
+test("a shared operator key file outranks the state directory's key, and an empty one does not", async () => {
+  // The hosted signaling service signs with the introduction workers' key
+  // (deploy/ansible/tasks/operator-key.yml) and keeps its own; rolling back
+  // renders P2PARTY_OPERATOR_KEY_FILE empty.
+  const state = await mkdtemp(join(tmpdir(), "p2party-operator-"));
+  try {
+    const keyOf = async (env: NodeJS.ProcessEnv) =>
+      signingDescriptor(config(alpha), await operatorKey(env), []).operator.key;
+    const own = await keyOf({ P2PARTY_STATE_DIR: state });
+    const shared = join(state, "introduction-operator-ed25519.pem");
+    await writeFile(
+      shared,
+      generateKeyPairSync("ed25519").privateKey.export({
+        format: "pem",
+        type: "pkcs8",
+      }),
+      { mode: 0o600 },
+    );
+    const named = await keyOf({
+      P2PARTY_STATE_DIR: state,
+      P2PARTY_OPERATOR_KEY_FILE: shared,
+    });
+    expect(named).not.toBe(own);
+    expect(
+      await keyOf({ P2PARTY_STATE_DIR: state, P2PARTY_OPERATOR_KEY_FILE: "" }),
+    ).toBe(own);
+    // A named file that is missing is an error, never a new key.
+    await expect(
+      operatorKey({
+        P2PARTY_STATE_DIR: state,
+        P2PARTY_OPERATOR_KEY_FILE: join(state, "missing.pem"),
+      }),
+    ).rejects.toThrow();
   } finally {
     await rm(state, { recursive: true, force: true });
   }

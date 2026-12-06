@@ -196,6 +196,16 @@
       include_tasks: "{{ playbook_dir }}/../tasks/relay-addresses.yml"
       when: hosted_relay_enabled | default(false) | bool
 
+    - name: Give the signaling service a copy of the operator's one key
+      include_tasks: "{{ playbook_dir }}/../tasks/operator-key.yml"
+      vars:
+        operator_key_file: "{{ signaling_operator_key_file }}"
+        operator_key_owner: "{{ app.user }}"
+        operator_key_group: "{{ app.group }}"
+      when:
+        - hosted_relay_enabled | default(false) | bool
+        - signaling_operator_key_file | default('') | length > 0
+
     - name: Deploy .env file
       template:
         src: "{{ playbook_dir }}/../templates/signaling.env.j2"
