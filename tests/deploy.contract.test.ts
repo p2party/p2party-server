@@ -2725,6 +2725,87 @@ describe("staging", () => {
         .state,
     ).toBe("absent");
   });
+
+  test("absent stops the server and deletes its key copy before any step that can fail on another service", () => {
+    const at = (name: string) => position(play(), name);
+    const removed =
+      "Remove the staging release, environment, key, state and website";
+    // The key copy is in the state directory that step deletes.
+    const key = named(
+      "Give the staging server a copy of the operator's one key",
+    ).vars as Raw;
+    expect(String(key.operator_key_file)).toStartWith(
+      "{{ staging.state_dir }}/",
+    );
+    expect(named(removed).loop).toContain("{{ staging.state_dir }}");
+    expect(at("Stop and disable the staging server")).toBeLessThan(at(removed));
+    for (const later of [
+      "Remove the staging site",
+      "Validate the Caddy configuration without the staging site",
+      "Reload Caddy without the staging site",
+      "Drop the staging database and its owner",
+      "Remove the staging account",
+    ])
+      expect(at(removed)).toBeLessThan(at(later));
+  });
+
+  test("it builds only a commit on a reviewed branch, before anything is built or any host is changed", () => {
+    expect((vars() as Raw).reviewed_branches).toEqual([
+      "master",
+      "fix/door-review-server",
+    ]);
+    const find = named("Find the commit on the reviewed branches");
+    // Ancestor of, or equal to, the local branch's tip: refs/heads, never a
+    // remote-tracking ref the public origin moves.
+    expect(find["ansible.builtin.command"]).toEqual({
+      argv: [
+        "git",
+        "-C",
+        "{{ repo_path }}",
+        "merge-base",
+        "--is-ancestor",
+        "{{ staging_commit.stdout }}",
+        "refs/heads/{{ item }}",
+      ],
+    });
+    expect(find.loop).toBe("{{ staging.reviewed_branches }}");
+    // A missing branch or any git error counts as not reviewed.
+    expect(find.failed_when).toBe(false);
+    expect(
+      (named("Require a reviewed commit")["ansible.builtin.assert"] as Raw)
+        .that,
+    ).toEqual([
+      "staging_reviewed.results | selectattr('rc', 'equalto', 0) | list | length > 0",
+    ]);
+    const at = (name: string) => position(play(), name);
+    expect(at("Name the commit to build")).toBeLessThan(
+      at("Find the commit on the reviewed branches"),
+    );
+    expect(at("Find the commit on the reviewed branches")).toBeLessThan(
+      at("Require a reviewed commit"),
+    );
+    expect(at("Require a reviewed commit")).toBeLessThan(
+      at("Extract that commit into the build directory"),
+    );
+    // Both on this machine, in the block that builds.
+    const build = task(
+      play(),
+      "Build the staging server from a commit, on this machine",
+    ) as unknown as Raw;
+    expect(build.delegate_to).toBe("localhost");
+    const names = (build.block as Raw[]).map((t) => t.name);
+    expect(names).toContain("Find the commit on the reviewed branches");
+    expect(names).toContain("Require a reviewed commit");
+    const section = deployReadme
+      .slice(deployReadme.indexOf("## Staging"))
+      .replace(/\s+/g, " ");
+    expect(section).toContain(
+      "It runs with the operator key; remove it after the test.",
+    );
+    expect(section).toContain(
+      "Staging is meant to exist for one phone test: run it, try the release, and remove it the same day",
+    );
+  });
 });
 
 describe("database access", () => {

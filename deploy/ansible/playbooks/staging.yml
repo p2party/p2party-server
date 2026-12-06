@@ -13,6 +13,10 @@
 #     [-e staging_site_build=<the website's dist directory>]
 #   ansible-playbook playbooks/staging.yml -e staging_state=absent
 #
+# The staging server signs with the operator key, so staging_ref must be a
+# commit on one of staging.reviewed_branches. Staging is for one phone test:
+# remove it afterwards.
+#
 # The website is optional: the site build names the staging server's signed
 # descriptor, so the first run serves the server alone, and a second one adds
 # the website. A run that adds or removes the staging Caddy site reloads
@@ -100,6 +104,38 @@
                   ]
               register: staging_commit
               changed_when: false
+
+            # The staging server signs with the operator key, which also
+            # signs group consents and lookup hints, so only a commit that
+            # has been reviewed runs with it: one that a reviewed branch, as
+            # this machine's repository holds it, contains (deploy/README.md,
+            # "Staging").
+            - name: Find the commit on the reviewed branches
+              ansible.builtin.command:
+                argv:
+                  [
+                    git,
+                    -C,
+                    "{{ repo_path }}",
+                    merge-base,
+                    --is-ancestor,
+                    "{{ staging_commit.stdout }}",
+                    "refs/heads/{{ item }}",
+                  ]
+              loop: "{{ staging.reviewed_branches }}"
+              register: staging_reviewed
+              changed_when: false
+              failed_when: false
+
+            - name: Require a reviewed commit
+              ansible.builtin.assert:
+                that:
+                  - staging_reviewed.results | selectattr('rc', 'equalto', 0) | list | length > 0
+                fail_msg: >-
+                  {{ staging_ref }} ({{ staging_commit.stdout }}) is on none of
+                  the reviewed branches {{ staging.reviewed_branches | join(', ') }}
+                  in {{ repo_path }}, and staging runs with the operator key.
+                  This run has changed nothing on any host.
 
             - name: Extract that commit into the build directory
               ansible.builtin.shell: |
@@ -501,9 +537,40 @@
     # ------------------------------------------------------------------------
     # absent
     # ------------------------------------------------------------------------
+    # The server stops and its copy of the operator key goes first, so that a
+    # later step that fails (Caddy, the database host) leaves no key behind.
     - name: Remove the staging server and website
       when: not staging_present
       block:
+        - ansible.builtin.service_facts:
+
+        - name: Stop and disable the staging server
+          ansible.builtin.systemd_service:
+            name: p2party-staging
+            state: stopped
+            enabled: false
+          when: "'p2party-staging.service' in ansible_facts.services"
+
+        - name: Remove the staging release, environment, key, state and website
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ staging.release_root }}"
+            - "{{ staging.config_dir }}"
+            - "{{ staging.state_dir }}"
+            - "{{ staging.site_root }}"
+
+        - name: Remove the staging unit
+          ansible.builtin.file:
+            path: /etc/systemd/system/p2party-staging.service
+            state: absent
+          register: staging_unit_removed
+
+        - ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: staging_unit_removed.changed
+
         - name: Remove the staging site
           ansible.builtin.file:
             path: "{{ staging_site_file }}"
@@ -522,25 +589,6 @@
             name: caddy
             state: reloaded
           when: staging_site_removed.changed
-
-        - ansible.builtin.service_facts:
-
-        - name: Stop and disable the staging server
-          ansible.builtin.systemd_service:
-            name: p2party-staging
-            state: stopped
-            enabled: false
-          when: "'p2party-staging.service' in ansible_facts.services"
-
-        - name: Remove the staging unit
-          ansible.builtin.file:
-            path: /etc/systemd/system/p2party-staging.service
-            state: absent
-          register: staging_unit_removed
-
-        - ansible.builtin.systemd_service:
-            daemon_reload: true
-          when: staging_unit_removed.changed
 
         - name: Drop the staging database and its owner
           ansible.builtin.command:
@@ -567,16 +615,6 @@
               SELECT format('DROP ROLE IF EXISTS %I', :'owned')
               \gexec
           delegate_to: "{{ groups['databases_production'][0] }}"
-
-        - name: Remove the staging release, environment, key, state and website
-          ansible.builtin.file:
-            path: "{{ item }}"
-            state: absent
-          loop:
-            - "{{ staging.release_root }}"
-            - "{{ staging.config_dir }}"
-            - "{{ staging.state_dir }}"
-            - "{{ staging.site_root }}"
 
         - name: Remove the staging account
           ansible.builtin.user:

@@ -784,6 +784,26 @@ once. Choose a quiet time for those two runs. The playbook reloads Caddy only
 when the site file changed, so a run that updates the server or the website
 closes nothing in production.
 
+**It runs with the operator key; remove it after the test.** The staging
+server holds a copy of the operator's one key, which also signs the operator
+descriptors, group consents and lookup hints. It needs the key: an
+invitation's door is found by the key of the link's introduction stores, and
+staging uses production's stores. Whoever runs code in the staging process
+can therefore sign as the operator for as long as staging exists. The
+playbook narrows who that can be. It builds only a commit on a reviewed
+branch, `staging.reviewed_branches` in `group_vars/production/vars.yml`
+(`master` and `fix/door-review-server`): the tip of one of them, or a commit
+it contains, as this machine's repository holds them (`refs/heads/`, never
+the remote's), so a commit fetched from the public origin that nobody
+reviewed is refused before anything is built. The server runs under its own
+account, the key mode 0600 in its 0700 state directory, with
+`ProtectSystem=strict`, `ProtectHome` and `NoNewPrivileges`, and its database
+login reaches no production database. What remains: a flaw in the reviewed
+commit, which staging exposes with the key before the release ships, and
+whoever can move one of those local branches chooses what staging runs.
+Staging is meant to exist for one phone test: run it, try the release, and
+remove it the same day ([Removal](#removal)).
+
 ### Steps
 
 From `deploy/ansible` with the production inventory and vault, after the
@@ -802,12 +822,13 @@ relay host runs 0.12.2 or later:
    ansible-playbook playbooks/staging.yml -e staging_ref=fix/door-review-server
    ```
 
-   It extracts that commit with `git archive` into a new private directory
-   (Ansible's `tempfile`, mode 0700, in this machine's temporary directory,
-   never a fixed path another user could make first), builds its Linux binary
-   there with the pinned Bun, and on the signaling host creates the account and
-   the database, applies [Database access](#database-access) to every
-   database, copies the operator key, installs the release, applies the
+   It refuses a commit that is on none of the reviewed branches, and changes
+   nothing then. It extracts the commit with `git archive` into a new private
+   directory (Ansible's `tempfile`, mode 0700, in this machine's temporary
+   directory, never a fixed path another user could make first), builds its
+   Linux binary there with the pinned Bun, and on the signaling host creates
+   the account and the database, applies [Database access](#database-access)
+   to every database, copies the operator key, installs the release, applies the
    commit's migrations with the Prisma CLI that `deploy.yml` installed
    (refusing if its release differs from the commit's), starts the unit and
    installs the Caddy site. It then reads `https://staging.p2party.com/health`
@@ -867,17 +888,23 @@ relay host runs 0.12.2 or later:
    device. On the host: `journalctl -u p2party-staging -f` and
    `systemctl status p2party-staging`.
 
-**Removal**, at a quiet time (this run reloads Caddy):
+### Removal
+
+At a quiet time (this run reloads Caddy):
 
 ```bash
 ansible-playbook playbooks/staging.yml -e staging_state=absent
 ```
 
-It removes the Caddy site and reloads Caddy, stops and removes the unit,
-drops the database and its login, deletes the release, environment, key
-copy, state and website, and removes the account. Then delete the
-`staging` DNS record by hand. The certificate stays in Caddy's storage until
-it expires; it names only `staging.p2party.com`.
+It stops and disables the server and deletes the release, the environment
+(the database password and door secret), the state directory with the copy
+of the operator key, and the website, first, so that a later step that fails
+leaves no key behind. It then removes the unit, removes the Caddy site and
+reloads Caddy, drops the database (closing its sessions) and its login, and
+removes the account and its group. Then delete the `staging` DNS record by
+hand. Two things stay: the server's lines in the journal, which age out with
+the journal's retention, and the certificate in Caddy's storage, until it
+expires; it names only `staging.p2party.com`.
 
 ## Database trust
 

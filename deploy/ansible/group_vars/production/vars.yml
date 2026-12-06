@@ -122,6 +122,10 @@ staging:
   # connections of a commit from before the cutover, and the one the
   # migration opens while the server still runs.
   connection_limit: 8
+  # Staging runs with the operator key, so it builds only a reviewed commit:
+  # staging_ref must be the tip of one of these branches, or a commit it
+  # contains, in this machine's repository (refs/heads/<branch>).
+  reviewed_branches: [master, fix/door-review-server]
   # Root-owned: the release (binary, Prisma schema and migrations), and the
   # environment with the database password and door secret.
   release_root: /opt/p2party-staging
