@@ -1,4 +1,4 @@
-# Hazel public testnet
+# Public testnet
 
 This is a public development network for experimenting with native post-quantum transfers. The 128 genesis units have weight one and no monetary value. A single signaling validator orders transfers. Anyone can query units and receipts or submit a correctly signed transfer. The testnet has no public mint.
 
@@ -28,4 +28,4 @@ To exercise the grant without opening a vault or contacting the public validator
 
 ## Roadmap
 
-Hazel exercises algorithm selection, exact receipt recovery, double-spend protection and native currency access through ethers and viem. Distributed proof-of-stake ordering, independent validators, staking and recovery policies, denominations that can be split or joined, and mainnet supply decisions are future work. Testnet balances have no entitlement to future issuance. [Native verifier](https://github.com/p2party/libdemos/tree/master/ledger)
+The testnet exercises algorithm selection, exact receipt recovery, double-spend protection and native currency access through ethers and viem. Distributed proof-of-stake ordering, independent validators, staking and recovery policies, denominations that can be split or joined, and mainnet supply decisions are future work. Testnet balances have no entitlement to future issuance. [Native verifier](https://github.com/p2party/libdemos/tree/master/ledger)

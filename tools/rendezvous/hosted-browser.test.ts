@@ -26,7 +26,7 @@ async function availablePort() {
 
 const scenarios = [
   [
-    "four hosted introductions share two workers without Hazel and five direct conversations continue",
+    "four hosted introductions share two workers without the ledger and five direct conversations continue",
     "e2e/hosted-blind-chat.mjs",
   ],
   [

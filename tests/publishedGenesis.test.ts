@@ -7,7 +7,7 @@ import {
   readGenesisConfiguration,
 } from "../src/ledger/config";
 
-test("the public Hazel fixture preserves its published identity and refuses inconsistent pins", () => {
+test("the public testnet fixture preserves its published identity and refuses inconsistent pins", () => {
   const config = readGenesisConfiguration(
     resolve("deploy/testnet/genesis.json"),
   );

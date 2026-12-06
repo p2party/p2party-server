@@ -2,7 +2,7 @@
 
 The later 1,024-payment study reached **496.51 wallet-verified payments/s** on the same machine. It also measured backlog at 1,000 offered arrivals/s and identified snapshot admission and state commitments as the next targets. [Capacity study](payment-capacity.md)
 
-In the earlier leaf-cache study on 30 November 2026, four local stake-weighted validators processed **185.23 independently signed payments/s** in 256-payment bursts. Each wallet checked its payment ID, a quorum of execution signatures and its receipt path. The p95 time from sending one payment to verifying its receipt was **1.007 s**. The public Hazel service has one operator. These measurements describe the four-process experiment on one Apple M2 Max.
+In the earlier leaf-cache study on 30 November 2026, four local stake-weighted validators processed **185.23 independently signed payments/s** in 256-payment bursts. Each wallet checked its payment ID, a quorum of execution signatures and its receipt path. The p95 time from sending one payment to verifying its receipt was **1.007 s**. The public testnet has one operator. These measurements describe the four-process experiment on one Apple M2 Max.
 
 ## Hashing the sparse commitment with the native provider
 

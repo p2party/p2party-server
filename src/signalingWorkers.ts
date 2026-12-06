@@ -117,7 +117,7 @@ export const isSocketOnlyWorker = (
  * The roles this worker runs. A socket-only worker leaves the introduction
  * role and the ledger to the first worker, which alone receives their
  * requests: the gateways' funded reservations on PORT, the ledger RPC through
- * the proxy and the Hazel replica on PORT.
+ * the proxy and the testnet replica on PORT.
  */
 export const rolesOfWorker = (
   roles: ReadonlySet<string>,

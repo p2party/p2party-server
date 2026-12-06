@@ -266,7 +266,7 @@ export class Bookings {
     )
       throw new ServiceError(
         503,
-        "Paid introductions require the pinned Hazel ledger. You can still create a free invitation.",
+        "Paid introductions require the pinned testnet ledger. You can still create a free invitation.",
       );
   }
   private async availability(db: PoolClient | Pool) {

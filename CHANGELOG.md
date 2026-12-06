@@ -4,6 +4,13 @@
 
 The ledger client, `@p2party/ledger-client`, is released on its own: each version is a GitHub release of this repository tagged `ledger-client-v<version>`, carrying the npm tarball and its SHA-512 checksum. The server's releases no longer carry the client or list its changes, which are in its own changelog. The validators still import the client's source from `clients/evm`, and building or deploying the server needs no client tarball. `npm run release:pack` in `clients/evm` builds and checks a release. [Install the client](clients/evm/README.md#install-from-a-github-release) · [Client changes](clients/evm/CHANGELOG.md) · [Releasing the client](clients/evm/RELEASING.md)
 
+We no longer call the public ledger network Hazel; it is the testnet. The READMEs, the operator and research documents, the server's messages and the test names say so. The network itself is unchanged: its genesis, chain IDs, receipts and RPC methods are as before.
+
+- The replica logs "Testnet replica resumed verified replay" and "Testnet replica cannot verify the ordering peer". A log search for the old words needs the new ones.
+- A browser asking for a paid introduction on an operator without the ledger now reads "Paid introductions require the pinned testnet ledger."
+- The heading in `src/ledger/README.md` is "The testnet’s two RPC endpoints", at `#the-testnets-two-rpc-endpoints`.
+- Deployed names keep the old word until a deploy renames them: the Ansible variable `with_hazel`, the database `p2party_hazel_validator2`, the systemd unit `p2party-hazel-replica` with its description, template and task files, and the `network` value of `deploy/rendezvous/pilot.json`. Changing the unit's description alone would restart the replica. The link `https://p2party.com/protocol/#what-hazel-still-needs` stays as published.
+
 ## [0.13.0] — 2026-12-06
 
 **Breaking at the site's cutover.** This release adds signaling protocol 8, the words-and-PIN door of a one room. A final commit, marked for the cutover, removes protocol 7: from then on SDK 0.23.0 and every protocol-7 client are refused with the version close (1003), and the protocol-7 room tables are dropped. Until then a socket opened on `/ws?protocol=8` speaks protocol 8 and every other socket speaks protocol 7. [Protocol 8](README.md#protocol-8-the-words-and-pin-door)
@@ -214,7 +221,7 @@ The pinned sparse-state implementation uses native OpenSSL SHA-512. A 1,024-clai
 
 ## [0.8.1] — 2026-11-30
 
-- Validator 2 now runs native verification against a separate PostgreSQL database. A wallet can submit through either endpoint. The replica confirms only a receipt it has executed locally and resumes from its persisted tip after a restart. Both endpoints share the same ordering authority. [RPC behavior](src/ledger/README.md#hazels-two-rpc-endpoints)
+- Validator 2 now runs native verification against a separate PostgreSQL database. A wallet can submit through either endpoint. The replica confirms only a receipt it has executed locally and resumes from its persisted tip after a restart. Both endpoints share the same ordering authority. [RPC behavior](src/ledger/README.md#the-testnets-two-rpc-endpoints)
 - Hazel’s RPC and replica reader use the precomputed transfer-length table shared with the native clients. Signaling protocol 5, chain rules and transfer wire formats stay compatible.
 - Serve two signed rendezvous stores alongside Hazel RPC on validator subdomains. A sponsored or explicitly capped one-unit reservation covers two participants. The gateway checks the confirmed ledger output and enforces time and traffic limits across workers. [Operator guide](deploy/rendezvous/README.md)
 

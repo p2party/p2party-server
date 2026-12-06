@@ -726,7 +726,7 @@ In this order, from `deploy/ansible` with the production inventory and vault:
    starts and checks them one at a time, so introductions pause until the
    first is back. On this machine it verifies validator-1's signed
    descriptor with this checkout's `verifyDescriptor`. It restarts the
-   Hazel replica and reloads Caddy once, which closes the WebSockets Caddy
+   testnet replica and reloads Caddy once, which closes the WebSockets Caddy
    proxies ten minutes later
    ([Caddy reloads and open WebSockets](#caddy-reloads-and-open-websockets)).
    It leaves the operator key, the store keys and their generations as

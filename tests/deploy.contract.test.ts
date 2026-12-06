@@ -2924,7 +2924,7 @@ describe("database access", () => {
     );
     expect(stdin).toContain('REVOKE ALL ON DATABASE :"owned" FROM PUBLIC;');
     expect(stdin).toContain('GRANT CONNECT ON DATABASE :"owned" TO :"owned";');
-    // The staging server's and the Hazel replica's.
+    // The staging server's and the testnet replica's.
     const { staging } = Bun.YAML.parse(productionVars) as {
       staging: { connection_limit: number };
     };

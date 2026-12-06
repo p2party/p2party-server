@@ -2,7 +2,7 @@
 
 ## Native admission and ordered verification
 
-With 2,048 independently signed ML-DSA-65 transfers scheduled at 1,000/s, four validators on one M2 Max delivered **521.53 wallet-verified payments/s** at the median of three runs. The preceding revision delivered **468.19/s** in three matched runs. Each run started from a fresh genesis. The client checked all 2,048 inclusion paths, outputs and quorum certificates. The 1,000/s offered workload created a backlog on both revisions. Public Hazel has a single operator. [Matched per-payment timings, profiles and exploratory runs](admission-timing.jsonl)
+With 2,048 independently signed ML-DSA-65 transfers scheduled at 1,000/s, four validators on one M2 Max delivered **521.53 wallet-verified payments/s** at the median of three runs. The preceding revision delivered **468.19/s** in three matched runs. Each run started from a fresh genesis. The client checked all 2,048 inclusion paths, outputs and quorum certificates. The 1,000/s offered workload created a backlog on both revisions. The public testnet has a single operator. [Matched per-payment timings, profiles and exploratory runs](admission-timing.jsonl)
 
 | Workload and build      | Individual run rates, payments/s | Median rate | Median time to last receipt | Pooled p95 latency |
 | ----------------------- | -------------------------------- | ----------: | --------------------------: | -----------------: |
@@ -19,7 +19,7 @@ A second profile timed the native request itself. Across the four validators, 5,
 
 ## Earlier grouped-receipt measurements
 
-Four local stake-weighted validators on one Apple M2 Max completed a median **496.51 payments/s** for bursts of 1,024. With **2,048 arrivals scheduled at 1,000/s** and the wallet checking receipts while submissions continued, the median was **463.38/s**. Each payment had its own funded input, destination commitment, ML-DSA-65 signature and verified receipt. Public Hazel has one operator. [Complete timing records, including rejected experiments](payment-capacity.jsonl)
+Four local stake-weighted validators on one Apple M2 Max completed a median **496.51 payments/s** for bursts of 1,024. With **2,048 arrivals scheduled at 1,000/s** and the wallet checking receipts while submissions continued, the median was **463.38/s**. Each payment had its own funded input, destination commitment, ML-DSA-65 signature and verified receipt. The public testnet has one operator. [Complete timing records, including rejected experiments](payment-capacity.jsonl)
 
 | Four validators, three fresh runs per workload | Wallet-verified payments/s | All queued, median | Last receipt, median | Individual latency, pooled p95 |
 | ---------------------------------------------- | -------------------------: | -----------------: | -------------------: | -----------------------------: |

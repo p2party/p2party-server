@@ -105,7 +105,7 @@ export function genesisCommitment(
     .digest("hex");
 }
 
-const hazelGenesis = {
+const publishedTestnetGenesis = {
   configSha512:
     "6dfa1b0d27901e19d47ed8c4c56cbaa0c7bbcdd9f2b52130345fafb81bdfff7f8c737f1b6b84e3bd9ef2cf7508a0c23dacd129d59a0d1fd2966acb3024c14205",
   id: testnet1Upgrade.genesisHash.slice(2),
@@ -117,7 +117,8 @@ export function genesisFingerprint(
 ) {
   const sha512 = genesisCommitment(config);
   const known = config.chainId === testnet1Upgrade.chainId;
-  const anchor = config.publishedGenesis ?? (known ? hazelGenesis : undefined);
+  const anchor =
+    config.publishedGenesis ?? (known ? publishedTestnetGenesis : undefined);
   if (!anchor)
     throw Error(
       "Set LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512 and LEDGER_PUBLISHED_GENESIS_ID from the authenticated existing v1 ledger. Creating a new v1 chain is retired.",
@@ -126,8 +127,9 @@ export function genesisFingerprint(
     !/^[0-9a-f]{64}$/.test(anchor.id) ||
     sha512 !== anchor.configSha512 ||
     (known
-      ? anchor.id !== hazelGenesis.id || sha512 !== hazelGenesis.configSha512
-      : anchor.id === hazelGenesis.id)
+      ? anchor.id !== publishedTestnetGenesis.id ||
+        sha512 !== publishedTestnetGenesis.configSha512
+      : anchor.id === publishedTestnetGenesis.id)
   )
     throw Error(
       "Published v1 genesis configuration or ledger identifier differs from its trusted pin.",
@@ -385,7 +387,7 @@ export function ledgerConfig(env: NodeJS.ProcessEnv): LedgerConfig | undefined {
       throw new Error(
         funded
           ? "Invalid funded payout genesis, height or native worker pin"
-          : "Invalid Hazel upgrade identity, height or native worker pin",
+          : "Invalid testnet upgrade identity, height or native worker pin",
       );
     upgrade = {
       ...testnet1Upgrade,

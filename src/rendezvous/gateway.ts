@@ -376,7 +376,7 @@ export function hostedGatewayConfig(env: NodeJS.ProcessEnv) {
       r.genesis !== pilot.genesisFileSha256 ||
       r.weight !== "0x1"
     )
-      throw Error("Invalid Hazel operator inventory");
+      throw Error("Invalid testnet operator inventory");
     return r.recipient;
   });
   const ports = (env.RENDEZVOUS_STORE_PORTS ?? "5911,5912").split(",");

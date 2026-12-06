@@ -1,10 +1,10 @@
 # Native transfer validator
 
-The signaling process can expose a PostgreSQL-backed JSON-RPC 2.0 validator. On Hazel a transfer spends one whole unit. A separately funded genesis can enable atomic payouts. Legacy funded deployments admit 1,024 outputs per envelope. A fresh funded genesis with `payoutWireBytes: 131072` binds the wire budget into its canonical fingerprint and signatures. Wallets can pay a longer list in independently settled envelopes. [Activation and replay](../../tools/ledger-width.md#one-signed-payout-on-a-funded-network) · [Sizing and certification](../../tools/ordering/payout-scale.md)
+The signaling process can expose a PostgreSQL-backed JSON-RPC 2.0 validator. On the public testnet a transfer spends one whole unit. A separately funded genesis can enable atomic payouts. Legacy funded deployments admit 1,024 outputs per envelope. A fresh funded genesis with `payoutWireBytes: 131072` binds the wire budget into its canonical fingerprint and signatures. Wallets can pay a longer list in independently settled envelopes. [Activation and replay](../../tools/ledger-width.md#one-signed-payout-on-a-funded-network) · [Sizing and certification](../../tools/ordering/payout-scale.md)
 
 The local fixed-committee experiment certifies batches, orders their committed causal history using Bullshark anchors, and collects separate signatures over independently replayed execution roots. [Ordering protocol and tests](../../tools/ordering/README.md)
 
-## Hazel’s two RPC endpoints
+## The testnet’s two RPC endpoints
 
 Validator 1 orders signed transfers. Validator 2 reads from its own PostgreSQL database, initialized from the published genesis. It checks the source’s network, activation rules, suite retirements and last locally verified receipt before extending its history. Each new record goes through the same native verifier and atomic state transition as the ordering node. The two processes share one operator and one host. [Validator 1 health](https://validator-1.p2party.com/rpc/health) · [Validator 2 health](https://validator-2.p2party.com/rpc/health)
 
@@ -115,7 +115,7 @@ Point `P2PARTY_TEST_LEDGER_VERIFIER`, `P2PARTY_TEST_LEDGER_FIXTURE` and `P2PARTY
 
 ## Signature suite retirement
 
-The genesis pins the initial spending and receiving masks. A new, read-only JSON-RPC call, `demos_getSuitePolicy` with empty parameters, returns the chain ID, canonical genesis hash, next ledger height, enabled `receiveSuites` and `spendSuites` and the scheduled retirements. Hazel initially permits ML-DSA-65 and SLH-DSA-SHA2-192s in both roles.
+The genesis pins the initial spending and receiving masks. A new, read-only JSON-RPC call, `demos_getSuitePolicy` with empty parameters, returns the chain ID, canonical genesis hash, next ledger height, enabled `receiveSuites` and `spendSuites` and the scheduled retirements. The testnet initially permits ML-DSA-65 and SLH-DSA-SHA2-192s in both roles.
 
 To announce a retirement, distribute the same reviewed JSON bytes to every writer and replica. The document has `version: 1`, the exact `chainId` and `genesisHash` from `demos_getProtocol` and a `retirements` array. Each entry contains the numeric suite and `stopReceivingAt` as a positive canonical hex height. Optional `stopSpendingAt` must be at or beyond that height. The configured file and SHA-512 must match. Ansible accepts `ledger_suite_policy_src` and `ledger_suite_policy_sha512`, or a node can set `LEDGER_SUITE_POLICY_FILE` and `LEDGER_SUITE_POLICY_SHA512` directly. No file on an unconfigured database means no retirements.
 
@@ -125,6 +125,6 @@ Holders can migrate from an affected suite up to the spending cutoff while the s
 
 ## Existing v1 ledger identities
 
-Hazel's existing signatures, payout claims and checkpoints contain its original 32-byte genesis identifier. Server 0.11.0 checks the exact canonical configuration with native SHA-512 and returns that published identifier. It computes the commitment over the decoded chain ID, RPC chain ID, suite masks, units in ID order and any previously configured payout budget.
+The testnet's existing signatures, payout claims and checkpoints contain its original 32-byte genesis identifier. Server 0.11.0 checks the exact canonical configuration with native SHA-512 and returns that published identifier. It computes the commitment over the decoded chain ID, RPC chain ID, suite masks, units in ID order and any previously configured payout budget.
 
 For an independent published v1 ledger, obtain its 32-byte ledger ID from a trusted earlier checkpoint or your existing PostgreSQL record. The local read is `SELECT encode(genesis_hash,'hex') FROM p2party_ledger.chain WHERE singleton`. Compare it with the authenticated checkpoint. Run `bun --no-env-file tools/ledger-genesis-commitment.ts /absolute/path/to/genesis.json` offline to print the canonical 128-hex SHA-512. Set that value in `LEDGER_PUBLISHED_GENESIS_CONFIG_SHA512` and the established 64-hex ID in `LEDGER_PUBLISHED_GENESIS_ID`. A funded v1 network also sets `LEDGER_PAYOUT_GENESIS_ID` to that same established ID. The stored database identity and the external peer's checkpoint must still match. Operators with no previously published ledger need a separately versioned genesis scheme.

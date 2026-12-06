@@ -1,4 +1,4 @@
-# Hazel at height 4
+# The testnet at height 4
 
 The chain keeps its genesis, chain IDs, 128 indivisible valueless units and all previous receipts. The native and Ethereum transport IDs stay embedded in the public genesis. A node will refuse to install the upgrade after a legacy record already occupies its activation height. [Genesis](../../../deploy/testnet/genesis.json) · [Public announcement](https://p2party.com/protocol/#testnet-1-upgrade-at-height-4)
 
@@ -6,13 +6,13 @@ The first accepted record at or above height 4 must be an ownership claim or a v
 
 ## Automatic activation
 
-Hazel is the public network originally released as Testnet 1. At height 4 the validator can spend any existing unit in one ordinary libdemos payment. An offline owner keeps the same backup, balance and original input ID. An unused receive request from before activation can still receive funds afterward. Users authorize their payment once, when they choose to send it.
+The public testnet was first released as Testnet 1. At height 4 the validator can spend any existing unit in one ordinary libdemos payment. An offline owner keeps the same backup, balance and original input ID. An unused receive request from before activation can still receive funds afterward. Users authorize their payment once, when they choose to send it.
 
 Both the validator and the wallet open the full stored owner commitment with the suite, public key and nonce hash carried by the payment. A pre-activation input must match the original derivation. An output created later can match either supported receive-request derivation. After this check the native verifier checks the chain-bound signing statement, input, amount, output, expiry and signature. PostgreSQL commits the spend and receipt atomically. There is no balance conversion, bulk rewrite or second signing format for ordinary payments.
 
 The database pins the activation heights. Installation fails if it would reinterpret a height already committed. Replay applies the rules for the historical height, and receipt IDs and bytes at heights 1–3 remain reproducible. The RPC publishes both `activationHeight` and `directSpendHeight`. The separate `rulesDigest` identifies libdemos’s native verification rules.
 
-Sui coordinates protocol versions at epoch boundaries after validators signal sufficient stake-weighted support. Cosmos SDK specifies a named upgrade at an agreed block height. Hazel uses the height approach with its existing single writer. Mainnet still needs an independently administered validator set and a certified decision about which version takes effect. See S. Blackshear et al. (2024), _Sui Lutris_. [Sui epochs and reconfiguration](https://docs.sui.io/develop/sui-architecture/epochs) · [Cosmos SDK, x/upgrade](https://docs.cosmos.network/sdk/latest/modules/upgrade/README) · [arXiv:2310.18042v5](https://arxiv.org/abs/2310.18042v5)
+Sui coordinates protocol versions at epoch boundaries after validators signal sufficient stake-weighted support. Cosmos SDK specifies a named upgrade at an agreed block height. The testnet uses the height approach with its existing single writer. Mainnet still needs an independently administered validator set and a certified decision about which version takes effect. See S. Blackshear et al. (2024), _Sui Lutris_. [Sui epochs and reconfiguration](https://docs.sui.io/develop/sui-architecture/epochs) · [Cosmos SDK, x/upgrade](https://docs.cosmos.network/sdk/latest/modules/upgrade/README) · [arXiv:2310.18042v5](https://arxiv.org/abs/2310.18042v5)
 
 ## Ownership and replay
 
@@ -20,7 +20,7 @@ Older clients can still submit an explicit self-claim. All integers are unsigned
 
 The validator opens the unspent v1 commitment with the supplied public key and nonce hash, verifies the signature, and derives the new chain-bound commitment from the same opening. An intercepted claim can only assign the unit back to its owner. A signed transfer under a different context cannot claim it. PostgreSQL records the consumed input, new unit and receipt in one transaction. A retry of the same accepted bytes returns the same ID. A restored wallet derives both commitments from its existing key and nonce.
 
-V2 payments use libdemos's `PL` wire format and the `p2party/ledger/v2/move` signature context. Hazel retains a height-based expiry. For the native verifier, the consensus clock advances exactly 1,000 milliseconds per accepted record, with no advancement while the ledger is idle. Valid expiry heights run from the accepting height through 86,400 heights later. A replica can therefore reproduce the result entirely from the ordered public records. [Native format and statement](https://github.com/p2party/libdemos/blob/44a0687b7290b6d658888d6b5a771a11ffde67fe/include/demos_ledger.h)
+V2 payments use libdemos's `PL` wire format and the `p2party/ledger/v2/move` signature context. The testnet retains a height-based expiry. For the native verifier, the consensus clock advances exactly 1,000 milliseconds per accepted record, with no advancement while the ledger is idle. Valid expiry heights run from the accepting height through 86,400 heights later. A replica can therefore reproduce the result entirely from the ordered public records. [Native format and statement](https://github.com/p2party/libdemos/blob/44a0687b7290b6d658888d6b5a771a11ffde67fe/include/demos_ledger.h)
 
 Call `demos_getProtocol` to read both activation heights, the genesis fingerprint and the native rules digest. Submit signed bytes through `demos_sendRawTransfer`. The existing height and ID receipt lookups work across the boundary. Each read handle identifies one public commitment. The wallet adds up its individual commitments locally.
 

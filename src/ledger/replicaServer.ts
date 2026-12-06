@@ -53,11 +53,11 @@ export async function serveReplica(env: NodeJS.ProcessEnv) {
       try {
         if (!(await follower.sync())) delay = 0;
         if (previousFailure)
-          console.info("Hazel replica resumed verified replay");
+          console.info("Testnet replica resumed verified replay");
         previousFailure = false;
       } catch {
         if (!previousFailure)
-          console.error("Hazel replica cannot verify the ordering peer");
+          console.error("Testnet replica cannot verify the ordering peer");
         previousFailure = true;
       }
       if (!stopping) timer = setTimeout(() => void poll(), delay);

@@ -1,6 +1,6 @@
 # Certified ordering of P2PARTY transfers
 
-Four stake validators on one M2 Max reached **185.23 wallet-verified payments/s** in 256-payment bursts after retaining the native state tree and reusing SHA-512 paths. The p95 receipt time was **1.007 s**. For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit fell from **891.80 ms to 6.36 ms**. The public Hazel service runs one validator. [Stage timings, alternatives, raw data and reproduction](component-timings.md)
+Four stake validators on one M2 Max reached **185.23 wallet-verified payments/s** in 256-payment bursts after retaining the native state tree and reusing SHA-512 paths. The p95 receipt time was **1.007 s**. For a payment to 1,024 recipients, retrieving and verifying one recipient’s unit fell from **891.80 ms to 6.36 ms**. The public testnet runs one validator. [Stage timings, alternatives, raw data and reproduction](component-timings.md)
 
 The signed byte-budget profile supports atomic payouts and larger batches of independent payments. A returning wallet can verify its exact output at a fresh checkpoint selected from a stake quorum. [Results and reproduction](payout-scale.md)
 
@@ -31,7 +31,7 @@ The signatures for authorship, storage and execution use separate versioned SHA-
 
 ## Remaining work
 
-The local peers schedule rounds, fetch missing certificates and verify a signed transition between stake committees. They retain every certified vertex and replay the journal on startup. Public operation needs authenticated peer transport and bootstrap distribution, bounded historical storage and snapshots, replay of Hazel’s v2 rules, and fault and load measurements across independently managed networks. The full Bullshark paper also describes an asynchronous protocol with a shared coin (Spiegelman et al., 2022a, §§3–5). Async fallback and public RPC cutover remain future work. [Peer transport and recovery](peer-network.md) · [Stake-committee handoff](stake-epoch.md)
+The local peers schedule rounds, fetch missing certificates and verify a signed transition between stake committees. They retain every certified vertex and replay the journal on startup. Public operation needs authenticated peer transport and bootstrap distribution, bounded historical storage and snapshots, replay of the testnet’s v2 rules, and fault and load measurements across independently managed networks. The full Bullshark paper also describes an asynchronous protocol with a shared coin (Spiegelman et al., 2022a, §§3–5). Async fallback and public RPC cutover remain future work. [Peer transport and recovery](peer-network.md) · [Stake-committee handoff](stake-epoch.md)
 
 Predictable rotation removes a permanent lowest-index tie break. The schedule and the order inside an author's batch remain observable and selectable. Fairness and censorship resistance need separate evaluation, including competing payments for the same input. Mysticeti-C uses an uncertified DAG (Babel et al., 2025, §III). In a 13-validator evaluation of Mysticeti, Mirzaei and Amiri (2026, §§3, 5–6) found that a fixed index favored lower-index validators when ordering same-round transactions. Their preprint proposes an unpredictable per-commit tie break, which would require an agreed randomness source.
 

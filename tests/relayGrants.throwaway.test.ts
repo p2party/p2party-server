@@ -401,7 +401,7 @@ local(
 );
 
 local(
-  "the hosted endpoint issues only to a currently active seat, with Hazel absent",
+  "the hosted endpoint issues only to a currently active seat, with the ledger absent",
   async () => {
     const db = await freshDatabase([]);
     const bookings = new Bookings(db.url, { baseBits: 4 });

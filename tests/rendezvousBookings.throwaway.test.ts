@@ -177,7 +177,7 @@ local(
   },
 );
 local(
-  "two gateways without Hazel enforce the same seats, store budgets, expiry and signed sponsored admission",
+  "two gateways without the ledger enforce the same seats, store budgets, expiry and signed sponsored admission",
   async () => {
     const db = await freshDatabase([]),
       first = new Bookings(db.url, { baseBits: 4 }),
@@ -365,7 +365,7 @@ local(
   },
 );
 
-local("only paid checkouts require the pinned Hazel ledger", async () => {
+local("only paid checkouts require the pinned testnet ledger", async () => {
   const db = await freshDatabase([]);
   const bookings = new Bookings(db.url, { baseBits: 4 });
   const receiver = {
