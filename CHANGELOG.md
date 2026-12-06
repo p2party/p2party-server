@@ -14,6 +14,8 @@ We no longer call the public ledger network Hazel; it is the testnet. The README
 
 `CONTRIBUTING.md` now says that this repository, the website and the SDK are public. It still said the server and website repositories were private.
 
+CI's checkouts no longer keep the job's Git token in the workspace, where the tests and their dependencies could read it. No step needed it.
+
 ## [0.13.0] — 2026-12-06
 
 **Breaking at the site's cutover.** This release adds signaling protocol 8, the words-and-PIN door of a one room. A final commit, marked for the cutover, removes protocol 7: from then on SDK 0.23.0 and every protocol-7 client are refused with the version close (1003), and the protocol-7 room tables are dropped. Until then a socket opened on `/ws?protocol=8` speaks protocol 8 and every other socket speaks protocol 7. [Protocol 8](README.md#protocol-8-the-words-and-pin-door)
