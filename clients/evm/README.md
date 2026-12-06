@@ -37,7 +37,7 @@ npm install ./p2party-ledger-client-0.7.2-testnet.2.tgz
 | `@p2party/ledger-client/receipt` | `verifyLogInclusion`, the compiled SHA-512 receipt verifier.                  |
 | `@p2party/ledger-client/crypto`  | The compiled wallet primitives: hashes, keys and signatures.                  |
 
-Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The `/node` signer needs OpenSSL support in Node 26 for the selected post-quantum algorithm. The source of a release is this directory at its tag. Check out the tag and run `npm run release:pack` here with Node 26 and npm 12 to rebuild the tarball and compare its SHA-512. Versions up to 0.7.0-testnet.1 were downloads on p2party.com. [Changes in each version](CHANGELOG.md)
+Install `ethers` or `viem` in the consuming application. The tested versions are ethers 6.17.0 and viem 2.58.8. The `/node` signer needs OpenSSL support in Node 26 for the selected post-quantum algorithm. The source of a release is this directory at its tag. To rebuild one, check out the tag and run `npm run release:pack` here with Node 26 and npm 12. Then `gzip -dc p2party-ledger-client-<version>.tgz | sha512sum` prints the same digest for the release and your rebuild. The compressed bytes can differ, because they depend on the zlib in your Node build: Homebrew's Node uses the system zlib, while the official builds bundle their own. Versions up to 0.7.0-testnet.1 were downloads on p2party.com. [Changes in each version](CHANGELOG.md)
 
 ## Connect
 

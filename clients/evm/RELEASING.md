@@ -25,7 +25,7 @@ Use Node 26 and npm 12.
    - a tarball with a file missing from `release-files.txt`, a file not on it, or an entry that is not a regular file;
    - compiled WebAssembly that differs from `native.sha512`;
    - an output directory inside a Git work tree, or one that already holds this version.
-3. Optionally pack again into a second directory. npm writes fixed timestamps, so the same commit, Node, npm and lockfile give the same SHA-512.
+3. Optionally pack again into a second directory. npm writes fixed timestamps, so the same commit, Node build, npm and lockfile give the same SHA-512. Another Node build can compress the same contents differently: Homebrew's Node uses the system zlib and the official builds bundle their own. Compare `gzip -dc <tarball> | sha512sum` across builds.
 4. Tag the commit the pack names: `git tag -a ledger-client-v<version> -m "Ledger client <version>" <commit>`. Push `master` and the tag.
 5. Create the release with both files and the changelog section as its notes. `--latest=false` keeps the server's newest release marked as the latest.
 
