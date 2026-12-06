@@ -12,7 +12,7 @@ Use Emscripten 7.0.0, a clean checkout of libdemos commit `44a0687b7290b6d658888
 EM_CACHE=/tmp/p2party-emcache bash native/build-wallet.sh /path/to/libdemos /path/to/openssl-3.5.9.tar.gz /tmp/p2party-wallet-build
 ```
 
-`../native.sha512` pins the SHA-512 of the two compiled files the package ships, `provider.mjs` and `receipt-bytes.mjs`, in the `sha512sum` format. The release pack refuses a package whose compiled files differ from it. A rebuild that changes either file updates the pin and the client version in the same commit.
+In the source repository, `clients/evm/native.sha512` pins the SHA-512 of the two compiled files the package ships, `provider.mjs` and `receipt-bytes.mjs`, in the `sha512sum` format. The release pack refuses a package whose compiled files differ from it. A rebuild that changes either file updates the pin and the client version in the same commit.
 
 The corresponding sources and licenses for the compiled provider are distributed with this release. The adapter source retains its existing Apache license. [libdemos source](https://github.com/p2party/libdemos/tree/44a0687b7290b6d658888d6b5a771a11ffde67fe) · [OpenSSL 3.5.9 source](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) · [libsodium source](https://github.com/jedisct1/libsodium/tree/77e1ce5d6dee871c49ef211222ba18ef0c486bda)
 
