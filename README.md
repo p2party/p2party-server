@@ -59,7 +59,7 @@ For a browser plugin that needs to find operators or inspect ICE routes, start w
 
 ## What the server can see
 
-A signaling door can associate its holder with an arrival and observe connection times. Its short-lived door records use PostgreSQL UNLOGGED tables. A STUN operator sees the address that asked for a lookup. TURN sees allocations, endpoints, timing and volume. A direct WebRTC peer learns its counterpart's address. The SDK’s fixed-size session data frames obscure exact plaintext length within a bucket. Frame counts and timing remain observable. [Stored data](OPERATOR.md#what-the-server-stores) · [SDK security model](https://github.com/p2party/p2party-js/blob/master/docs/protocol-v4-security.md)
+A signaling door can associate its holder with an arrival and observe connection times. Its short-lived door records use PostgreSQL UNLOGGED tables. A STUN operator sees the address that asked for a lookup. TURN sees allocations, endpoints, timing and volume. A direct WebRTC peer learns its counterpart's address. The SDK’s fixed-size session data frames obscure exact plaintext length within a bucket. Frame counts and timing remain observable. [Stored data](OPERATOR.md#what-the-server-stores) · [Encrypted traffic and EU operator responsibilities](OPERATOR.md#encrypted-traffic-and-an-eu-operators-responsibilities) · [SDK security model](https://github.com/p2party/p2party-js/blob/master/docs/protocol-v4-security.md)
 
 The [signaling capacity study](https://p2party.com/blog/how-many-people-one-server-holds/) reports socket memory, reconnect behavior and signaling frame throughput. For client-side admission and file transfers, see the [room benchmarks](https://github.com/p2party/p2party-js/blob/master/docs/benchmarks.md).
 
