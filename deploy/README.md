@@ -234,13 +234,13 @@ in production). It accepts TLS 1.3 only and, by default, one key exchange: the
 post-quantum hybrid X25519MLKEM768. A client that cannot offer it cannot
 connect. One variable, `tls_require_post_quantum_key_exchange` in
 `group_vars/all/vars.yml` (`true`), selects it. `false` also accepts classical
-X25519, still over TLS 1.3 only; it is the rollback and changes nothing else.
+X25519, still over TLS 1.3 only. Production explicitly selects this compatibility setting.
 Caddy 2.11.9 knows one hybrid group, X25519MLKEM768, which is also the one
 browsers offer.
 
 ### What a client needs
 
-TLS 1.3 and X25519MLKEM768. On 5 December 2026 these clients were run against a
+Production clients need TLS 1.3 with either X25519MLKEM768 or X25519. On 5 December 2026 these clients were run against a
 local Caddy 2.11.9 rendered from these templates with `tls internal`, serving
 the three site names:
 
@@ -359,16 +359,14 @@ export OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
    relay with `../../tools/check-public-tls.sh relay turn.p2party.com 443`.
 5. The website: see [Frontend HTTPS and TLS](#frontend-https-and-tls).
 
-**Rollback.** One line accepts classical X25519 again on every site of the
+**Production compatibility.** The production inventory accepts classical X25519 for browsers that cannot negotiate the hybrid. The hybrid is preferred when both peers offer it. This applies to signaling and the two introduction stores. To apply the setting immediately on every site of the
 host, still TLS 1.3 only:
 
 ```bash
 ansible-playbook playbooks/initial-setup.yml --limit signaling_production --tags caddy_config -e tls_require_post_quantum_key_exchange=false
 ```
 
-Then set `tls_require_post_quantum_key_exchange: false` in
-`group_vars/all/vars.yml`, or the next deploy renders the strict policy again,
-and check the sites with `tools/check-public-tls.sh fallback <name>`.
+Keep the override in `group_vars/production/vars.yml` and check the sites with `tools/check-public-tls.sh fallback <name>`.
 
 ### TURN over TLS
 
