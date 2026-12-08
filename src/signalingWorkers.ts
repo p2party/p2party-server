@@ -127,6 +127,7 @@ export const rolesOfWorker = (
   if (isSocketOnlyWorker(env)) {
     own.delete("introduce");
     own.delete("ledger");
+    own.delete("swarm");
   }
   return own;
 };

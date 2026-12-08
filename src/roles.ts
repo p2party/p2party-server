@@ -6,7 +6,7 @@ import {
   type DirectoryConfig,
   type DirectoryRoles,
 } from "./directory";
-import { relayGrantPath, RELAY_LIMITS } from "./relay/grants";
+import { relayGrantPath, relayLimits } from "./relay/grants";
 import type { turnSettings } from "./relay/role";
 import type { hostedGatewayConfig } from "./rendezvous/gateway";
 import { seatsForUplink } from "./rendezvous/bookings";
@@ -34,7 +34,7 @@ export function serverRoles(env: NodeJS.ProcessEnv) {
   for (const role of roles) {
     if (role === "witness")
       throw Error("The assembly witness protocol is not implemented");
-    if (![...newInstallRoles, "ledger"].includes(role))
+    if (![...newInstallRoles, "ledger", "swarm"].includes(role))
       throw Error("Unknown P2PARTY_ROLES entry");
   }
   return roles;
@@ -124,8 +124,8 @@ export function directoryConfig(
         hosted?.origins[0] === origin ? ["account", "local-seat"] : ["account"],
       urls: relayUrls,
       addresses: relayAddressesConfig(env),
-      bytesPerSecond: RELAY_LIMITS.bytesPerSecond,
-      grantSeconds: RELAY_LIMITS.seconds,
+      bytesPerSecond: relayLimits(env).bytesPerSecond,
+      grantSeconds: relayLimits(env).seconds,
     };
   if (enabled.has("ledger"))
     roles.ledger = { url: origin + "/rpc", chainId: env.LEDGER_CHAIN_ID! };

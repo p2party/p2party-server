@@ -1,3 +1,4 @@
+import type { SwarmRole } from "./swarm/role";
 import { descriptorPath, type ServerDirectory } from "./directory";
 import { maxAccountRelayBody, type PublicRelay } from "./relay/http";
 import { hostedBodyBytes, type HostedGateway } from "./rendezvous/gateway";
@@ -15,14 +16,17 @@ export function httpRoles(
   hosted?: HostedGateway,
   directory?: ServerDirectory,
   publicGrants?: PublicRelay,
+  swarm?: SwarmRole,
 ) {
   return {
     maxBodyBytes: Math.max(
+      swarm?.maxBodyBytes ?? 0,
       ledger ? ledgerBodyBytes : 0,
       hosted ? hostedBodyBytes : 0,
       publicGrants ? maxAccountRelayBody : 0,
     ),
     dispatch(req: Request, url: URL, remote: () => string | undefined) {
+      if (swarm?.accepts(url)) return swarm.fetch(req);
       if (url.pathname === descriptorPath)
         return directory?.fetch(req) ?? new Response(null, { status: 404 });
       if (url.pathname === "/rpc" || url.pathname === "/rpc/health") {

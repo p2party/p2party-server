@@ -1,3 +1,4 @@
+import type { SwarmRole } from "./swarm/role";
 import type { PublicRelay } from "./relay/http";
 import type { ServerDirectory } from "./directory";
 import type { RelayGrants } from "./relay/grants";
@@ -58,6 +59,7 @@ export async function startSignaling(
   directory?: ServerDirectory,
   publicGrants?: PublicRelay,
   ledger?: LedgerRole,
+  swarm?: SwarmRole,
 ) {
   // Door mode's channel and sibling links are live before the first socket
   // is accepted, so a knock routed here from another worker is not lost.
@@ -74,6 +76,7 @@ export async function startSignaling(
     hosted,
     directory,
     publicGrants,
+    swarm,
   );
 
   return async () => {

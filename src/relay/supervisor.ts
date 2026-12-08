@@ -27,6 +27,7 @@ export function coturnConfig(
   lookup: boolean,
   directory: string,
 ) {
+  const limits = relay?.limits ?? RELAY_LIMITS;
   const listen = env.P2PARTY_TURN_LISTEN_IP;
   const relayIp = env.P2PARTY_TURN_RELAY_IP;
   if ((listen && !isIP(listen)) || (relayIp && !isIP(relayIp)))
@@ -80,10 +81,10 @@ export function coturnConfig(
       "use-auth-secret",
       "static-auth-secret=" + configValue(relay.secret),
       "realm=" + configValue(relay.scope),
-      "max-bps=" + RELAY_LIMITS.bytesPerSecond,
-      "bps-capacity=" + RELAY_LIMITS.capacityBytesPerSecond,
-      "total-quota=" + RELAY_LIMITS.allocations,
-      "user-quota=" + RELAY_LIMITS.allocationsPerGrant,
+      "max-bps=" + limits.bytesPerSecond,
+      "bps-capacity=" + limits.capacityBytesPerSecond,
+      "total-quota=" + limits.allocations,
+      "user-quota=" + limits.allocationsPerGrant,
       "max-allocate-lifetime=600",
       "min-port=" + minPort,
       "max-port=" + maxPort,

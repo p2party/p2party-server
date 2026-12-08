@@ -31,10 +31,49 @@ export const RELAY_LIMITS = Object.freeze({
   /** Grants per rolling hour for one IPv4 /24 or IPv6 /48. */
   aggregateGrantsPerHour: 8,
 });
-const defaultCapacity = Math.min(
-  Math.floor(RELAY_LIMITS.allocations / RELAY_LIMITS.allocationsPerGrant),
-  Math.floor(RELAY_LIMITS.capacityBytesPerSecond / RELAY_LIMITS.bytesPerSecond),
-);
+type LimitValues = { [K in keyof typeof RELAY_LIMITS]: number };
+export function relayLimits(env: NodeJS.ProcessEnv): LimitValues {
+  if (env.P2PARTY_TURN_PROFILE === undefined) return RELAY_LIMITS;
+  if (env.P2PARTY_TURN_PROFILE !== "bulk") throw Error("Unknown TURN profile");
+  function setting(name: string, fallback: number, maximum: number) {
+    const raw = env["P2PARTY_BULK_TURN_" + name];
+    if (raw === undefined) return fallback;
+    const value = Number(raw);
+    if (
+      !/^\d+$/.test(raw) ||
+      !Number.isSafeInteger(value) ||
+      value < 1 ||
+      value > maximum
+    )
+      throw Error("Invalid bulk TURN " + name);
+    return value;
+  }
+  const limits = {
+    ...RELAY_LIMITS,
+    seconds: setting("GRANT_SECONDS", 900, 86400),
+    bytesPerSecond: setting("BYTES_PER_SECOND", 4 * 1024 * 1024, 1024 ** 3),
+    capacityBytesPerSecond: setting(
+      "CAPACITY_BYTES_PER_SECOND",
+      16 * 1024 * 1024,
+      4 * 1024 ** 3,
+    ),
+    allocations: setting("ALLOCATIONS", 16, 200),
+    accountGrantsPerHour: setting("ACCOUNT_GRANTS_PER_HOUR", 12, 3600),
+    sourceGrantsPerHour: setting("SOURCE_GRANTS_PER_HOUR", 12, 3600),
+    aggregateGrantsPerHour: setting("AGGREGATE_GRANTS_PER_HOUR", 48, 14400),
+  };
+  if (
+    limits.capacityBytesPerSecond < limits.bytesPerSecond ||
+    limits.allocations < limits.allocationsPerGrant
+  )
+    throw Error("Bulk TURN capacity must allow a grant");
+  return limits;
+}
+const grantCapacity = (limits: LimitValues) =>
+  Math.min(
+    Math.floor(limits.allocations / limits.allocationsPerGrant),
+    Math.floor(limits.capacityBytesPerSecond / limits.bytesPerSecond),
+  );
 
 export function relayConfig(env: NodeJS.ProcessEnv) {
   const secret = env.COTURN_SECRET;
@@ -86,7 +125,12 @@ export function relayConfig(env: NodeJS.ProcessEnv) {
     (names.size === 1 ? [...names][0] : undefined);
   if (!scope || !validHost(scope))
     throw Error("Set COTURN_REALM to this operator's relay hostname");
-  return { secret, urls, scope };
+  return {
+    secret,
+    urls,
+    scope,
+    ...(env.P2PARTY_TURN_PROFILE && { limits: relayLimits(env) }),
+  };
 }
 type RelayConfig = NonNullable<ReturnType<typeof relayConfig>>;
 export type RelayPrincipal = { kind: "account" | "seat"; id: string };
@@ -138,6 +182,7 @@ function createTurnCredentials(
 
 export class RelayGrants {
   private readonly work: AdmissionWork;
+  private readonly limits: LimitValues;
   private readonly capacity: number;
   private readonly baseBits: number;
   /** Every grant this process issues, counted per source (sourceGrants.ts). */
@@ -150,10 +195,12 @@ export class RelayGrants {
     private readonly permits: Pick<RelayPermits, "issue" | "retire">,
     options: { capacity?: number; baseBits?: number; now?: () => number } = {},
   ) {
+    this.limits = config.limits ?? RELAY_LIMITS;
+    const defaultCapacity = grantCapacity(this.limits);
     this.work = new AdmissionWork(config.secret, config.scope);
     this.sources = new GrantSourceLimits(
-      RELAY_LIMITS.sourceGrantsPerHour,
-      RELAY_LIMITS.aggregateGrantsPerHour,
+      this.limits.sourceGrantsPerHour,
+      this.limits.aggregateGrantsPerHour,
       options.now,
     );
     this.capacity = options.capacity ?? defaultCapacity;
@@ -234,7 +281,7 @@ export class RelayGrants {
       state.active >= this.capacity ? state.next_capacity.getTime() : 0,
       // V1 stored only a one-way account ID. For that last rolling hour a
       // returning caller could own any one old account, including the busiest.
-      state.hourly + state.previous_count >= RELAY_LIMITS.accountGrantsPerHour
+      state.hourly + state.previous_count >= this.limits.accountGrantsPerHour
         ? Math.min(
             state.oldest?.getTime() ?? Infinity,
             state.previous_oldest?.getTime() ?? Infinity,
@@ -317,7 +364,7 @@ export class RelayGrants {
       ]);
       const { now } = await this.available(db, principal, binding);
       if (puzzle.expiresAt <= now) throw new RelayRefusal(401, "invalid_work");
-      const expiresAt = Math.floor(now / 1000) + RELAY_LIMITS.seconds;
+      const expiresAt = Math.floor(now / 1000) + this.limits.seconds;
       const grant = createTurnCredentials(this.config, expiresAt);
       const inserted = await db.query(
         `INSERT INTO p2party_relay.grants(scope,puzzle,account,issued_at,ends_at,return_key)

@@ -51,6 +51,9 @@ const turnConfig = turnSettings(env, roles);
 const hostedConfig = roles.has("introduce")
   ? hostedGatewayConfig(env)
   : undefined;
+const swarmConfig = roles.has("swarm")
+  ? await (await import("./swarm/role")).swarmConfig(env.P2PARTY_SWARM_CONFIG)
+  : undefined;
 const identityConfig =
   signaling || turnConfig?.relay ? signalingIdentityConfig(env) : undefined;
 // The operator directory is the first worker's to publish; the proxy sends
@@ -98,6 +101,7 @@ let stores:
 let directory: ServerDirectory | undefined;
 let identity:
   Awaited<ReturnType<typeof openSignalingIdentityPolicy>> | undefined;
+let swarm: import("./swarm/role").SwarmRole | undefined;
 let publicGrants: PublicRelay | undefined;
 let stopListener: (() => Promise<void>) | undefined;
 let stopping: Promise<unknown> | undefined;
@@ -108,8 +112,13 @@ const stop = () =>
     stores?.close(),
     directory?.close(),
     turn?.close(),
-  ]).finally(() => Promise.all([identity?.close(), ledger?.store.close()])));
+  ]).finally(() => {
+    swarm?.close();
+    return Promise.all([identity?.close(), ledger?.store.close()]);
+  }));
 try {
+  if (swarmConfig)
+    swarm = await (await import("./swarm/role")).openSwarm(swarmConfig);
   await ledger?.store.initialize();
   if (turnConfig) turn = await openTurnRole(env, turnConfig);
   if (hostedConfig) {
@@ -151,6 +160,7 @@ try {
       directory,
       publicGrants,
       ledger,
+      swarm,
     );
     if (workers > 1 && firstWorker) {
       // This worker serves: start the others (signalingWorkers.ts).
@@ -162,16 +172,18 @@ try {
       };
     } else if (workers > 1)
       followFirstWorker(() => process.kill(process.pid, "SIGTERM"));
-  } else if (hosted || directory || ledger) {
+  } else if (hosted || directory || ledger || swarm) {
     const http = httpRoles(
       ledger?.fetch,
       ledger?.bodyBytes,
       hosted,
       directory,
       publicGrants,
+      swarm,
     );
     const listener = Bun.serve({
       hostname: env.SIGNALING_BIND_HOST,
+      ...(swarm && { idleTimeout: 120 }),
       port: +rawPort,
       maxRequestBodySize: http.maxBodyBytes || 0,
       fetch(req, server) {

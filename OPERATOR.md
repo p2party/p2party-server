@@ -1081,6 +1081,41 @@ stores currently have one operator, who can observe connection addresses and
 timing. A hosted private group can share one revocable link across admissions and host changes. Each guest gets a separate sponsored checkout. Peers carry the conversation after they connect. An independent
 security audit remains outstanding. [Blind rendezvous](deploy/rendezvous/README.md)
 
+## Partial file storage and transfer relays
+
+Select `swarm` in the same `P2PARTY_ROLES` list as any other roles on this instance. Set `P2PARTY_SWARM_CONFIG` to a private JSON file. The data directory holds SQLite state and the operator's signing and routing keys. Keep the directory across restarts. Two operators need distinct keys and disks. The example runs the storage service for one operator.
+
+```json
+{
+  "origin": "https://pieces-a.example",
+  "directory": "/srv/p2party/swarm",
+  "clients": ["https://share.example"],
+  "storage": {
+    "admission": "<replace with 32 random bytes encoded as base64url>",
+    "storageBytes": 12000000000,
+    "slots": 8,
+    "uploadBytesPerSecond": 4194304,
+    "downloadBytesPerSecond": 4194304
+  }
+}
+```
+
+The operator configuration expresses disk space and rates in bytes. At admission each operator reserves one 2 MiB piece per stripe, including the final padded stripe. Pledging a full-sized 10 GB transfer requires 5,001,707,520 bytes of piece capacity on **each** host, plus filesystem and SQLite overhead. Set the quota below available disk space to leave room for the database and WAL. Upload bandwidth is the operator's outgoing traffic. There is no reserved download allocation. A signed receipt binds the manifest, bytes, operator and expiry. Each helper receives a limited assignment when it volunteers.
+
+To combine services, add the corresponding fields to the same JSON file. To separate what the operators learn, put the following services under different administrations. The local demonstration runs each role as its own process.
+
+| Field          | Configuration and responsibility                                                                                                                                                                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forward`      | `admission`, `targets` mapping an alias to the next gateway origin, `grantBytes`, `hourlyBytes`, `grantSeconds`, `slots` and `bytesPerSecond`. This hop sees the connecting address and padded traffic.                                                             |
+| `gateway`      | `targets` is an allowlist of upstream HTTPS origins. An intermediate gateway may target another gateway. An exit may target storage and the mailbox. Get the public HPKE configuration from `/service/swarm/v1/gateway-key` and pin it in the client configuration. |
+| `issuer`       | `admission` and `ticketsPerHour` govern blind introduction tickets. The key is stable across restarts. Obtain its public part at `/service/swarm/v1/issuer-key`.                                                                                                    |
+| `mailbox`      | Set `issuer` to the canonical issuer origin, `origin` to this mailbox and `key` to the pinned public ticket key. Fixed-size encrypted offers and answers expire after two minutes.                                                                                  |
+| `metricsToken` | Optional private capability for aggregate byte and request counters at `/service/swarm/v1/metrics`. Counts reset on process restart.                                                                                                                                |
+
+Serve a public `/swarm-config.json` on the application origin. The local launcher generates a working example. Its `operators` list pairs each origin with its public key from `/service/swarm/v1/operator`. Each `routes` entry has a `forwarder` (origin, shared relay admission and alias) and an ordered array of `hops` (gateway origin and pinned public key). The `introductions` field has the ticket policy and pilot ticket admission. Keep storage upload credentials, TURN seats, operator private keys and metrics tokens out of this public file. A user who chooses direct storage contact exposes their network address to those operators.
+
+For TURN bulk service, set `P2PARTY_TURN_PROFILE=bulk` on the ordinary relay role. Set its `P2PARTY_BULK_TURN_` options for `GRANT_SECONDS`, `BYTES_PER_SECOND`, `CAPACITY_BYTES_PER_SECOND`, `ALLOCATIONS`, `ACCOUNT_GRANTS_PER_HOUR`, `SOURCE_GRANTS_PER_HOUR` and `AGGREGATE_GRANTS_PER_HOUR` as appropriate. The advertised admission and coturn limits use the same configuration. A browser can authorize seats on two operators so that a replacement relay path can connect before the previous grant is returned.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting. Protocol

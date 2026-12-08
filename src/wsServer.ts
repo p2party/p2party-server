@@ -1,3 +1,4 @@
+import type { SwarmRole } from "./swarm/role";
 import { httpRoles, type LedgerHandler } from "./httpRoles";
 import type { PublicRelay } from "./relay/http";
 import type { ServerDirectory } from "./directory";
@@ -96,6 +97,7 @@ export class P2PartyWS {
     hosted?: HostedGateway,
     directory?: ServerDirectory,
     publicGrants?: PublicRelay,
+    swarm?: SwarmRole,
   ) {
     // Door relay grants: this process's relay role, or the relay host's
     // (door/relayIssuer.ts).
@@ -106,6 +108,7 @@ export class P2PartyWS {
       hosted,
       directory,
       publicGrants,
+      swarm,
     );
     this.server = Bun.serve({
       // Several workers of one service share the port (signalingWorkers.ts).

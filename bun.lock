@@ -6,6 +6,7 @@
       "name": "p2party-server",
       "dependencies": {
         "@ondemos/core": "https://github.com/p2party/libdemos-ts/releases/download/v0.2.11/ondemos-core-0.2.11.tgz",
+        "@p2party/transfers": "0.1.0",
         "@prisma/adapter-pg": "7.10.1",
         "@prisma/client": "7.10.1",
         "pg": "^8.23.1",
@@ -30,6 +31,18 @@
     "@electric-sql/pglite-tools": ["@electric-sql/pglite-tools@0.3.3", "", { "peerDependencies": { "@electric-sql/pglite": "0.4.3" } }, "sha512-AlzLJTRJ8+UFgK8CmxIpyIpJ0+YaFw02IiOSdYrqxwPXdSyeIShz8aa9Tq+tYFXdPwcaMp/Fc80mQZ1dkOQ/wg=="],
 
     "@ondemos/core": ["@ondemos/core@https://github.com/p2party/libdemos-ts/releases/download/v0.2.11/ondemos-core-0.2.11.tgz", {}, "sha512-r1BYUl65U49XfAViQVZyH+Q9bM8O+pBr1R9AccnoxlOD6Zh7n6bsQsEIgWMXl5xOSSv3rML3PAOYx7dFTk27fg=="],
+
+    "@p2party/crypto": ["@p2party/crypto@0.1.4", "", {}, "sha512-ET5gHUTWwZfIJB5OjtEG9S5gXSgqHb59Sg2+35HnZew7p8VjNQ1Dx55NmOwiJHe3KN6Hiaer9GQjAU5w163B2g=="],
+
+    "@p2party/net": ["@p2party/net@0.1.1", "", { "dependencies": { "@p2party/crypto": "0.1.4", "@p2party/protocol": "0.1.5" } }, "sha512-SCIP5tBeXC/5o8XaumFLGIiSTfQk+jOMdTHZSWloOwL/1smX8c83p2aO5XYaBX0BQHVGj/AGRnzZbwdAUVsaTg=="],
+
+    "@p2party/protocol": ["@p2party/protocol@0.1.5", "", {}, "sha512-fUHtrsjNILmE6MbT/87IyazLt7wLS1engH/IET1YHM/8rANGwtBa6AgeZhnHKk+sDP501nag2yHYeupLz1D75Q=="],
+
+    "@p2party/rooms": ["@p2party/rooms@0.1.4", "", { "dependencies": { "@p2party/crypto": "0.1.4", "@p2party/net": "0.1.1", "@p2party/protocol": "0.1.5", "@p2party/session": "0.1.1" } }, "sha512-h2NWHX7TEQHeO52f9Mv3P4R3+AP2Hu/wWL7Tny3Zl1YvhzVmeEDhtdcyY9s1R+ONSG6+9vfDqWCx4MCHLz0kgg=="],
+
+    "@p2party/session": ["@p2party/session@0.1.1", "", { "dependencies": { "@p2party/crypto": "0.1.4", "@p2party/protocol": "0.1.5" } }, "sha512-KWeAOjxBH0diBF5ncluJvo+23G8F7EkJEj2afPKr7OgS1WhCTTkmZxsGZuAB6/Rl39YAsHXX6Sm7GUYcPCJL1g=="],
+
+    "@p2party/transfers": ["@p2party/transfers@0.1.0", "", { "dependencies": { "@p2party/crypto": "0.1.4", "@p2party/net": "0.1.1", "@p2party/protocol": "0.1.5", "@p2party/rooms": "0.1.4" } }, "sha512-J+vlQkuPEbMHgNuYpfLTDJR3fVBjwkiThlE8SjL/Mh4epoTLWOywJyFHgoUWukCG59eL7dTjf7bYzgts+HAV5w=="],
 
     "@prisma/adapter-pg": ["@prisma/adapter-pg@7.10.1", "", { "dependencies": { "@prisma/driver-adapter-utils": "7.10.1", "@types/pg": "^8.16.0", "pg": "^8.16.3", "postgres-array": "3.0.4" } }, "sha512-EP9ruPYHjKP80WZlb5qVaEXKgZjJieBFjAxcBtQnDAHD6+16UN4keVmBh6L/RUpuDQT2FQRbvKNgq5d4Ix+IkQ=="],
 
