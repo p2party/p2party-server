@@ -49,6 +49,12 @@ The introduction proxy receives the connecting browser's address. The gateway re
 
 [Proxy and journal templates](../ansible/templates) · [TURN policy](../README.md#limited-relay-package)
 
+To verify access-log retention, check the deployed rotation settings and the
+oldest entry in the **active** file as well as the rolled files. A quiet
+active file can exceed 30 days. Include any external collector or backup
+before stating an upper bound; file counts and masked addresses alone do not
+establish one.
+
 ## What a reservation buys
 
 | Choice    |          Maximum approved by default | Service                              |

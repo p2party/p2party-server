@@ -1254,6 +1254,17 @@ origin hop remains. This Terraform does not manage the SSL mode. Do not switch
 it to Full or Full (strict) while the origin is an S3 website endpoint: with
 nothing on port 443, both modes fail.
 
+**Acceptance criteria before retiring this risk:** Inventory the origins of the
+apex, www, wallet and CDN. For every HTML, script, worker and WASM route,
+demonstrate edge-local serving or certificate-validated HTTPS on every origin
+hop, with no HTTP fallback. In staging, an untrusted or wrong-name origin
+certificate must fail closed, including on cache misses. Compare uncached
+assets to an independently obtained release digest. Exercise `/r/` with an
+invitation fragment, deep links, directory indexes, www redirects, wallet
+loading, CDN imports, and service-worker update and offline reopen. Record
+the results and rollback path before cutover. Browser HTTPS alone does not
+verify the origin path.
+
 Before enabling any of them:
 
 1. Website redirects require **Zone → Single Redirect → Edit** on the project zone.
