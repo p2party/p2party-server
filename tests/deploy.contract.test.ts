@@ -2213,15 +2213,22 @@ describe("public TLS", () => {
     ).toBeGreaterThan(caddyfile.indexOf(policy));
   });
 
-  test("the policy accepts TLS 1.3 alone, and only the post-quantum hybrid by default", () => {
+  test("TLS 1.3 is hybrid-only by default; production explicitly permits the X25519 fallback", () => {
     expect(allVars.tls_require_post_quantum_key_exchange).toBe(true);
+    expect(
+      (
+        Bun.YAML.parse(productionVars) as {
+          tls_require_post_quantum_key_exchange?: boolean;
+        }
+      ).tls_require_post_quantum_key_exchange,
+    ).toBe(false);
     expect(
       trackedAnsible("").filter((file) =>
         /^\s*tls_require_post_quantum_key_exchange\s*:/m.test(
           readAnsible(file),
         ),
       ),
-    ).toEqual(["group_vars/all/vars.yml"]);
+    ).toEqual(["group_vars/all/vars.yml", "group_vars/production/vars.yml"]);
     const uncommented = (text: string) =>
       text
         .split("\n")
