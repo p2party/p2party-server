@@ -10,6 +10,8 @@ import { relayGrantPath, type RelayGrants } from "../relay/grants";
 import { relayGrantResponse } from "../relay/http";
 import { UNREADABLE_SOURCE, type GrantSource } from "../relay/sourceGrants";
 import { meetWaitSeconds } from "./seatNotifications";
+import { textBoard, textPath } from "./textBoard";
+import { alertsPath, pushAlerts } from "./pushAlerts";
 import {
   Bookings,
   ServiceError,
@@ -93,6 +95,7 @@ export function gateway(
   relay?: RelayGrants | null,
   paidRole?: LocalPaidRole,
   operatorName?: string,
+  alerts?: ReturnType<typeof pushAlerts>,
 ) {
   if (
     origins.length !== 2 ||
@@ -102,6 +105,7 @@ export function gateway(
     throw Error("Expected two different hosted stores");
   const hosts = origins.map((value) => new URL(value).host);
   const budget = new TrafficBudget(bookings);
+  const text = hosts.map((host) => textBoard(bookings.pool, host));
   const json = (value: unknown, status = 200, retryAfter?: number) =>
     Response.json(value, {
       status,
@@ -123,6 +127,12 @@ export function gateway(
         store = hosts.indexOf(url.host);
       if (store < 0 || url.search)
         return json({ error: "Unknown endpoint." }, 404);
+      if (url.pathname.startsWith(alertsPath))
+        return store === 0 && alerts
+          ? await alerts(request, url.pathname)
+          : new Response(null, { status: 404 });
+      if (url.pathname === textPath || url.pathname.startsWith(textPath + "/"))
+        return await text[store](request, url.pathname);
       if (request.method === "OPTIONS")
         return new Response(null, { status: 204, headers: cors });
       if (paidRoleRequest(request) && !bookings.paidEnabled)
@@ -406,6 +416,7 @@ export function hostedGatewayConfig(env: NodeJS.ProcessEnv) {
     throw Error("Use eligible or cohosted for RENDEZVOUS_STORE_OWNERSHIP");
   return {
     inventory,
+    alerts: pushAlerts(env),
     canOwnStores: ownership === "eligible",
     paidPort: paidRolePort(env),
     origins,
@@ -448,6 +459,7 @@ export async function openHostedGateway(
           (env.P2PARTY_ORIGIN
             ? new URL(env.P2PARTY_ORIGIN).hostname
             : undefined),
+        config.alerts,
       ),
       close: () => bookings.close(),
     };

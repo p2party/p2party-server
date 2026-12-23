@@ -1,6 +1,16 @@
 # Changelog
 
-## [Unreleased]
+## [0.14.0] · 2026-12-23
+
+### Offline room text and browser alerts
+
+- Each validator host now offers a public [encrypted text feed](deploy/rendezvous/README.md#offline-room-text) through the introduction gateway. Each validator deletes its copy as soon as it accepts a delivery proof, or after 24 hours if no proof arrives. Readers scan the same sequence and identify their messages locally. A repeated upload leaves the original expiry intact. Each feed holds up to 16,384 records or 128 MiB of ciphertext, whichever comes first.
+- A separate public feed of cleared commitments lets volunteers discard their copies. These commitments block late uploads until the original expiry. The gateway can link an acknowledgment to the corresponding upload and observe both network addresses.
+- The first validator can send empty [Web Push alerts](deploy/rendezvous/README.md#optional-pwa-web-push) for browsers that opt in. This requires separate operator configuration. The relay uses encrypted 48-hour tickets and keeps no subscription database.
+- Stored text records have no sender, recipient or room fields. Exact ciphertext lengths, network addresses and timing can still reveal connections. The alert relay can see the push subscription endpoint.
+- [Deploy the gateway workers](deploy/README.md#deploy-offline-text-and-optional-web-push) after the ordinary server release and before uploading the updated website. Each worker creates the new tables at startup.
+
+### Other updates
 
 The ledger client, `@p2party/ledger-client`, is released on its own: each version is on npm, and on a GitHub release of this repository tagged `ledger-client-v<version>` as the same tarball with its SHA-512 checksum. The server's releases no longer carry the client or list its changes, which are in its own changelog. The validators still import the client's source from `clients/evm`, and building or deploying the server needs no client tarball. Pushing the tag runs the `ledger-client-release` workflow: it packs the client with `npm run release:pack` from `clients/evm`, creates the GitHub release and stages the same tarball on npm for the owner's approval. Only the build job runs the client's code, and it can write nothing. [Install the client](clients/evm/README.md#install) · [Client changes](clients/evm/CHANGELOG.md) · [Releasing the client](clients/evm/RELEASING.md)
 

@@ -2,7 +2,7 @@
 
 The anonymous descriptor response includes `X-P2Party-Server-Time-Ms`, the gateway's Unix time in milliseconds at response creation. The browser uses samples from both store origins to schedule encrypted introductions. Both hosted origins share an operator and a host clock. The gateway still enforces admission, metering and expiry on its own clock. Active seat responses report the remaining duration so a phone can show the countdown even when its clock differs.
 
-The two HTTPS origins in [pilot.json](pilot.json) each serve a separately keyed rendezvous store and a testnet validator at `/rpc`. They share one machine, administrator, failure domain and voting identity. The browser reads the two signed settings together. Chat messages travel directly over WebRTC. The hosted gateway sees each connection address and can associate a booking with its two seats. [Browser flow](https://p2party.com/blind-chat/) · [Protocol and references](https://p2party.com/protocol/#blind-rendezvous)
+The two HTTPS origins in [pilot.json](pilot.json) each serve a separately keyed rendezvous store and a testnet validator at `/rpc`. They share one machine, administrator, failure domain and voting identity. The browser reads the two signed settings together. Live chat messages travel over WebRTC. The separate offline text feeds below carry encrypted copies. The hosted gateway sees each connection address and can associate a booking with its two seats. [Browser flow](https://p2party.com/blind-chat/) · [Protocol and references](https://p2party.com/protocol/#blind-rendezvous)
 
 Compact stores offer an authenticated browser one GET per store per window for the complete signed checkpoint and five chunks. The gateway forwards the capability on the descriptor and charges the actual response bytes. Older clients still use individual reads. The booking clock starts when both people check in.
 
@@ -21,6 +21,74 @@ Compare `demos_getGenesisHash`, `demos_getProtocol` and signed receipts at the s
 A group certifies its invitation on the member devices. The reusable link stays in the URL fragment. Each browser uses HMAC-SHA-512 and two independent link secrets to derive an opaque checkout key and a blind-store capability for one opening. The time window and opening number only enter the local derivation. The gateway receives a different checkout key for each opening. It still sees connection addresses, timing and retries.
 
 Concurrent guests may first try the same opening. The optional random `claim` on a sponsored `/service/reserve` selects one guest atomically. A conflict moves the other visitor to the next opening. The coordinator waits on `/service/group-pending` for current and previous windows. A guest finishes its own opening with `/service/group-finish`, releasing both store seats immediately for the next pair. PostgreSQL stores the claim digest and completion status. Another worker or an elected successor can pick up the queue. An idle link consumes zero store seats. Paid reservations keep their one-pair terms. [Database concurrency check](../../tests/rendezvousBookings.throwaway.test.ts)
+
+## Offline room text
+
+Each validator host in `RENDEZVOUS_ORIGINS` serves a separate public feed through the introduction gateway. Clients can replicate ciphertext to both hosts and keep separate read positions. Each host works independently, including when both use the same PostgreSQL database. A shared deployment still has a common operator and failure domain. The gateway creates the tables on startup. Writes require PostgreSQL `fsync` and use synchronous commits. The feed is independent of booking credentials, discovery windows and ledger transactions.
+
+- `POST /service/text/v1` accepts a single `application/octet-stream` body of 29 to 524,288 bytes. Encrypt before posting. Use a fresh 32-byte deletion proof for each record. The room endpoints derive it from their private directional key and per-copy inputs. Only the SHA-256 digest goes in the record's first 32 bytes. The gateway stores exactly the submitted bytes. HTTP 204 covers a committed write, an identical live record or a retry with a previously cleared commitment. Retries never extend expiry.
+- `GET /service/text/v1/<after>` accepts a decimal cursor from 0 to 9,223,372,036,854,775,807. Start with `0`. A 200 response contains up to 32 complete records in ascending order, with at most 1 MiB including framing. Each has an eight-byte big-endian position, a four-byte big-endian unsigned byte count and that many bytes of ciphertext. Continue with the last position until a response is empty. Positions can have gaps.
+- `POST /service/text/v1/ack` accepts exactly 32 secret bytes as `application/octet-stream`. After successful delivery, submit the secret separately to each validator. The gateway hashes it and deletes all live records on that host beginning with the matching commitment. HTTP 204 means deletion committed or the commitment was already cleared. HTTP 202 means no match and saves nothing. Retry if the upload might still arrive. Anyone holding the secret can remove the record.
+- `GET /service/text/v1/cleared/<after>` serves up to 512 entries in acknowledgment order. Each entry consists of an eight-byte big-endian position and the 32-byte commitment. Start at `0` with a separate cursor for each host and feed. Continue with the last position until the page is empty. Volunteers can delete matching local copies when they receive these updates.
+- Omit credentials, query parameters and referrers. All readers receive the same sequence and identify their own records locally. Reads never delete a record.
+
+An acknowledgment immediately releases the ciphertext's storage allowance. The host retains the public commitment until the original expiry to suppress late retries. If several records share a commitment, the latest of their original expiries applies. Without a proof, the record expires 24 hours after insertion. This includes older records without a delivery secret. Expired records and commitments disappear from reads immediately. Startup, minute sweeps and new writes remove expired rows.
+
+Each host holds at most 16,384 records and 128 MiB of ciphertext, excluding commitments, PostgreSQL overhead, backups and WAL. Its gateways together accept up to 384 records and 16 MiB per rolling minute. Early deletion preserves this one-minute budget. The write limit bounds cleared commitments to at most 552,960 per host over 24 hours. A gateway handles up to four concurrent feed requests and 128 requests per second per host. A full feed returns HTTP 429 with `Retry-After` and preserves accepted records until acknowledgment or expiry.
+
+The table holds the validator host, sequence position, expiry and encrypted record. A SHA-512 index identifies duplicates within each feed. Anyone comparing feeds can recognize identical ciphertext and follow the order of acknowledgments. The gateway sees network addresses, exact record sizes and timing. It can match a delivery request to a specific upload. The raw secret stays out of PostgreSQL. There is no padding or artificial traffic. These observations can identify likely senders or recipients even though the feed carries no identities or room labels. Deletion cannot recall downloaded copies or erase backups, PostgreSQL pages or WAL archives. Disable request and body logging at any additional proxy.
+
+Run `bun --no-env-file test ./tests/textBoard.throwaway.test.ts` with a [throwaway PostgreSQL server](../../OPERATOR.md#testing-against-postgresql) to check cross-worker limits, delivery proofs, late retries, expiry, pagination and restart behavior.
+
+On the same disposable setup, run `bun --no-env-file test ./tools/rendezvous/textBoard.bench.test.ts` to measure append and read latency with 16,256 generated 4 KiB records per host. The benchmark reports PostgreSQL storage and the median and 95th percentile of 100 timed requests through the local handler. The times exclude Internet transit and browser decryption.
+
+### Planning capacity
+
+Count one record per offline recipient with a pickup key. A text to three such members costs three positions on each feed. Both hosts normally receive the same copies, so mirroring provides redundancy without doubling capacity. Volunteer browsers also keep copies. A public read alone changes nothing. Verified pickup releases the slot on each reachable host, even if the sender never returns.
+
+For records under 8 KiB on average, the row budget is the first limit. With no pickups and a uniform 500 copies an hour, about 12,000 records accumulate before older ones expire. Without pickups, 1,000 an hour fills an empty feed in about 16 hours 23 minutes. At the same rate with pickup after one hour, about 1,000 records stay active. Above 8 KiB on average, divide 128 MiB by the average record size to estimate how many fit. Leave room for bursts.
+
+The row limit also bounds the work of scanning for messages on a phone. At 16,384 records of 400 bytes, a first scan across both hosts transfers about 12.9 MiB including the 12-byte record headers, before HTTP and TLS overhead. That is at least 512 nonempty pages per host. For these synthetic records, the PostgreSQL 18 table and indexes used about 26 MiB across both feeds on a fresh local database. Measure both client costs and disk usage before increasing the limits.
+
+## Optional PWA Web Push
+
+The first host in `RENDEZVOUS_ORIGINS` can relay empty notifications for browsers that opt in. This service is disabled by default. It runs separately from text storage, bookings and the ledger. It has no database, endpoint registry or per-request logging.
+
+On the public introduction workers, set all four variables below together. The reference systemd template optionally reads `/etc/p2party-rendezvous/alerts.env`. Keep that file root-owned with mode 0600. Use the same values across workers. Restart the gateway workers after changing the file. Partial settings fail startup.
+
+| Variable                   | Value                                                                                    |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `P2PARTY_PUSH_ORIGIN`      | One canonical HTTPS app origin, such as `https://p2party.com`, without a trailing slash. |
+| `P2PARTY_PUSH_SUBJECT`     | A public operator contact, such as `mailto:ops@example.org`.                             |
+| `P2PARTY_PUSH_PRIVATE_KEY` | A stable P-256 VAPID private scalar, 32 bytes encoded as unpadded base64url.             |
+| `P2PARTY_PUSH_TICKET_KEY`  | A separate random 32-byte AES key in the same encoding.                                  |
+
+Generate a new key pair and ticket key once in a private directory outside the checkout. This writes a new file without printing the secrets or replacing an existing file. Set your origin and contact before installing it.
+
+```sh
+node --input-type=module <<'JS'
+import { generateKeyPairSync, randomBytes } from "node:crypto"
+import { writeFileSync } from "node:fs"
+const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+writeFileSync("alerts.env", [
+  "P2PARTY_PUSH_ORIGIN=https://app.example.org",
+  "P2PARTY_PUSH_SUBJECT=mailto:ops@example.org",
+  "P2PARTY_PUSH_PRIVATE_KEY=" + privateKey.export({ format: "jwk" }).d,
+  "P2PARTY_PUSH_TICKET_KEY=" + randomBytes(32).toString("base64url"),
+  ""
+].join("\n"), { flag: "wx", mode: 0o600 })
+JS
+```
+
+Changing the ticket key invalidates outstanding tickets. Changing the VAPID key also requires new browser subscriptions. Allow outbound HTTPS to the supported subscription endpoints at [Google](https://web.dev/articles/push-notifications-server-codelab) (`fcm.googleapis.com`), [Mozilla](https://mozilla-services.github.io/autopush-rs/http.html) (`updates.push.services.mozilla.com`) and [Apple](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers) (`web.push.apple.com`). Other hosts and redirects are refused.
+
+Clients must supply the allowed Origin and omit credentials and referrers. POST bodies use `application/json`.
+
+- `GET /service/alerts/v1/key` returns the uncompressed VAPID public point in `publicKey` as unpadded base64url.
+- `POST /service/alerts/v1/subscribe` accepts only `endpoint` and returns a fresh `ticket`. AES-256-GCM protects the endpoint and a 48-hour expiry. Share the ticket only with intended peers. Anyone holding it can request an alert until expiry. Unsubscribe in the browser to stop delivery.
+- `POST /service/alerts/v1/notify` accepts only `ticket`. The relay sends an empty [Web Push](https://www.rfc-editor.org/rfc/rfc8030) signed with [VAPID](https://www.rfc-editor.org/rfc/rfc8292), with normal urgency, a 24-hour provider TTL and topic `p2party`. HTTP 204 means accepted or coalesced. The relay cannot confirm device delivery. The service worker must show a visible notification.
+
+Each worker permits eight concurrent POSTs and 240 per minute. A 15-second cooldown merges bursts using a temporary table of timestamps. Occasional collisions can suppress an alert. The relay sees browser endpoints and source addresses during requests and can correlate timing. The push provider also sees the subscription and alert time. Keep access and body logging disabled. Run `bun --no-env-file test ./tests/pushAlerts.test.ts` to verify signing and ticket handling with simulated providers.
 
 ## Sponsored admission
 
@@ -43,6 +111,8 @@ The introduction proxy receives the connecting browser's address. The gateway re
 | Sponsored checkout and group claim | Eligible for deletion seven minutes after booking (two three-minute opening windows and a one-minute lease), once both seats are inactive. Finishing a group opening removes its seats and tickets immediately. The startup and once-a-minute sweep removes up to 1,024 eligible bookings and their remaining seats and tickets. More can wait for a later sweep.                                                                                                                                   |
 | Paid quote and payment destination | Kept for late collection, assignment of a unique receiving commitment and payment history. The sponsored cleanup applies only to zero-price bookings. Paid checkouts have no automatic deletion deadline.                                                                                                                                                                                                                                                                                           |
 | Signed store data                  | The default compact store uses 256 half-second windows (128 seconds) of readable history and checks expiry every second. It keeps the latest finalized checkpoint to continue signing. The operator also controls database backups and historical migration snapshots.                                                                                                                                                                                                                              |
+| Offline text feed                  | The gateway deletes ciphertext on a valid acknowledgment. Otherwise it expires in 24 hours. The public commitment blocks retries until the original expiry. Backups and copies made by readers can outlive that window.                                                                                                                                                                                                                                                                             |
+| Optional Web Push                  | The relay issues a 48-hour ticket held by clients. It keeps no subscription registry. A worker uses in-memory timestamps to merge repeated requests within 15 seconds. The provider may queue an empty alert for up to 24 hours.                                                                                                                                                                                                                                                                    |
 | Optional TURN grant                | The database holds a puzzle digest, timestamps and return-key digest. Anonymous grants expire after 15 minutes. A named grant includes an account digest and counts toward its hourly limit for one hour from issue, even after return. Startup and once-a-minute sweeps delete up to 1,024 eligible grant rows. The relay removes expired credential permit files after a 60-second grace period on its next minute sweep. Coturn writes traffic logs to `/dev/null` with stdout logging disabled. |
 | Optional named signaling           | Its separate Caddy access log removes URIs, headers and the raw client IP, retaining masked /24 or /48 prefixes. It rotates at 100 MB by default and keeps up to five rotated files for 14 days. The production group sets 500 MB and 30 days. The current file rolls by size.                                                                                                                                                                                                                      |
 | Service journal                    | The templates configure seven days of archived journal retention and a maximum one-day active file. Entries may remain for about eight days. External log collectors, retained backups and an offline database follow the operator's own retention policy.                                                                                                                                                                                                                                          |

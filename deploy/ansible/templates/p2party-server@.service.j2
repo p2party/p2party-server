@@ -8,6 +8,7 @@ User=p2party-introduce
 Group=p2party-introduce
 WorkingDirectory=/var/lib/p2party-introduce
 EnvironmentFile=/etc/p2party-rendezvous/introduce.env
+EnvironmentFile=-/etc/p2party-rendezvous/alerts.env
 Environment=PORT=%i
 ExecStart=/opt/p2party-rendezvous/current/p2party-server
 Restart=on-failure

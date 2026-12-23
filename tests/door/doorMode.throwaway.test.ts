@@ -361,12 +361,16 @@ describeWithThrowawayPostgres("door mode on one worker", () => {
     const arrivals = await Promise.all(
       Array.from({ length: 5 }, () => login()),
     );
-    const ids = arrivals.map((arrival) => sendKnock(arrival, locator));
-    for (const id of ids.slice(0, 4))
-      await holder.next(forKnock(id, "doorKnocked"));
-    const busy = await arrivals[4]!.next(forKnock(ids[4]!, "doorBusy"));
+    // Independent sockets can reach the worker in any order. Keep the four
+    // knocks outstanding before checking that a fifth gets backpressure.
+    const ids = arrivals
+      .slice(0, 4)
+      .map((arrival) => sendKnock(arrival, locator));
+    for (const id of ids) await holder.next(forKnock(id, "doorKnocked"));
+    const fifth = sendKnock(arrivals[4]!, locator);
+    const busy = await arrivals[4]!.next(forKnock(fifth, "doorBusy"));
     expect(busy.retryAfterSeconds).toBeGreaterThan(0);
-    for (const id of ids.slice(0, 4)) sendEnd(holder, id, "gone");
+    for (const id of ids) sendEnd(holder, id, "gone");
   });
 
   // Security review of 5 December, findings 2 and 13. `doorBusy` says
