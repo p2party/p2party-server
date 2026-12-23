@@ -53,15 +53,17 @@ For a signed directory entry, set `P2PARTY_ORIGIN` to the canonical public HTTPS
 | `GET /health`                          | Check the running version, protocol and worker identity.                                                                                       |
 | `/ws`                                  | Open an authenticated WebSocket, answer the login challenge, keep the connection live, then exchange the door records supported by protocol 8. |
 | `GET /service/terms`                   | Inspect an introduction operator’s terms and available booking modes before offering it to a user.                                             |
-| `POST /service/text/v1`                | Submit one encrypted record for offline pickup. Each validator keeps its copy for 24 hours from the first accepted write.                      |
+| `POST /service/text/v1`                | Submit one encrypted record for offline pickup. A validator keeps its copy until delivery is acknowledged or 24 hours pass.                    |
 | `GET /service/text/v1/<after>`         | Fetch a page from the public feed, starting with cursor 0. Recipients recognize their records locally.                                         |
+| `POST /service/text/v1/ack`            | Present the secret for a delivered record to remove its encrypted copy on this host.                                                           |
+| `GET /service/text/v1/cleared/<after>` | Read cleared commitments so volunteer stores can remove matching copies.                                                                       |
 | `POST /rpc` and `GET /rpc/health`      | Submit supported testnet JSON-RPC requests or check ledger health on a ledger-role instance.                                                   |
 
 For a browser plugin that needs to find operators or inspect ICE routes, start with the network package. For packet types, login proofs, signaling bounds and door behavior, use the operator reference. [Network client](https://github.com/p2party/p2party-js/tree/master/packages/net) · [WebSocket API](OPERATOR.md#websocket-api) · [Authentication](OPERATOR.md#authentication) · [Protocol 8](OPERATOR.md#protocol-8-the-words-and-pin-door)
 
 ## What the server can see
 
-The [offline text feed](deploy/rendezvous/README.md#offline-room-text) has no sender, recipient or room fields. Every reader of a validator gets its public sequence. The gateway can observe network addresses, request timing and ciphertext lengths. These can reveal connections between people, especially during quiet periods.
+The [offline text feed](deploy/rendezvous/README.md#offline-room-text) has no sender, recipient or room fields. Every reader of a validator gets its public sequence. The gateway can link a delivery acknowledgment to the uploaded record. It sees network addresses, request timing and ciphertext lengths. These can reveal connections between people, especially during quiet periods.
 
 An operator can separately enable [PWA Web Push](deploy/rendezvous/README.md#optional-pwa-web-push). The relay sends empty notifications. It can observe the subscription endpoint, request addresses and timing.
 

@@ -70,7 +70,7 @@ in the login signature.
 
 For an existing production installation, release the server first, then update the introduction workers, then upload the website. The ordinary `./deploy/deploy.sh` command above installs the canonical Linux binary. The separate `rendezvous.yml` play checks that exact binary against the installed one before updating the two validator hosts. Run the full play. A Caddy-only reload leaves the gateway workers on the previous build.
 
-The [gateway template](ansible/templates/rendezvous.caddy.j2) already routes `/service/text/v1` and its cursor paths on both hosts. Each host's public feed starts empty and has separate limits. The gateway initializes its tables in the existing `p2party_rendezvous` schema using the introduction login. PostgreSQL must have `fsync` enabled. No separate Prisma migration is needed for these tables. The ordinary signaling release still runs its own migration checks.
+The [gateway template](ansible/templates/rendezvous.caddy.j2) already routes `/service/text/v1`, its acknowledgment endpoint and both public feeds on each host. Each host has separate limits. Upgrade all gateway workers before enabling acknowledgment in clients. The gateway initializes its tables in the existing `p2party_rendezvous` schema using the introduction login. PostgreSQL must have `fsync` enabled. No separate Prisma migration is needed for these tables. The ordinary signaling release still runs its own migration checks.
 
 Web Push is optional. For a first installation on an existing gateway host, [generate the private settings](rendezvous/README.md#optional-pwa-web-push) once outside the checkout, set the exact website origin and operator contact, and install the file before updating the workers. From `deploy/ansible` with `ALERTS_ENV` set to the absolute path of that local file, the following command preserves any existing key file.
 
@@ -91,14 +91,16 @@ bash ../rendezvous/build.sh "$PWD/builds/p2party_linux_x64" "$P2PARTY_RENDEZVOUS
 ansible-playbook -i inventory/production.yml --vault-password-file ./vault_pass_production.sh playbooks/rendezvous.yml
 ```
 
-Plan for a brief pause in introductions while workers switch binaries and for the [Caddy reload](#caddy-reloads-and-open-websockets). After the play, check both feeds at the maximum cursor so the read returns zero records. The optional key check verifies a public key without sending an alert. Replace the origins for a different installation.
+Plan for a brief pause in introductions while workers switch binaries and for the [Caddy reload](#caddy-reloads-and-open-websockets). After the play, check the text and cleared feeds on both hosts at the maximum cursor so the reads return zero records. The optional key check verifies a public key without sending an alert. Replace the origins for a different installation.
 
 ```bash
 bun --no-env-file -e '
 for (const host of ["validator-1.p2party.com", "validator-2.p2party.com"]) {
-  const response = await fetch("https://" + host + "/service/text/v1/9223372036854775807", {redirect: "error"})
-  if (response.status !== 200 || response.headers.get("content-type") !== "application/octet-stream" || (await response.arrayBuffer()).byteLength !== 0) throw Error(host)
-  console.log(host, "text feed ready")
+  for (const feed of ["", "cleared/"]) {
+    const response = await fetch("https://" + host + "/service/text/v1/" + feed + "9223372036854775807", {redirect: "error"})
+    if (response.status !== 200 || response.headers.get("content-type") !== "application/octet-stream" || (await response.arrayBuffer()).byteLength !== 0) throw Error(host + "/" + feed)
+  }
+  console.log(host, "both text feeds ready")
 }'
 
 # Run only when Web Push is enabled.

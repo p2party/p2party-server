@@ -57,6 +57,28 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.text_v1 (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS text_v1_duplicates ON p2party_rendezvous.text_v1(store,sha512(body));
 CREATE INDEX IF NOT EXISTS text_v1_expiry ON p2party_rendezvous.text_v1(expires_at);
+CREATE INDEX IF NOT EXISTS text_v1_commitment ON p2party_rendezvous.text_v1(store,substring(body,1,32));
+
+-- Acknowledgments can arrive in any order, so they need their own cursor.
+ALTER TABLE p2party_rendezvous.text_v1_head
+  ADD COLUMN IF NOT EXISTS cleared bigint NOT NULL DEFAULT 0 CHECK(cleared >= 0);
+CREATE TABLE IF NOT EXISTS p2party_rendezvous.text_v1_cleared (
+  store text NOT NULL,
+  position bigint NOT NULL CHECK(position > 0),
+  expires_at timestamptz NOT NULL,
+  commitment bytea NOT NULL CHECK(octet_length(commitment)=32),
+  PRIMARY KEY(store,position),
+  UNIQUE(store,commitment)
+);
+CREATE INDEX IF NOT EXISTS text_v1_cleared_expiry ON p2party_rendezvous.text_v1_cleared(expires_at);
+
+-- The original one-minute write budget survives delivery. No message handle.
+CREATE TABLE IF NOT EXISTS p2party_rendezvous.text_v1_recent (
+  store text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  bytes integer NOT NULL CHECK(bytes BETWEEN 29 AND 524288)
+);
+CREATE INDEX IF NOT EXISTS text_v1_recent_expiry ON p2party_rendezvous.text_v1_recent(expires_at);
 
 -- Historical 32-byte rows retain their database references. Only 64-byte
 -- identifiers can be looked up by active workers.
