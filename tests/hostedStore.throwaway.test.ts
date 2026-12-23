@@ -183,15 +183,20 @@ local(
       expect(original[0].equals(original[1])).toBe(false);
       await owner.close();
       owner = undefined;
-      await until(async () => {
-        try {
-          return (await fetch(upstreams[1] + descriptorPath)).ok
-            ? true
-            : undefined;
-        } catch {
-          return undefined;
-        }
-      });
+      // Each origin elects its own owner. Either one can come back first.
+      await Promise.all(
+        upstreams.map((url) =>
+          until(async () => {
+            try {
+              const response = await fetch(url + descriptorPath);
+              await response.body?.cancel();
+              return response.ok ? true : undefined;
+            } catch {
+              return undefined;
+            }
+          }),
+        ),
+      );
       for (let i = 0; i < 2; i++)
         expect(await bytes(await fetch(upstreams[i] + descriptorPath))).toEqual(
           original[i],

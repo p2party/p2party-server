@@ -6,6 +6,7 @@ import {
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { inTransaction } from "../db/transaction";
 import { startPeriodicCleanup } from "../db/periodicCleanup";
+import { pruneTextBoard } from "./textBoard";
 import {
   validBearer,
   bookingBearerDigest as digest,
@@ -195,8 +196,11 @@ export class Bookings {
       .update("p2party/rendezvous/split-seat-key/v1")
       .digest();
     this.stopCleanup ??= startPeriodicCleanup(
-      () => this.pruneSponsoredBookings(),
-      () => console.error("Rendezvous sponsored booking cleanup failed"),
+      async () => {
+        await this.pruneSponsoredBookings();
+        await pruneTextBoard(this.pool);
+      },
+      () => console.error("Rendezvous cleanup failed"),
     );
   }
 

@@ -40,6 +40,24 @@ CREATE TABLE IF NOT EXISTS p2party_rendezvous.admission_key (
   secret bytea NOT NULL CHECK(octet_length(secret)=64)
 );
 
+-- Each host has its own public cursor, even when two hosts share a database.
+-- Expiring the last row in a feed must never reset the cursor.
+CREATE TABLE IF NOT EXISTS p2party_rendezvous.text_v1_head (
+  store text PRIMARY KEY,
+  position bigint NOT NULL CHECK(position > 0),
+  records integer NOT NULL DEFAULT 0 CHECK(records BETWEEN 0 AND 16384),
+  bytes integer NOT NULL DEFAULT 0 CHECK(bytes BETWEEN 0 AND 134217728)
+);
+CREATE TABLE IF NOT EXISTS p2party_rendezvous.text_v1 (
+  store text NOT NULL,
+  position bigint NOT NULL CHECK(position > 0),
+  expires_at timestamptz NOT NULL,
+  body bytea NOT NULL CHECK(octet_length(body) BETWEEN 29 AND 524288),
+  PRIMARY KEY(store,position)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS text_v1_duplicates ON p2party_rendezvous.text_v1(store,sha512(body));
+CREATE INDEX IF NOT EXISTS text_v1_expiry ON p2party_rendezvous.text_v1(expires_at);
+
 -- Historical 32-byte rows retain their database references. Only 64-byte
 -- identifiers can be looked up by active workers.
 DO $$

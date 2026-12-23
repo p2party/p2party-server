@@ -940,6 +940,8 @@ names only the server's version.
 
 ## What the server stores
 
+The introduction role keeps [offline text feeds](deploy/rendezvous/README.md#offline-room-text) in the logged PostgreSQL table `p2party_rendezvous.text_v1`. Each row holds the validator host, public sequence number, expiry and submitted ciphertext. An index on the host and SHA-512 digest detects retries. Each host keeps its last position and current row and byte counts in `text_v1_head`. A validator serves a record for 24 hours from its initial acceptance. Backups and WAL archives may retain copies longer.
+
 Signaling keeps door mode's three UNLOGGED tables and nothing else; the
 protocol-7 tables (`Peer`, `Room`, their membership, `PendingSignal`,
 `Worker`, `IdentityCount`, `CreationWindow`, `Challenge`) are dropped by the
@@ -1070,10 +1072,14 @@ its message or fields: a Prisma error's message can quote the query's
 arguments. No log line names a locator or a door tag. Refusals the server
 raises itself log their fixed sentence.
 
-It does not see application message or file content. No frame type carries an
-application payload and no handler forwards one: messages and files travel over
-the peers' DataChannels, end-to-end encrypted by
+Signaling frames carry no application messages or files. Live messages and
+files travel over the peers' DataChannels, end-to-end encrypted by
 [`p2party-js`](https://github.com/p2party/p2party-js).
+
+For offline text, the introduction gateway accepts encrypted records without
+account, room or recipient fields. Readers fetch a common feed and decide
+locally which records they can open. Addresses, timing and ciphertext sizes
+remain visible, so an operator could infer relationships from traffic.
 
 Private groups can use a separate
 blind rendezvous service to exchange encrypted introductions. Both hosted

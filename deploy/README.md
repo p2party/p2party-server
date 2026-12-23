@@ -66,6 +66,49 @@ worker and the public `/health` endpoint report `version: "0.2.0"` and
 WebSocket authority from `domains.signaling`. Clients include this authority
 in the login signature.
 
+## Deploy offline text and optional Web Push
+
+For an existing production installation, release the server first, then update the introduction workers, then upload the website. The ordinary `./deploy/deploy.sh` command above installs the canonical Linux binary. The separate `rendezvous.yml` play checks that exact binary against the installed one before updating the two validator hosts. Run the full play. A Caddy-only reload leaves the gateway workers on the previous build.
+
+The [gateway template](ansible/templates/rendezvous.caddy.j2) already routes `/service/text/v1` and its cursor paths on both hosts. Each host's public feed starts empty and has separate limits. The gateway initializes its tables in the existing `p2party_rendezvous` schema using the introduction login. PostgreSQL must have `fsync` enabled. No separate Prisma migration is needed for these tables. The ordinary signaling release still runs its own migration checks.
+
+Web Push is optional. For a first installation on an existing gateway host, [generate the private settings](rendezvous/README.md#optional-pwa-web-push) once outside the checkout, set the exact website origin and operator contact, and install the file before updating the workers. From `deploy/ansible` with `ALERTS_ENV` set to the absolute path of that local file, the following command preserves any existing key file.
+
+```bash
+ansible -i inventory/production.yml --vault-password-file ./vault_pass_production.sh \
+  signaling_production --become -m ansible.builtin.copy \
+  -a "src=${ALERTS_ENV:?Set ALERTS_ENV} dest=/etc/p2party-rendezvous/alerts.env owner=root group=root mode=0600 force=no"
+```
+
+The optional systemd environment file is separate from the generated `introduce.env`. Keep it out of Git and website builds. If you only change `alerts.env` later, restart the gateway workers one at a time. The playbook cannot detect a change to an externally managed file. Without this file the text feeds still work, and the alerts endpoint returns 404.
+
+After running `./deploy/deploy.sh`, run the following from the server repository root. If the previous production release used `P2PARTY_RENDEZVOUS_PUBLIC_RECEIVERS`, export the same absolute path again to preserve the paid checkout inventory.
+
+```bash
+cd deploy/ansible
+export P2PARTY_RENDEZVOUS_BUILD="$PWD/builds/rendezvous-$(git rev-parse --short HEAD)"
+bash ../rendezvous/build.sh "$PWD/builds/p2party_linux_x64" "$P2PARTY_RENDEZVOUS_BUILD"
+ansible-playbook -i inventory/production.yml --vault-password-file ./vault_pass_production.sh playbooks/rendezvous.yml
+```
+
+Plan for a brief pause in introductions while workers switch binaries and for the [Caddy reload](#caddy-reloads-and-open-websockets). After the play, check both feeds at the maximum cursor so the read returns zero records. The optional key check verifies a public key without sending an alert. Replace the origins for a different installation.
+
+```bash
+bun --no-env-file -e '
+for (const host of ["validator-1.p2party.com", "validator-2.p2party.com"]) {
+  const response = await fetch("https://" + host + "/service/text/v1/9223372036854775807", {redirect: "error"})
+  if (response.status !== 200 || response.headers.get("content-type") !== "application/octet-stream" || (await response.arrayBuffer()).byteLength !== 0) throw Error(host)
+  console.log(host, "text feed ready")
+}'
+
+# Run only when Web Push is enabled.
+bun --no-env-file -e '
+const origin = "https://p2party.com"
+const response = await fetch("https://validator-1.p2party.com/service/alerts/v1/key", { headers: { Origin: origin }, redirect: "error" })
+if (response.status !== 200 || response.headers.get("access-control-allow-origin") !== origin || !/^[A-Za-z0-9_-]{87}$/.test((await response.json()).publicKey)) throw Error("Web Push unavailable")
+console.log("Web Push key ready")'
+```
+
 ## Public testnet release
 
 Ledger validation is optional in 0.2.1. To enable P2Party Testnet 1, add these variables under `signaling_production.vars` in the private operational inventory used by both setup and release. Replace the two controller source paths with absolute paths to the reviewed files. Keep the same configuration for subsequent releases. [Public genesis](https://p2party.com/downloads/testnet-1/genesis.json) · [Grant procedure for operators](testnet/README.md) · [Native Linux build](https://github.com/p2party/libdemos/actions/runs/46044375561)

@@ -9,7 +9,7 @@
 | Role        | What it provides                                                                                                                                          |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `signal`    | Protocol-8 WebSocket doors for words-and-PIN admissions and the fallback path for invitation links. PostgreSQL coordinates workers holding the same door. |
-| `introduce` | Sponsored two-peer bookings and signed discovery stores. People who share an invitation can exchange padded introduction records before connecting.       |
+| `introduce` | Sponsored two-peer bookings, signed discovery stores and [encrypted text feeds](deploy/rendezvous/README.md#offline-room-text) for offline pickup.        |
 | `lookup`    | Publishes the operator's STUN endpoints. A browser can ask a STUN service which address it sees.                                                          |
 | `relay`     | Advertises TURN service and issues short-lived, resource-limited grants for eligible connections. The TURN service carries encrypted packets.             |
 | `ledger`    | Testnet wallet RPC, transaction verification and receipt history. A room operator can run signaling and introductions independently of the ledger.        |
@@ -53,11 +53,17 @@ For a signed directory entry, set `P2PARTY_ORIGIN` to the canonical public HTTPS
 | `GET /health`                          | Check the running version, protocol and worker identity.                                                                                       |
 | `/ws`                                  | Open an authenticated WebSocket, answer the login challenge, keep the connection live, then exchange the door records supported by protocol 8. |
 | `GET /service/terms`                   | Inspect an introduction operator’s terms and available booking modes before offering it to a user.                                             |
+| `POST /service/text/v1`                | Submit one encrypted record for offline pickup. Each validator keeps its copy for 24 hours from the first accepted write.                      |
+| `GET /service/text/v1/<after>`         | Fetch a page from the public feed, starting with cursor 0. Recipients recognize their records locally.                                         |
 | `POST /rpc` and `GET /rpc/health`      | Submit supported testnet JSON-RPC requests or check ledger health on a ledger-role instance.                                                   |
 
 For a browser plugin that needs to find operators or inspect ICE routes, start with the network package. For packet types, login proofs, signaling bounds and door behavior, use the operator reference. [Network client](https://github.com/p2party/p2party-js/tree/master/packages/net) · [WebSocket API](OPERATOR.md#websocket-api) · [Authentication](OPERATOR.md#authentication) · [Protocol 8](OPERATOR.md#protocol-8-the-words-and-pin-door)
 
 ## What the server can see
+
+The [offline text feed](deploy/rendezvous/README.md#offline-room-text) has no sender, recipient or room fields. Every reader of a validator gets its public sequence. The gateway can observe network addresses, request timing and ciphertext lengths. These can reveal connections between people, especially during quiet periods.
+
+An operator can separately enable [PWA Web Push](deploy/rendezvous/README.md#optional-pwa-web-push). The relay sends empty notifications. It can observe the subscription endpoint, request addresses and timing.
 
 A signaling door can associate its holder with an arrival and observe connection times. Its short-lived door records use PostgreSQL UNLOGGED tables. A STUN operator sees the address that asked for a lookup. TURN sees allocations, endpoints, timing and volume. A direct WebRTC peer learns its counterpart's address. The SDK’s fixed-size session data frames obscure exact plaintext length within a bucket. Frame counts and timing remain observable. [Stored data](OPERATOR.md#what-the-server-stores) · [Encrypted traffic and EU operator responsibilities](OPERATOR.md#encrypted-traffic-and-an-eu-operators-responsibilities) · [SDK security model](https://github.com/p2party/p2party-js/blob/master/docs/protocol-v4-security.md)
 
