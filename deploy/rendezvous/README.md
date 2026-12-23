@@ -38,6 +38,14 @@ Run `bun --no-env-file test ./tests/textBoard.throwaway.test.ts` with a [throwaw
 
 On the same disposable setup, run `bun --no-env-file test ./tools/rendezvous/textBoard.bench.test.ts` to measure append and read latency with 16,256 generated 4 KiB records per host. The benchmark reports PostgreSQL storage and the median and 95th percentile of 100 timed requests through the local handler. The times exclude Internet transit and browser decryption.
 
+### Planning capacity
+
+Count one record per offline recipient with a pickup key. A text to three such members costs three positions on each feed. Both hosts normally receive the same copies, so mirroring provides redundancy without doubling capacity. Volunteer browsers also keep copies. Reading leaves the record in place for 24 hours.
+
+For records under 8 KiB on average, the row budget is the first limit. At a uniform 500 copies an hour, about 12,000 records accumulate before older ones expire. At 1,000 an hour an empty feed fills in about 16 hours 23 minutes. Above 8 KiB on average, divide 128 MiB by the average record size to estimate how many fit. Leave room for bursts.
+
+The row limit also bounds the work of scanning for messages on a phone. At 16,384 records of 400 bytes, a first scan across both hosts transfers about 12.9 MiB including the 12-byte record headers, before HTTP and TLS overhead. That is at least 512 nonempty pages per host. For these synthetic records, the PostgreSQL 18 table and indexes used about 23 MiB across both feeds on a fresh local database. Measure both client costs and disk usage before increasing the limits.
+
 ## Optional PWA Web Push
 
 The first host in `RENDEZVOUS_ORIGINS` can relay empty notifications for browsers that opt in. This service is disabled by default. It runs separately from text storage, bookings and the ledger. It has no database, endpoint registry or per-request logging.
