@@ -16,6 +16,7 @@ import {
   RPC_IN_FLIGHT,
 } from "../src/ledger/rpc";
 import type { LedgerStore } from "../src/ledger/store";
+import { validateTransfer } from "../src/ledger/native";
 
 const rpc = () =>
   ledgerRpc({
@@ -27,6 +28,44 @@ const request = (body: BodyInit) =>
     headers: { "content-type": "application/json; charset=utf-8" },
     body,
   });
+test("native verifier faults return a retryable error distinct from rejection", async () => {
+  const validate = (verify?: Parameters<typeof validateTransfer>[5]) =>
+    validateTransfer(
+      {
+        chainId: "0x" + "01".repeat(32),
+        rpcChainId: 77,
+        spendMask: 1,
+        receiveMask: 1,
+        units: [],
+        genesisHash: "02".repeat(32),
+        verifier: "/missing/p2party-verifier",
+        corsOrigins: [],
+      },
+      1n,
+      {
+        id: Buffer.alloc(64),
+        commitment: Buffer.alloc(64),
+        weight: "1",
+        suite: 1,
+        created: "0",
+        spent: null,
+      },
+      Buffer.alloc(5505),
+      undefined,
+      verify,
+    );
+  await expect(validate(() => null)).rejects.toHaveProperty("code", -32010);
+  await expect(validate()).rejects.toHaveProperty("code", -32005);
+  for (const length of [0, 193, 194])
+    await expect(
+      validate(async () => Buffer.alloc(length)),
+    ).rejects.toHaveProperty("code", -32005);
+  await expect(
+    validate(async () => {
+      throw Error("verifier offline");
+    }),
+  ).rejects.toHaveProperty("code", -32005);
+});
 test("ledger startup requires explicit opt-in, chain identity and native verifier", () => {
   expect(ledgerConfig({})).toBeUndefined();
   expect(

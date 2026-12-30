@@ -8,13 +8,13 @@ const valid = {
   DOOR_TAG_SECRET: "a door tag secret of more than 32 bytes",
 };
 
-const check = (env: Record<string, string>) =>
+const check = (env: Record<string, string>, args = ["--check-config"]) =>
   Bun.spawnSync(
     [
       process.execPath,
       "--no-env-file",
       join(import.meta.dir, "../src/index.ts"),
-      "--check-config",
+      ...args,
     ],
     {
       env,
@@ -63,6 +63,12 @@ test("the signaling role refuses to start without DOOR_TAG_SECRET, or with a sho
   expect(missing.exitCode).toBe(1);
   expect(missing.stderr.toString()).toContain("DOOR_TAG_SECRET must be set");
   expect(missing.stderr.toString()).not.toContain("config-secret");
+  const runtime = check(unset, []);
+  expect(runtime.exitCode).toBe(1);
+  expect(runtime.stderr.toString()).toContain("DOOR_TAG_SECRET must be set");
+  const noLedger = check(unset, ["--check-ledger-state"]);
+  expect(noLedger.exitCode).toBe(1);
+  expect(noLedger.stderr.toString()).toContain("Native ledger is disabled");
   const short = check({ ...valid, DOOR_TAG_SECRET: "too short" });
   expect(short.exitCode).toBe(1);
   expect(short.stderr.toString()).not.toContain("too short");

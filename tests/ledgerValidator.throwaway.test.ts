@@ -78,7 +78,8 @@ function checkLedger(dbUrl: string, env: Record<string, string>) {
       env: {
         PATH: process.env.PATH,
         DATABASE_URL: dbUrl,
-        SIGNALING_HOST: "localhost",
+        // The database-only check needs neither SIGNALING_HOST nor
+        // DOOR_TAG_SECRET, even when the runtime also serves signaling.
         ...env,
       },
       stdout: "pipe",

@@ -25,6 +25,8 @@ import {
 } from "../clients/evm/src/upgrade";
 import { ledgerConfig, type LedgerConfig } from "../src/ledger/config";
 import { LedgerStore } from "../src/ledger/store";
+import { validateUpgrade } from "../src/ledger/v2/upgrade";
+import type { VerifierPool } from "../src/ledger/v2/verifierPool";
 
 registerPayoutCodecTests();
 
@@ -196,6 +198,44 @@ check(
           ),
         ),
       );
+      // A refused transfer is permanent. A verifier that accepted the same
+      // bytes but returned inconsistent IDs cannot establish a refusal.
+      const validate = (checkMove: VerifierPool["checkMove"]) =>
+        validateUpgrade(
+          config,
+          network,
+          {
+            checkMove,
+            verifySignature: async () => false,
+            close: async () => {},
+          },
+          5n,
+          {
+            id: raw(owned.id),
+            suite: owned.suite,
+            commitment: raw(owned.commitment),
+            weight: "1",
+            created: "4",
+            spent: null,
+          },
+          raw(competing[0]),
+        );
+      await expect(
+        validate(async () => ({ status: "rejected", code: 1 })),
+      ).rejects.toHaveProperty("code", -32010);
+      await expect(
+        validate(async () => ({
+          status: "accepted",
+          moveId: "00".repeat(64),
+          outputIds: [],
+          witnessHash: "00".repeat(64),
+        })),
+      ).rejects.toHaveProperty("code", -32005);
+      await expect(
+        validate(async () => {
+          throw Error("worker unavailable");
+        }),
+      ).rejects.toHaveProperty("code", -32005);
       const results = await Promise.allSettled(
         competing.map((w) => writer.submit(raw(w))),
       );

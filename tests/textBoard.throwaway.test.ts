@@ -17,6 +17,10 @@ const post = (
 ) => new Request(origin + path, { method: "POST", headers, body });
 const get = (after: string | bigint = "0", origin = origins[0]) =>
   new Request(origin + path + "/" + String(after));
+const largePage =
+  "application/octet-stream; rows=256, application/octet-stream";
+const wide = (after: bigint = 0n) =>
+  new Request(get(after), { headers: { Accept: largePage } });
 const ack = (
   body: Buffer<ArrayBuffer>,
   origin = origins[0],
@@ -252,6 +256,45 @@ local(
 );
 
 local(
+  "readers can opt into 256 rows while ordinary v1 reads stay at 32",
+  async () => {
+    const db = await freshDatabase([]);
+    const bookings = new Bookings(db.url, { paid: false });
+    try {
+      await db.client.query("CREATE SCHEMA p2party_rendezvous");
+      await bookings.initialize();
+      const handle = api(bookings);
+      await seed(db.client, 1, 258, 400);
+      await db.client.query(
+        "UPDATE p2party_rendezvous.text_v1 SET expires_at=now() WHERE position=10",
+      );
+      const response = await handle(wide());
+      expect(response.headers.get("vary")).toBe("Accept");
+      const page = await read(response);
+      const stride = 400 + 12;
+      expect(page).toHaveLength(256 * stride);
+      for (let i = 0; i < 256; i++)
+        expect(page.readBigInt64BE(i * stride)).toBe(
+          BigInt(i + (i < 9 ? 1 : 2)),
+        );
+      const last = await read(await handle(wide(257n)));
+      expect(last).toHaveLength(stride);
+      expect(last.readBigInt64BE()).toBe(258n);
+      expect(await read(await handle(wide(258n)))).toHaveLength(0);
+      for (const accept of ["*/*", largePage.replace("256", "999999")]) {
+        const request = new Request(get(), { headers: { accept } });
+        expect(await read(await handle(request))).toEqual(
+          page.subarray(0, 32 * stride),
+        );
+      }
+    } finally {
+      await bookings.close();
+      await db.drop();
+    }
+  },
+);
+
+local(
   "concurrent gateways share write limits and never evict live ciphertext",
   async () => {
     const db = await freshDatabase([]);
@@ -329,12 +372,16 @@ local(
         expect((await handle(post(body.subarray(0, n)))).status).toBe(204);
       const page = await read(await handle(get()));
       expect(page.length).toBe(1048576);
+      expect((await read(await handle(wide()))).equals(page)).toBe(true);
       expect(page.readUInt32BE(8)).toBe(524288);
       expect(page.readUInt32BE(524288 + 12 + 8)).toBe(524288 - 24);
       const last = await read(await handle(get("2")));
       expect(last.length).toBe(41);
       expect(last.readBigInt64BE()).toBe(3n);
       await seed(db.client, 4, 256, 524288);
+      const large = await read(await handle(wide(3n)));
+      expect(large).toHaveLength(524288 + 12);
+      expect(large.readBigInt64BE()).toBe(4n);
       await db.client.query(
         "UPDATE p2party_rendezvous.text_v1 SET expires_at=now()+interval '30 minutes'",
       );

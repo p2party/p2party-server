@@ -35,10 +35,10 @@ export function validateTransfer(
   prefix[118] = input.suite;
   input.commitment.copy(prefix, 119);
   const request = Buffer.concat([prefix, wire]);
+  const unavailable = () => new RpcError(-32005, "Native verifier unavailable");
   function decode(out: Buffer | null) {
     if (out === null) throw new RpcError(-32010, "Transfer rejected");
-    if (out.length !== 193 || !isSuite(out[128]))
-      throw new Error("Native verifier unavailable");
+    if (out.length !== 193 || !isSuite(out[128])) throw unavailable();
     return {
       id: out.subarray(0, 64),
       outputId: out.subarray(64, 128),
@@ -47,7 +47,12 @@ export function validateTransfer(
     };
   }
   if (verifyRequest)
-    return Promise.resolve(verifyRequest(request)).then(decode);
+    return Promise.resolve()
+      .then(() => verifyRequest(request))
+      .catch(() => {
+        throw unavailable();
+      })
+      .then(decode);
   return new Promise<Buffer | null>((resolve, reject) => {
     const child = execFile(
       config.verifier,
@@ -62,7 +67,7 @@ export function validateTransfer(
       },
       (err, out) => {
         if (err?.code === 1) resolve(null);
-        else if (err) reject(new Error("Native verifier unavailable"));
+        else if (err) reject(unavailable());
         else resolve(out);
       },
     );

@@ -60,9 +60,11 @@ worker for the schema check, the door channel and the restart. The worker
 pool allows 5 seconds to acquire a connection, 8 seconds per SQL statement and
 10 seconds to receive its response.
 
-Deploy server 0.2.0 before SDK 0.15.0. Verify that every direct
-worker and the public `/health` endpoint report `version: "0.2.0"` and
-`protocolVersion: 5` before updating clients. The signaling environment sets `SIGNALING_HOST` to the public
+Deploy the server before updating clients. Verify that every direct worker
+and the public `/health` endpoint report the version in the release’s
+[`package.json`](../package.json), `status: "ok"` and `protocolVersion: 8`.
+The [deployment play](ansible/playbooks/deploy.yml) checks the build version
+and signaling protocol. The signaling environment sets `SIGNALING_HOST` to the public
 WebSocket authority from `domains.signaling`. Clients include this authority
 in the login signature.
 

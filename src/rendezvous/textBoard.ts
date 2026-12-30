@@ -9,6 +9,8 @@ const minBytes = 29;
 const maxBytes = 512 * 1024;
 const pageBytes = 1024 * 1024;
 const binary = "application/octet-stream";
+// Old v1 readers reject a 33rd row. Only opt in on this exact Accept value.
+const largePage = `${binary}; rows=256, ${binary}`;
 const ackPath = textPath + "/ack";
 const clearedPath = textPath + "/cleared/";
 const proofBytes = 32;
@@ -162,7 +164,7 @@ async function clearedPage(pool: Pool, store: string, after: string) {
   });
 }
 
-async function page(pool: Pool, store: string, after: string) {
+async function page(pool: Pool, store: string, after: string, limit: 32 | 256) {
   // PostgreSQL's text protocol normally doubles bytea payloads as hex.
   // Base64 is smaller on this hop. Decode straight into the binary HTTP page.
   const { rows } = await pool.query<{
@@ -173,13 +175,13 @@ async function page(pool: Pool, store: string, after: string) {
     `WITH page AS (
        SELECT position,body FROM p2party_rendezvous.text_v1
        WHERE store=$1 AND position > $2 AND expires_at > statement_timestamp()
-       ORDER BY position LIMIT 32
+       ORDER BY position LIMIT $4
      ), sizes AS (
        SELECT *, sum(12 + octet_length(body)) OVER (ORDER BY position) AS bytes FROM page
      )
      SELECT position,octet_length(body) AS size,encode(body,'base64') AS body
      FROM sizes WHERE bytes <= $3 ORDER BY position`,
-    [store, after, pageBytes],
+    [store, after, pageBytes, limit],
   );
   const bytes = Buffer.alloc(rows.reduce((n, row) => n + 12 + row.size, 0));
   let offset = 0;
@@ -191,7 +193,7 @@ async function page(pool: Pool, store: string, after: string) {
     offset += 12 + row.size;
   }
   return new Response(bytes, {
-    headers: { ...headers, "content-type": binary },
+    headers: { ...headers, "content-type": binary, vary: "Accept" },
   });
 }
 
@@ -239,7 +241,10 @@ export function textBoard(pool: Pool, store: string) {
     calls++;
     try {
       if (cleared) return await clearedPage(pool, store, after);
-      if (!write) return await page(pool, store, after);
+      if (!write) {
+        const limit = headers.get("accept") === largePage ? 256 : 32;
+        return await page(pool, store, after, limit);
+      }
       const body = await readRequestBody(
         request,
         ack ? proofBytes : maxBytes,

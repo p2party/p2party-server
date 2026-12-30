@@ -37,8 +37,17 @@ const unitView = (u: StoredUnit) => ({
   createdHeight: hexQuantity(u.created),
   spentHeight: u.spent === null ? null : hexQuantity(u.spent),
 });
-const rejected = () => new RpcError(-32010, "Transfer rejected");
+export const rejected = () => new RpcError(-32010, "Transfer rejected");
 export const busy = () => new RpcError(-32005, "Validator busy; retry");
+
+/** A lookup hint only. The native verifier authenticates the complete wire
+ * against the independently loaded unit before accepting a new transfer. */
+export function transferHint(wire: Buffer) {
+  const upgraded = wire[0] === 80;
+  const payout = upgraded && wire[1] === 76 && wire[2] === 3;
+  const offset = payout ? 58 : upgraded ? (wire[1] === 67 ? 75 : 56) : 34;
+  return { upgraded, payout, inputId: wire.subarray(offset, offset + 64) };
+}
 
 export class LedgerStore {
   private readonly pool: Pool;
@@ -425,12 +434,7 @@ export class LedgerStore {
     },
     signal?: AbortSignal,
   ) {
-    // This unauthenticated field is only a lookup hint. The native verifier
-    // authenticates the complete wire against the independently loaded unit.
-    const upgraded = wire[0] === 80;
-    const payout = upgraded && wire[1] === 76 && wire[2] === 3;
-    const offset = payout ? 58 : upgraded ? (wire[1] === 67 ? 75 : 56) : 34;
-    const inputId = wire.subarray(offset, offset + 64);
+    const { upgraded, payout, inputId } = transferHint(wire);
     for (let attempt = 0; attempt < 3; attempt++) {
       signal?.throwIfAborted();
       const { rows } = await this.pool.query<
@@ -452,7 +456,8 @@ export class LedgerStore {
         expected &&
         (expected.height !== height || !inputId.equals(expected.inputId))
       )
-        throw new Error(
+        throw new RpcError(
+          -32005,
           "Peer receipt disagrees with the local input or height",
         );
       const policy = this.config.upgrade;
@@ -510,7 +515,10 @@ export class LedgerStore {
           !first.equals(expected.outputId) ||
           expected.outputCount !== (payout ? outputs.length : undefined))
       )
-        throw new Error("Peer receipt disagrees with native verification");
+        throw new RpcError(
+          -32005,
+          "Peer receipt disagrees with native verification",
+        );
       const handles = outputs.map((o) =>
         handle(o.suite, o.commitment).toString("hex"),
       );

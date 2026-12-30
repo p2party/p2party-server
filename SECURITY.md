@@ -22,8 +22,8 @@ fix to reach supported deployments before publishing details.
 
 ## Supported version
 
-This branch accepts signaling protocol 5. Deploy the matching server before
-updating clients. Released server 0.1.4 speaks protocol 4.
+This branch accepts signaling protocol 8. Deploy the matching server before
+updating clients. See the [package manifest](package.json) for the version.
 
 ## Cryptographic scope
 
@@ -32,9 +32,10 @@ The message protocol and cryptographic implementation live in `p2party-js`.
 Neither repository has completed an independent third-party security audit;
 avoid claims to the contrary.
 
-The signaling operator can observe identity public keys, peer IDs, room
-locators and membership, IP/network metadata, and TURN use. The current server does not
-provide blind rendezvous or hide room membership from its operator. Reports
+Visibility depends on the admission path. A signaling operator sees connections
+using the same door. An introduction operator can observe booking timing and
+network addresses. TURN exposes relay use to its operator. See the
+[privacy boundary](OPERATOR.md#privacy-boundary). Reports
 that cross the signaling and message-cryptography boundary may still be sent to
 `security@p2party.com`; include the affected repository and commit.
 
@@ -45,8 +46,8 @@ records are written only after proof of key possession. These limits reduce
 resource abuse but do not prove that identities represent distinct people.
 Proof of work and passkeys are not part of the production signaling protocol.
 
-Use one signaling worker: sessions of one identity are fenced across workers,
-but its room mutations are ordered only within one worker. Every
+Workers sharing a door must use the same PostgreSQL database and door-tag
+secret. See [running several workers](OPERATOR.md#several-workers). Every
 encrypted PostgreSQL connection verifies its certificate. The supplied
 deployment provisions and distributes a database CA over authenticated SSH.
 Use `sslmode=disable` only for a disposable local database.

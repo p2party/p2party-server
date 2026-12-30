@@ -64,18 +64,25 @@ test.skipIf(!throwawayServerUrl)(
         });
         expect((await handler(request, textPath)).status).toBe(204);
       });
-      await Bun.sleep(1050);
-      await time("read 32 rows", async (i) => {
-        const after = "/" + String((i * 139) % (count - 32));
-        const response = await handler(
-          new Request(url + after),
-          textPath + after,
-        );
-        expect(response.status).toBe(200);
-        expect((await response.arrayBuffer()).byteLength).toBe(
-          32 * (size + 12),
-        );
-      });
+      for (const limit of [32, 256]) {
+        await Bun.sleep(1050);
+        const rows = Math.min(limit, Math.floor(1048576 / (size + 12)));
+        const accept =
+          limit === 32
+            ? "*/*"
+            : "application/octet-stream; rows=256, application/octet-stream";
+        await time(`read ${rows} rows`, async (i) => {
+          const after = "/" + String((i * 139) % (count - rows));
+          const response = await handler(
+            new Request(url + after, { headers: { accept } }),
+            textPath + after,
+          );
+          expect(response.status).toBe(200);
+          expect((await response.arrayBuffer()).byteLength).toBe(
+            rows * (size + 12),
+          );
+        });
+      }
     } finally {
       await bookings.close();
       await db.drop();

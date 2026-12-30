@@ -1,7 +1,7 @@
 import { bytes, hex, hexQuantity, quantity, RpcError } from "./config";
 import { checkPeer, localPeer, verifyReceipt } from "./peer";
 import { ledgerBodyLimit, RPC_HEAD_MAX_AGE_MS } from "./rpc";
-import { busy, type LedgerStore } from "./store";
+import { busy, rejected, transferHint, type LedgerStore } from "./store";
 
 /** The source orders new transfers. Only local native execution advances this database. */
 export function ledgerFollower(store: LedgerStore, endpoint: string) {
@@ -59,6 +59,9 @@ export function ledgerFollower(store: LedgerStore, endpoint: string) {
     return (inFlight ??= advance()
       .catch((error: unknown) => {
         failed = true;
+        // A refusal while replaying the source's history says nothing
+        // about the caller's submission, which may not have been sent yet.
+        if (error instanceof RpcError && error.code === -32010) throw busy();
         throw error;
       })
       .finally(() => {
@@ -80,8 +83,12 @@ export function ledgerFollower(store: LedgerStore, endpoint: string) {
         signal.throwIfAborted();
         const receipt = await store.transfer(id);
         if (receipt) {
-          if (receipt.wire !== raw) throw busy();
-          return hex(id);
+          if (receipt.wire === raw) return hex(id);
+          // A verified, different spend of this input is final. An unrelated
+          // receipt from a confused orderer leaves the outcome unknown.
+          if (receipt.inputId === hex(transferHint(wire).inputId))
+            throw rejected();
+          throw busy();
         }
         if (pass < 2) await sync();
       }

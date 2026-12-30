@@ -8,8 +8,7 @@ import { expect, test } from "bun:test";
  * Prisma CLI: on developer machines, in CI, and as the deploy's migration
  * tooling on the signaling host. None of them is in the compiled server
  * binary. Each floor is the first release that fixes every listed advisory
- * for the major line the lockfile resolves (GitHub advisory database, read
- * 2026-11-26).
+ * for the major line the lockfile resolves.
  *
  * When a dependent pins a version below a floor, `overrides` in package.json
  * lifts it, to the newest patch of the line that first holds the fix. Its row
@@ -50,9 +49,22 @@ const SECURITY_FLOORS: Record<string, SecurityFloor> = {
       "GHSA-333x-w4r6-6crp",
     ],
   },
+  "cross-spawn": {
+    floor: "7.1.1",
+    advisories: [
+      "GHSA-ghv9-86vm-4v8m",
+      "GHSA-m6qr-m48x-3xhh",
+      "GHSA-w3gc-668g-rf8f",
+    ],
+  },
   mysql2: {
-    floor: "3.23.1",
-    advisories: ["GHSA-3f6p-5ww8-9rcr", "GHSA-rgwj-5xj2-c3m3"],
+    floor: "3.25.0",
+    advisories: [
+      "GHSA-3f6p-5ww8-9rcr",
+      "GHSA-rgwj-5xj2-c3m3",
+      "GHSA-f763-mv98-7rv9",
+    ],
+    overriddenFor: { dependent: "prisma", declares: "3.24.4" },
   },
 };
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.1] · 2026-12-30
+
+- Accept up to 256 offline text records per page when a reader requests them. The 1 MiB response limit and default 32-row pages remain in place.
+- Keep ledger checks read-only. Distinguish rejected transfers from unavailable verification and retry replica catch-up at a bounded rate.
+- Update the development dependency locks for cross-spawn and mysql2.
+
 ## [0.14.0] · 2026-12-23
 
 ### Offline room text and browser alerts

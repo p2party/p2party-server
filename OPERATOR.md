@@ -651,10 +651,12 @@ floor, with its advisories, for each Prisma CLI dependency that has had one. It
 fails when `bun.lock` resolves a package below its floor, when `bun.lock` and
 `package.json` disagree on overrides or dependency ranges, or when an override
 has no recorded reason or is no longer needed because its dependent's range
-reaches the floor. There is one override: `@prisma/config` 7.10.1 pins `effect`
-3.20.0, below the fix for GHSA-7589-6fvf-x4pw (a ReDoS in
-`Schema.TemplateLiteral`, fixed in 3.22.1), so `effect` is lifted to 3.22.5, the
-newest patch of that line. Remove it once Prisma's pin reaches the fix.
+reaches the floor. Two Prisma 7.10.1 dependencies require overrides.
+`@prisma/config` pins `effect` 3.20.0, so we use 3.22.5 for
+GHSA-7589-6fvf-x4pw. Prisma pins `mysql2` 3.24.4, so we use 3.25.0 for
+GHSA-f763-mv98-7rv9. Remove each override when its upstream pin reaches
+the corresponding fix. The existing `foreground-child` range already
+accepts the patched `cross-spawn` 7.1.1 in the lockfile.
 `tests/dependencyCompatibility.test.ts` checks the `deepmerge-ts` that Prisma's
 configuration loader uses, and that the loader accepts this repository's
 configuration. Run `bun audit` alongside the release checks.

@@ -89,17 +89,20 @@ export async function validateUpgrade(
         wire,
       });
       if (verdict.status !== "accepted") throw rejected();
+      // The worker accepted this payment. A disagreement between the
+      // two implementations cannot establish that the payment is invalid.
       if (
         "0x" + verdict.moveId !== move.id ||
         verdict.outputIds.length !== 1 ||
         "0x" + verdict.outputIds[0] !== move.outputId
       )
-        throw new Error("Native payment identifiers disagree");
+        throw new RpcError(-32005, "Native payment identifiers disagree");
     }
   } catch (error) {
     if (error instanceof VerifierBusyError)
       throw new RpcError(-32005, "Validator busy; retry");
-    throw error;
+    if (error instanceof RpcError) throw error;
+    throw new RpcError(-32005, "Native verifier unavailable");
   }
   return {
     id: bytes(move.id, 64),

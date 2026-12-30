@@ -1,6 +1,6 @@
 {
   "name": "p2party-server",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Protocol-8 signaling server for p2party: the words-and-PIN doors of one rooms",
   "private": true,
   "license": "Apache-2.0",
@@ -19,7 +19,8 @@
     "bun": ">=1.4.5"
   },
   "overrides": {
-    "effect": "3.22.5"
+    "effect": "3.22.5",
+    "mysql2": "3.25.0"
   },
   "scripts": {
     "ledger:checkpoint": "node tools/ledger-checkpoint.mjs",

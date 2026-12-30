@@ -35,6 +35,18 @@ const roles = rolesOfWorker(configuredRoles, env);
 const ledger = roles.has("ledger")
   ? (await import("./ledger/role")).ledgerRole(env)
   : undefined;
+// This read-only check can run on a host without any signaling credentials.
+// Exit before starting the other roles or importing their worker modules.
+if (process.argv[2] === "--check-ledger-state") {
+  if (!ledger) throw Error("Native ledger is disabled");
+  try {
+    await ledger.store.preflight();
+  } finally {
+    await ledger.store.close();
+  }
+  console.log("p2party: ledger database preflight passed");
+  process.exit(0);
+}
 const rawPort = env.PORT ?? "3001";
 if (!/^\d+$/.test(rawPort) || +rawPort < 1 || +rawPort > 65535)
   throw Error("PORT must be an integer between 1 and 65535");
@@ -74,16 +86,6 @@ if (process.argv[2] === "--check-config") {
   console.log("p2party: configuration valid");
   if (hostedConfig)
     console.log("p2party: PostgreSQL introduction store, SHA-512 booking v2");
-  process.exit(0);
-}
-if (process.argv[2] === "--check-ledger-state") {
-  if (!ledger) throw Error("Native ledger is disabled");
-  try {
-    await ledger.store.preflight();
-  } finally {
-    await ledger.store.close();
-  }
-  console.log("p2party: ledger database preflight passed");
   process.exit(0);
 }
 

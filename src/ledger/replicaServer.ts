@@ -51,7 +51,8 @@ export async function serveReplica(env: NodeJS.ProcessEnv) {
     async function poll() {
       let delay = 1000;
       try {
-        if (!(await follower.sync())) delay = 0;
+        // Pace catch-up batches of 32 receipts while the replica is behind.
+        if (!(await follower.sync())) delay = 100;
         if (previousFailure)
           console.info("Testnet replica resumed verified replay");
         previousFailure = false;

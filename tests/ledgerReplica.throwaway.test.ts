@@ -80,6 +80,8 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
         | "retirement"
         | "genesis"
         | "output"
+        | "input"
+        | "stale-id"
         | "signature"
         | "gap"
         | "past"
@@ -89,7 +91,14 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
         port: 0,
         async fetch(req) {
           if (fault === "offline") return new Response(null, { status: 503 });
-          const { method, params } = await req.clone().json();
+          const { id, method, params } = await req.clone().json();
+          if (fault === "stale-id" && method === "demos_sendRawTransfer") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id,
+              result: (await writer.transfer(1n))!.id,
+            });
+          }
           const response = await serveWriter(req);
           if (fault === "none") return response;
           const body = await response.json();
@@ -103,6 +112,8 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
             if (fault === "past" && params[0] === "0x1")
               body.result.id = "0x" + "00".repeat(64);
             if (params[0] === "0x2") {
+              if (fault === "input")
+                body.result.inputId = "0x" + "00".repeat(64);
               if (fault === "output")
                 body.result.outputId = "0x" + "00".repeat(64);
               if (fault === "signature")
@@ -158,6 +169,12 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
       expect(fromReplica.result).toBe(first);
       expect(conflict.error.code).toBe(-32010);
       expect((await send(serveFollower, v.alternate)).error.code).toBe(-32010);
+      fault = "stale-id";
+      // Same input, different verified spend. An unrelated receipt for a
+      // second input must instead leave the submission eligible for retry.
+      expect((await send(serveFollower, v.alternate)).error.code).toBe(-32010);
+      expect((await send(serveFollower, v.second)).error.code).toBe(-32005);
+      fault = "none";
       expect((await writer.head()).height).toBe("0x1");
       const checkpoint = await verifyPeer(follower, endpoint);
       expect(checkpoint.height).toBe("0x1");
@@ -172,6 +189,7 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
         "genesis",
         "rules",
         "retirement",
+        "input",
         "output",
         "signature",
         "gap",
@@ -181,6 +199,8 @@ test.skipIf(!verifier || !fixture || !throwawayServerUrl)(
         fault = mode;
         await expect(verifyPeer(follower, endpoint)).rejects.toThrow();
         await expect(live.sync()).rejects.toThrow();
+        if (mode === "signature" || mode === "input" || mode === "output")
+          expect((await send(serveFollower, v.first)).error.code).toBe(-32005);
         expect((await follower.head()).height).toBe("0x1");
         expect(await follower.transfer(2n)).toBeNull();
       }
